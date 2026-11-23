@@ -5,9 +5,4 @@
 
 This page records only capabilities that work on real hardware: ✅ when a capability works, 🟡 with what is missing when it is partial.
 
-| Device | State |
-| --- | --- |
-| OnePlus Pad 2 Pro (`erhai`) | In development, does not boot yet |
-| Xiaomi Pad 8 Pro (`piano`) | Planned |
-
-There is no bootable build yet.
+OnePlus Pad 2 Pro (`erhai`): in development; there is no bootable build yet.

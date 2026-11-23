@@ -12,6 +12,6 @@
   → macOS 用户态（userland/、image/）
 ```
 
-- **Gunyah 留在 EL2。** 这些设备上拿不到 EL2，所以不运行 Apple 原版的 16 KiB 页内核，而是从公开的 XNU 源码构建。
-- **芯片通用与板级分开。** `drivers/soc/` 对所有 SM8750 板子通用，板级差异只出现在 `boards/<板>/board.toml` 和 `drivers/board/<板>/`。
+- **Gunyah 留在 EL2。** 这台设备上拿不到 EL2，所以不运行 Apple 原版的 16 KiB 页内核，而是从公开的 XNU 源码构建。
+- **芯片通用与板级分开。** `drivers/soc/` 只依赖 SM8750 这颗芯片，板级差异只出现在 `boards/<板>/board.toml` 和 `drivers/board/<板>/`。
 - **硬件事实来自 Linux 移植。** 地址、时序、上电顺序对照同设备的主线 Linux 驱动和设备树。

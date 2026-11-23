@@ -12,6 +12,6 @@ stock XBL / TZ / Gunyah → ABL (unlocked, unmodified)
   → macOS userland (userland/, image/)
 ```
 
-- **Gunyah stays at EL2.** EL2 is not available on these devices, so Apple's own 16 KiB kernel cannot run; the kernel is built from the published XNU source instead.
-- **SoC and board are separate.** `drivers/soc/` serves every SM8750 board; board differences appear only in `boards/<board>/board.toml` and `drivers/board/<board>/`.
-- **Hardware facts come from the Linux port.** Addresses, timings and power sequences follow the mainline Linux drivers and device trees of the same devices.
+- **Gunyah stays at EL2.** EL2 is not available on this device, so Apple's own 16 KiB kernel cannot run; the kernel is built from the published XNU source instead.
+- **SoC and board are separate.** `drivers/soc/` depends only on the SM8750 SoC; board differences appear only in `boards/<board>/board.toml` and `drivers/board/<board>/`.
+- **Hardware facts come from the Linux port.** Addresses, timings and power sequences follow the mainline Linux drivers and device tree of this tablet.
