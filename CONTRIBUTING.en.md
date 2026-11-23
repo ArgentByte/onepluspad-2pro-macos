@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+# Contributing
+
+[中文](CONTRIBUTING.md)
+
+## Where things go
+
+| Change | Place |
+| --- | --- |
+| XNU changes | a patch in `kernel/patches/<xnu version>/` and a line in its `series` |
+| A driver for SoC hardware | `drivers/soc/` |
+| A driver for a part found on one board | `drivers/board/<board>/` |
+| A fixed address, GPIO, bus, voltage or timing | `boards/<board>/board.toml`, never a constant in shared code |
+| A new external input | `pins/`, with URL, revision and SHA-256 |
+
+## Rules
+
+1. **One topic per pull request**, based on the latest `main`. Each commit is one logical change with an English message that says why.
+2. **Hardware parameters have a source.** Name the stock firmware, the Linux driver and commit, or the datasheet a value comes from. A value must hold for every memory variant of the board. A driver written from a Linux driver names that driver and commit in its header.
+3. **Storage safety.** Code that can write to the internal storage accepts only the macOS partitions, identified by GUID, and refuses everything else. Nothing writes by default.
+4. **Make claims checkable.** A statement about a feature or a fix matches the final diff; a test statement names the build, the scenario and the result (built only, ran on hardware from a temporary boot, installed and in daily use). Do not report a test you did not see run.
+5. **Imported code** keeps its author, date, message and licence; add an `Origin:` line with the repository and commit, record it in `NOTICE` and `pins/`, and put local changes in separate commits.
+6. **Every file carries an SPDX identifier** (in the file or in a `.license` file beside it).
+7. **No Apple files and no stock firmware binaries** in commits, issues, pull requests or attachments: no restore image members, kernel collections, system volumes, boot images that contain them, or firmware extracted from a device. Scripts that fetch them from the official source or read them from the device are welcome.
+8. **No personal device data**: serial numbers, radio addresses, per-unit calibration, credentials, personal paths, session logs.
+9. **Commit under your own identity.** If an AI model wrote the change, add `Co-Authored-By:` naming the model; never add `Signed-off-by:`, `Tested-by:` or `Reviewed-by:` for someone else.
+
+Device tests are yours to run. Nothing in this repository's documentation authorises a tool or an agent to flash, wipe or reboot a device.

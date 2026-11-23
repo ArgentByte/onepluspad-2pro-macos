@@ -1,0 +1,18 @@
+macos-sm8750
+Copyright (c) 2026 yzddMr6 and contributors
+
+This project is not affiliated with Apple, Qualcomm, OnePlus or Xiaomi.
+It contains and distributes no Apple files.
+
+Licences
+  Original code                 BSD-2-Clause-Patent
+  kernel/patches (XNU-derived)  APSL-2.0
+  Code taken from Linux         GPL-2.0-only
+The SPDX identifier in each file is authoritative.
+
+Third-party sources
+Each entry names the upstream, the pinned revision, its licence, the files
+taken and what was changed here. Entries are added in the same commit that
+imports the code.
+
+(no imported code yet)
