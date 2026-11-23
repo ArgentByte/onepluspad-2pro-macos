@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Turn the kernel patch series into a Git checkout and back.
+
+  xnu-tree sync   <dir>   check out the pinned XNU revision in <dir> and apply
+                          the series, one commit per patch
+  xnu-tree export <dir>   rewrite the series from the commits in <dir> that
+                          follow the pinned revision
+
+The patch series under kernel/patches/ is the authority; the checkout is a
+disposable working copy. `sync` refuses to touch a checkout that has
+uncommitted changes or commits that are not in the series.
+"""
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+LOCK = REPO / 'pins' / 'kernel.lock.toml'
+IDENT = ['-c', 'user.name=xnu-tree', '-c', 'user.email=xnu-tree@localhost']
+
+
+def git(tree, *args, capture=False):
+    result = subprocess.run(['git', '-C', str(tree), *args], check=True, text=True,
+                            stdout=subprocess.PIPE if capture else None)
+    return result.stdout.strip() if capture else None
+
+
+def pin():
+    if not LOCK.exists():
+        sys.exit(f'{LOCK}: the kernel pin has not been recorded yet')
+    xnu = tomllib.loads(LOCK.read_text())['xnu']
+    return xnu['url'], xnu['commit'], REPO / 'kernel' / 'patches' / xnu['version']
+
+
+def series(patches):
+    listing = patches / 'series'
+    if not listing.exists():
+        return []
+    lines = (line.strip() for line in listing.read_text().splitlines())
+    return [line for line in lines if line and not line.startswith('#')]
+
+
+def sync(tree):
+    url, commit, patches = pin()
+    if not (tree / '.git').exists():
+        tree.mkdir(parents=True, exist_ok=True)
+        git(tree, 'init', '-q')
+        git(tree, 'remote', 'add', 'origin', url)
+    else:
+        if git(tree, 'status', '--porcelain', capture=True):
+            sys.exit(f'{tree}: uncommitted changes; commit or discard them first')
+        applied = git(tree, 'rev-list', '--count', f'{commit}..HEAD', capture=True)
+        if int(applied) != len(series(patches)):
+            sys.exit(f'{tree}: {applied} commits after the pin, the series has '
+                     f'{len(series(patches))}; run "export" first or use a new directory')
+    git(tree, 'fetch', '-q', '--depth', '1', 'origin', commit)
+    git(tree, 'checkout', '-q', '-B', 'work', commit)
+    for name in series(patches):
+        git(tree, *IDENT, 'am', '-q', '--3way', '--committer-date-is-author-date',
+            str(patches / name))
+    print(f'{tree}: {commit[:12]} + {len(series(patches))} patches')
+
+
+def export(tree):
+    _, commit, patches = pin()
+    if git(tree, 'status', '--porcelain', capture=True):
+        sys.exit(f'{tree}: uncommitted changes; commit them first')
+    old = series(patches)
+    hashes = git(tree, 'rev-list', '--reverse', f'{commit}..HEAD', capture=True).split()
+    names = []
+    for index, sha in enumerate(hashes):
+        # A commit keeps the layer directory of the patch it came from; new
+        # commits go to local/.
+        layer = Path(old[index]).parent if index < len(old) else Path('local')
+        subject = git(tree, 'show', '-s', '--format=%f', sha, capture=True)[:60]
+        name = layer / f'{index + 1:04d}-{subject}.patch'
+        text = git(tree, 'format-patch', '-1', '--stdout', '--no-signature',
+                   '--zero-commit', '--no-stat', sha, capture=True)
+        (patches / name).parent.mkdir(parents=True, exist_ok=True)
+        (patches / name).write_text(text + '\n')
+        names.append(str(name))
+    for stale in set(old) - set(names):
+        (patches / stale).unlink(missing_ok=True)
+    (patches / 'series').write_text(''.join(f'{name}\n' for name in names))
+    print(f'{patches}: {len(names)} patches')
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ('sync', 'export'):
+        sys.exit(__doc__)
+    {'sync': sync, 'export': export}[sys.argv[1]](Path(sys.argv[2]).resolve())
+
+
+if __name__ == '__main__':
+    main()
