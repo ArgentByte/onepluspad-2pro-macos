@@ -17,7 +17,7 @@
 
 1. **One topic per pull request**, based on the latest `main`. Each commit is one logical change with an English message that says why.
 2. **Hardware parameters have a source.** Name the stock firmware, the Linux driver and commit, or the datasheet a value comes from. A value must hold for every memory variant of the board. A driver written from a Linux driver names that driver and commit in its header.
-3. **Storage safety.** Code that can write to the internal storage accepts only the macOS partitions, identified by GUID, and refuses everything else. Nothing writes by default.
+3. **Storage safety.** Code that can write to the internal storage accepts only the partitions macOS owns, those whose type GUID is Apple APFS and whose name is `macos_root` or `macos_data`, and refuses everything else. Nothing writes by default.
 4. **Make claims checkable.** A statement about a feature or a fix matches the final diff; a test statement names the build, the scenario and the result (built only, ran on hardware from a temporary boot, installed and in daily use). Do not report a test you did not see run.
 5. **Imported code** keeps its author, date, message and licence; add an `Origin:` line with the repository and commit, record it in `NOTICE` and `pins/`, and put local changes in separate commits.
 6. **Every file carries an SPDX identifier** (in the file or in a `.license` file beside it).
