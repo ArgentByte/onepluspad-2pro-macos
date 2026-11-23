@@ -1,7 +1,7 @@
-macos-sm8750
+onepluspad-2pro-macos: native macOS on the OnePlus Pad 2 Pro
 Copyright (c) 2026 yzddMr6 and contributors
 
-This project is not affiliated with Apple, Qualcomm, OnePlus or Xiaomi.
+This project is not affiliated with Apple, Qualcomm or OnePlus.
 It contains and distributes no Apple files.
 
 Licences
@@ -15,4 +15,12 @@ Each entry names the upstream, the pinned revision, its licence, the files
 taken and what was changed here. Entries are added in the same commit that
 imports the code.
 
-(no imported code yet)
+GunyahVM (yzddMr6), revision 5ba760ec, GPL-2.0-only
+  tools/apple_aea.py from src/gunyahvm/macos_aea.py, unchanged in substance.
+  Its format handling follows blacktop/ipsw pkg/aea (MIT), reimplemented.
+  tools/fetch-inputs.py follows src/gunyahvm/macos_inputs.py for the
+  member-by-member download.
+
+UniXNU-xiaomipad8pro (Leo Zhang), revision 2438556, BSD-2-Clause-Patent
+  tools/fetch-inputs.py follows tooling/k273/ipsw-members.py for the ZIP64
+  central directory parsing and the identity selection; rewritten.
