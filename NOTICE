@@ -1,3 +1,5 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
 onepluspad-2pro-macos: native macOS on the OnePlus Pad 2 Pro
 Copyright (c) 2026 yzddMr6 and contributors
 
@@ -107,3 +109,16 @@ BSD-2-Clause-Patent
   firmware/ufs-loader fetches the pinned PianoUfsDmaLayout and PianoGpt
   source files into the external firmware build directory. The local reader
   supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.
+
+Ubuntu coexistence kernel
+  boot/linux/0001-rpmh-preserve-inherited-voltage.patch adapts the GPL-2.0
+  qcom-rpmh-regulator.c by The Linux Foundation and Qualcomm Technologies,
+  Inc. and/or its subsidiaries, from yzddmr6/linux-sm8750 at
+  658c139dd9f3f51acd019545febb65f7a7956be2. The kernel configuration,
+  initramfs and DT come from the Erhai kernel package pinned in
+  pins/kernel-build.lock.toml. The release tool versions and prefix maps
+  follow yzddmr6/onepluspad-2pro-mainline at
+  7b862f9066dbc53f8646e7513188c7adb4400280. Ubuntu supplies the pinned
+  GCC and binutils build packages, rust-lang supplies rustc, rust-src and
+  rust-std, and rust-lang/rust-bindgen supplies bindgen-cli. Each external
+  build tool retains its distribution license.

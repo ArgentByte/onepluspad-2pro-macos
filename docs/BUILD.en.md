@@ -22,7 +22,7 @@ The default private profile creates the local account `erhai`, enables automatic
 The `boot` and `desktop` targets reset after 300 seconds by default. Use `--reset-after 0` for continuous operation. The boot guard checks at 180 seconds whether WindowServer has executed, and an early failure returns to the default Ubuntu system on reset.
 
 ```sh
-tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data
+tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data --reset-after 0
 ```
 
 This produces `boot-esp-persistent.img` and a separate `BOOT.BIN`. The boot image contains the shim, board UEFI and ABL device tree. The bundle contains the KC, Apple device tree, Data seed and trust cache. Omitting `--persistent-data` produces `boot-esp.img`. The `boot` target also accepts `--esp` with an existing seed and trust cache. Both Data variants write the selected payload to `BOOT.BIN` in the output directory.
@@ -94,3 +94,15 @@ python3 tools/xnu-tree sync /path/to/xnu
 The kernel lock and patch series define the Apple revision, imported patch digests and local patch order. Use `--cache /path/to/kernel-patches --reference /path/to/xnu-git` to reuse existing inputs. Run `python3 tools/xnu-tree export /path/to/xnu` to export commits from the generated tree.
 
 After appending implementation-only XNU patches, `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build` fast-forwards the clean generated tree and rebuilds changed kernel objects. Re-run `boot` or `desktop` to relink its collection. Changes to the storage driver sources and shared storage headers trigger a rebuild of their objects. Use a fresh output when changing toolchain pins, kernel headers, graphics sources or the account/volume recipe.
+
+## Ubuntu kernel for coexistence
+
+The combined-image builder builds the Ubuntu arm64 Image automatically. To build it separately or populate a reusable cache, run:
+
+```sh
+python3 tools/boot-build-linux.py --inputs /path/to/inputs --output /path/to/linux
+```
+
+The output is `/path/to/linux/Image`. The builder extracts the full IKCONFIG from the locked Erhai deb and compiles the pinned linux-sm8750 revision in an Ubuntu 24.04 amd64 container with GCC 13, binutils 2.42, Rust 1.85 and bindgen 0.71.1. The local patch preserves the firmware voltage when the RPMh driver first enables an already powered regulator. The build checks the configuration, kernel release, exported symbol table and Image digest. Ubuntu keeps the release modules, complete initramfs and original command line.
+
+The first build can download its inputs. For offline use, preload the Ubuntu image in `pins/linux-build.lock.toml`, place the locked debs and Rust and bindgen archives by filename in `--inputs`, and provide a Git repository containing the pinned commit at `git/linux`. Ubuntu tool package filenames and digests are in `pins/linux-toolchain-debs.sha256`. Reusing the same output directory enables incremental builds.

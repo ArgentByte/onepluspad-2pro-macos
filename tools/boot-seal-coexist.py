@@ -16,6 +16,7 @@ import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
 PAGE = 4096
+LINUX = tomllib.loads((REPO / 'pins/linux-build.lock.toml').read_text())['release']
 
 
 def need(condition, message):
@@ -73,8 +74,13 @@ def check_payload(blob, baseline, ramdisk, cmdline, version, addresses, b4):
     offset = align(u64(baseline, 16))
     need(size > offset and u64(kernel, 16) == size and u32(kernel, 4) == (0x14000000 | ((offset - 4) // 4)),
          'Expected a selector beyond the released Linux execution span')
-    need(kernel[:4] == baseline[:4] and kernel[8:16] == baseline[8:16] and kernel[24:len(baseline)] == baseline[24:],
-         'Combined image does not preserve Linux executable bytes')
+    # The selector replaces code1 and Image size. Both underlying header fields
+    # and the executable length match the release for this pinned driver change.
+    restored = bytearray(kernel[:len(baseline)])
+    restored[4:8] = baseline[4:8]
+    restored[16:24] = baseline[16:24]
+    need(hashlib.sha256(restored).hexdigest() == LINUX['image_sha256'] and not any(kernel[len(baseline):offset]),
+         'Combined Linux executable differs from the pinned rebuild')
     digest = hashlib.sha1()
     for entry in (kernel, ramdisk, b'', b'', blob[d:d + dt_size]):
         digest.update(entry)
@@ -158,6 +164,7 @@ def main():
                 public = stream.read(new_header.public_key_size)
                 need(len(public) == 1032, 'Invalid embedded AVB RSA-4096 public key')
         report = dict(partition='boot', target_slot='a', image_bytes=size, payload_bytes=len(payload), payload_sha256=checksum,
+                      linux_image_sha256=LINUX['image_sha256'],
                       v2_id=v2_id, os_version=version, rollback_index=header.rollback_index,
                       rollback_index_location=header.rollback_index_location, flags=new_header.flags,
                       avb_properties=list(new_props), avb_algorithm=algorithm, hash_algorithm=descriptor.hash_algorithm,

@@ -3,14 +3,18 @@
 
 [中文](README.md)
 
-The combined image boots the released Ubuntu kernel and initramfs by default. When the existing pmsg ring holds a valid one-time macOS request, the selector clears and reads back the request region before entering the embedded Erhai BootShim and board UEFI. Invalid or conflicting records and an unsuccessful clear all select Ubuntu.
+The combined image boots the Ubuntu kernel with the RPMh voltage handoff fix and the original release initramfs by default. When the existing pmsg ring holds a valid one-time macOS request, the selector clears and reads back the request region before entering the embedded Erhai BootShim and board UEFI. Invalid or conflicting records and an unsuccessful clear all select Ubuntu.
 
-Package from the project root, using the same pinned download cache as the project build. The three Linux boot components come from the locked Erhai kernel deb. Supply the small ESP-loader v2 image for macOS, or the read-only UFS probe to run a diagnostic on the requested branch.
+Package from the project root, using the same pinned download cache as the project build. The builder reads the DT, initramfs and kernel configuration from the locked Erhai kernel deb and rebuilds Linux from pinned sources. Supply the small ESP-loader v2 image for macOS, or the read-only UFS probe to run a diagnostic on the requested branch.
 
 ```sh
+tools/build desktop --inputs /path/to/inputs --output /path/to/build \
+  --esp --persistent-data --reset-after 0
 python3 tools/boot-build-coexist.py --inputs /path/to/inputs \
-  --macos-image /path/to/erhai-esp.img --output /path/to/combined.img
+  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/combined.img
 ```
+
+The Linux build cache defaults to `linux/` beside the combined image. Use `--linux-output /path/to/linux` to select a cache, or `--linux-image /path/to/Image` to reuse a build matching the locked SHA-256. [Linux build instructions](../../docs/BUILD.en.md#ubuntu-kernel-for-coexistence)
 
 The temporary Android v2 boot image keeps the release command line, complete vendor and generic initramfs, and an ABL device tree that preserves the display buffer. The reported `file_only_*` addresses estimate placement from the packaged ramdisk length. The bootloader can append data. The live device tree's `/chosen/linux,initrd-start` and `linux,initrd-end` give the actual range delivered to Linux.
 
@@ -29,7 +33,7 @@ python3 tools/boot-seal-coexist.py --inputs /path/to/inputs \
   --image /path/to/combined.img --output /path/to/sealed
 ```
 
-The tool reads the manifest and reference image from the pinned Linux deb. It checks the Ubuntu executable code, initramfs, command line, OS version and v2 ID, then uses the pinned Android avbtool to produce the 96 MiB `sealed/boot.img`. The original v2 bytes occupy the start of the file. The default uses AVB NONE. To sign with the release algorithm SHA256_RSA4096, append `--key /path/to/local-rsa4096.pem` to the command and keep the private key on the build host. The tool verifies the signature with the supplied key and records the AVB public key SHA-256 in `seal.json`. Both modes use the same payload, SHA-256 data descriptor, rollback metadata and footer position. Compare the input SHA-256 in the accompanying `seal.json` with the temporarily booted file. The report also contains the output SHA-256. An optional `--manifest /path/to/meta.json` must match the packaged manifest byte for byte. For an offline build, place the pinned `avbtool.py` and Linux deb in the `--inputs` directory.
+The tool reads the manifest and reference image from the pinned Linux deb. It checks the locked SHA-256 of the rebuilt Ubuntu Image, release initramfs, command line, OS version and v2 ID, then uses the pinned Android avbtool to produce the 96 MiB `sealed/boot.img`. The original v2 bytes occupy the start of the file. The default uses AVB NONE. To sign with the release algorithm SHA256_RSA4096, append `--key /path/to/local-rsa4096.pem` to the command and keep the private key on the build host. The tool verifies the signature with the supplied key and records the AVB public key SHA-256 in `seal.json`. Both modes use the same payload, SHA-256 data descriptor, rollback metadata and footer position. Compare the input SHA-256 in the accompanying `seal.json` with the temporarily booted file. The report also contains the output SHA-256. An optional `--manifest /path/to/meta.json` must match the packaged manifest byte for byte. For an offline build, place the pinned `avbtool.py` and Linux deb in the `--inputs` directory.
 
 ## Preserve switching between Android, Ubuntu and macOS
 
@@ -42,7 +46,7 @@ sudo python3 tools/boot-update-switch-store.py --install /path/to/sealed/boot.im
 sudo erhai-switch verify --slot _a
 ```
 
-Under the system switch lock, the tool checks all three archived Ubuntu digests, saves an independent copy of the original boot, atomically replaces the Ubuntu archive and updates `state.json`. The package's `kernel.json` retains the signed release identity. The tool reads the AVB algorithm from the sealed image and records it alongside the deployed boot digest in the `coexist_boot` field of `meta.json`. Signed images also record the AVB public key SHA-256. Replacing a combined image preserves the original Ubuntu boot saved at first installation. If power is lost between replacing the archive and updating the state, rerun with the same file and actual readback digest to reconcile the state.
+Under the system switch lock, the tool checks all three archived Ubuntu digests, saves an independent copy of the original boot, atomically replaces the Ubuntu archive and updates `state.json`. The package's `kernel.json` retains the signed release identity. The `coexist_boot` field in `meta.json` records the rebuilt Linux Image digest, the deployed boot digest and the AVB algorithm read from the sealed image. Signed images also record the AVB public key SHA-256. Replacing a combined image preserves the original Ubuntu boot saved at first installation. If power is lost between replacing the archive and updating the state, rerun with the same file and actual readback digest to reconcile the state.
 
 To roll back, recover the original boot from the host triplet or the tablet's `/var/lib/erhai/switch/ubuntu-coexist-original/boot.img` and restore it to the same slot A `boot_a`. Then restore the switching archive in Ubuntu.
 

@@ -3,14 +3,18 @@
 
 [English](README.en.md)
 
-合体镜像默认启动原版 Ubuntu 内核和 initramfs。若现有 pmsg 环中有有效的一次性 macOS 请求，选择器先清除并读回请求区域，再进入内嵌的 Erhai BootShim 和板级 UEFI。无效记录、冲突记录或清除失败都走 Ubuntu。
+合体镜像默认启动带 RPMh 电压交接修复的 Ubuntu 内核及发行版原始 initramfs。若现有 pmsg 环中有有效的一次性 macOS 请求，选择器先清除并读回请求区域，再进入内嵌的 Erhai BootShim 和板级 UEFI。无效记录、冲突记录或清除失败都走 Ubuntu。
 
-在项目根目录打包，输入目录沿用项目构建入口的固定下载缓存。Linux 三个启动组件从锁定的 Erhai 内核 deb 取得。macOS 输入应为小型 ESP 加载器 v2 镜像；使用只读 UFS 探针作输入时，请求分支执行探针。
+在项目根目录打包，输入目录沿用项目构建入口的固定下载缓存。工具从锁定的 Erhai 内核 deb 读取设备树、initramfs 和内核配置，并自动从固定源码构建匹配的 Linux Image。macOS 输入应为小型 ESP 加载器 v2 镜像；使用只读 UFS 探针作输入时，请求分支执行探针。
 
 ```sh
+tools/build desktop --inputs /path/to/inputs --output /path/to/build \
+  --esp --persistent-data --reset-after 0
 python3 tools/boot-build-coexist.py --inputs /path/to/inputs \
-  --macos-image /path/to/erhai-esp.img --output /path/to/combined.img
+  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/combined.img
 ```
+
+Linux 构建缓存默认放在输出镜像旁的 `linux/`。可用 `--linux-output /path/to/linux` 指定缓存，或用 `--linux-image /path/to/Image` 复用满足锁定 SHA-256 的已构建内核。[Linux 构建说明](../../docs/BUILD.md#共存所用的-ubuntu-内核)
 
 产物为临时启动用的 Android v2 镜像，保留发行版命令行、完整 vendor 和 generic initramfs，以及保留显示缓冲区的 ABL 设备树。打包输出的 `file_only_*` 地址按文件中的 ramdisk 字节估算。引导程序可以追加数据；Linux 收到的实际范围由 live DT 的 `/chosen/linux,initrd-start` 和 `linux,initrd-end` 给出。
 
@@ -29,7 +33,7 @@ python3 tools/boot-seal-coexist.py --inputs /path/to/inputs \
   --image /path/to/combined.img --output /path/to/sealed
 ```
 
-工具从固定 Linux deb 读取清单和参考镜像，比较 Ubuntu 可执行代码、initramfs、命令行、OS 版本和 v2 ID，再用固定版本的 Android avbtool 生成 96 MiB 的 `sealed/boot.img`。原始 v2 字节位于文件开头。默认使用 AVB NONE。要按发行版算法 SHA256_RSA4096 签名，在命令中追加 `--key /path/to/local-rsa4096.pem`，并将私钥保存在构建主机上。工具用所给密钥验证签名，将 AVB 公钥的 SHA-256 写入 `seal.json`。两种模式使用相同的载荷、SHA-256 数据描述符、rollback 元数据和页脚位置。输出目录中的 `seal.json` 记录输入和输出的 SHA-256，可与临时启动的文件核对。可选的 `--manifest /path/to/meta.json` 须与 deb 内清单逐字节相同。离线构建时将锁定版本的 `avbtool.py` 和 Linux deb 放入 `--inputs` 目录。
+工具从固定 Linux deb 读取清单和参考镜像，校验修后 Ubuntu Image 的锁定 SHA-256、发行版 initramfs、命令行、OS 版本和 v2 ID，再用固定版本的 Android avbtool 生成 96 MiB 的 `sealed/boot.img`。原始 v2 字节位于文件开头。默认使用 AVB NONE。要按发行版算法 SHA256_RSA4096 签名，在命令中追加 `--key /path/to/local-rsa4096.pem`，并将私钥保存在构建主机上。工具用所给密钥验证签名，将 AVB 公钥的 SHA-256 写入 `seal.json`。两种模式使用相同的载荷、SHA-256 数据描述符、rollback 元数据和页脚位置。输出目录中的 `seal.json` 记录输入和输出的 SHA-256，可与临时启动的文件核对。可选的 `--manifest /path/to/meta.json` 须与 deb 内清单逐字节相同。离线构建时将锁定版本的 `avbtool.py` 和 Linux deb 放入 `--inputs` 目录。
 
 ## 保留 Android、Ubuntu 与 macOS 的切换入口
 
@@ -42,7 +46,7 @@ sudo python3 tools/boot-update-switch-store.py --install /path/to/sealed/boot.im
 sudo erhai-switch verify --slot _a
 ```
 
-工具在系统切换共享锁内检查 Ubuntu 存档的三项 SHA-256，独立备份原始 boot，原子替换 Ubuntu 存档并更新 `state.json`。发行包的 `kernel.json` 保留原来的签名身份；工具从已封装的镜像读取 AVB 算法，将它与当前 boot 的散列记录在 `meta.json` 的 `coexist_boot` 字段，签名件还记录 AVB 公钥 SHA-256。更换合体镜像时保留第一次保存的原 Ubuntu boot。若断电发生在存档替换和状态更新之间，用同一输入和实际读回值再运行一次即可补齐状态。
+工具在系统切换共享锁内检查 Ubuntu 存档的三项 SHA-256，独立备份原始 boot，原子替换 Ubuntu 存档并更新 `state.json`。发行包的 `kernel.json` 保留原来的签名身份；工具从已封装的镜像读取 AVB 算法，将它、修后 Linux Image 的散列及当前 boot 的散列记录在 `meta.json` 的 `coexist_boot` 字段，签名件还记录 AVB 公钥 SHA-256。更换合体镜像时保留第一次保存的原 Ubuntu boot。若断电发生在存档替换和状态更新之间，用同一输入和实际读回值再运行一次即可补齐状态。
 
 回退时，从主机的原版三件套或平板 `/var/lib/erhai/switch/ubuntu-coexist-original/boot.img` 取得原 boot，恢复到同一 A 槽的 `boot_a`。随后在 Ubuntu 恢复切换存档。
 

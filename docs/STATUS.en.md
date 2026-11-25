@@ -19,7 +19,6 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 | Finder windows and keyboard input | ✅ USB keyboard input opens Finder windows |
 | USB debug channel | ✅ Live kernel logs, userspace serial console, keyboard and pointer input |
 | Saved data and persistent installation | ✅ Persistent dedicated Data; Ubuntu can select macOS once, with Ubuntu as the default after reset |
-| Startup time when returning to Ubuntu | 🟡 Some boots incur a long delay |
 | Audio, Wi-Fi, battery and backlight controls, keyboard cover | 🟡 Not integrated |
 | Suspend, Bluetooth, external displays, video decoding, cameras and pen | 🟡 Not integrated |
 

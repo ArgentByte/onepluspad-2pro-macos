@@ -181,6 +181,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inputs', type=Path, required=True, help='optional local download cache used by tools/build')
     p.add_argument('--macos-image', type=Path, required=True, help='small Erhai probe or ESP-loader v2 image')
+    kernel_source = p.add_mutually_exclusive_group()
+    kernel_source.add_argument('--linux-output', type=Path, help='Linux build cache (default: linux/ beside the combined image)')
+    kernel_source.add_argument('--linux-image', type=Path, help='use an existing arm64 Image matching the Linux build lock')
     p.add_argument('--linux-extra-cmdline', default='', help='append diagnostic arguments to the released Linux command line')
     p.add_argument('--output', type=Path, required=True)
     args = p.parse_args()
@@ -200,6 +203,16 @@ def main():
             if name != 'linux_boot':
                 subprocess.run(['dpkg-deb', '-x', path, work / 'tools'], check=True)
         linux, ramdisk, dtb, cmdline, version, addresses, limit = linux_inputs(work / build['PIN']['linux_boot']['filename'], work)
+        builder = runpy.run_path(str(REPO / 'tools/boot-build-linux.py'))
+        release = builder['PIN']['release']
+        if args.linux_image:
+            image_path = args.linux_image.resolve()
+        else:
+            cache = (args.linux_output or output.parent / 'linux').resolve()
+            need(not cache.is_relative_to(REPO), 'Build Linux outside the source repository')
+            image_path = builder['build_image'](inputs, cache, linux)
+        linux = image_path.read_bytes()
+        need(hashlib.sha256(linux).hexdigest() == release['image_sha256'], 'Linux Image differs from the build lock')
         cmdline = linux_cmdline(cmdline, args.linux_extra_cmdline)
         (work / 'linux.dtb').write_bytes(dtb)
         (work / 'layout.json').write_text(json.dumps(dict(offset=align(u64(linux, 16)), code1=u32(linux, 4))))
@@ -226,7 +239,8 @@ def main():
         write_v2(candidate, kernel, ramdisk, dtb, cmdline, version, addresses, limit)
         with candidate.open('rb') as stream:
             checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
-        layout.update(ramdisk_bytes=len(ramdisk), image_bytes=candidate.stat().st_size,
+        layout.update(linux_image_sha256=release['image_sha256'], kernelrelease=release['kernelrelease'],
+                      ramdisk_bytes=len(ramdisk), image_bytes=candidate.stat().st_size,
                       cmdline=cmdline.decode(), sha256=checksum)
         candidate.replace(output)
         print(json.dumps(layout, indent=2))

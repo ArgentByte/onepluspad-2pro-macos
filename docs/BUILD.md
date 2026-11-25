@@ -22,7 +22,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --persisten
 `boot` 与 `desktop` 默认在 300 秒后复位。`--reset-after 0` 启用常驻模式，启动守卫在 180 秒检查 WindowServer 是否已执行，早期故障复位后回到默认 Ubuntu。
 
 ```sh
-tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data
+tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data --reset-after 0
 ```
 
 此次构建生成 `boot-esp-persistent.img` 和独立的 `BOOT.BIN`。前者包含 shim、板级 UEFI 和 ABL 设备树，后者包含 KC、Apple 设备树、Data 种子和信任缓存。省略 `--persistent-data` 时启动镜像名为 `boot-esp.img`。`tools/build boot` 同样接受 `--esp`，可传入已有的种子与信任缓存。两种 Data 配置均将本次选择的载荷写到输出目录的 `BOOT.BIN`。
@@ -94,3 +94,15 @@ python3 tools/xnu-tree sync /path/to/xnu
 内核锁文件和补丁序列确定 Apple 提交、导入补丁的哈希和本地补丁顺序。已有输入时，加 `--cache /path/to/kernel-patches --reference /path/to/xnu-git` 复用。在生成的树里修改并提交后，运行 `python3 tools/xnu-tree export /path/to/xnu` 导出提交。
 
 追加仅修改实现的 XNU 补丁后，可运行 `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build`，将干净的派生树快进并增量编译改动的内核对象。再运行 `boot` 或 `desktop` 重链集合。存储驱动源码及共用存储头文件的改动会触发对应对象重编。更换工具链、内核头文件、图形源码或账户及卷配方时，使用新的输出目录。
+
+## 共存所用的 Ubuntu 内核
+
+合体镜像打包入口会自动构建 Ubuntu 的 arm64 Image。单独构建或复用缓存时运行：
+
+```sh
+python3 tools/boot-build-linux.py --inputs /path/to/inputs --output /path/to/linux
+```
+
+产物为 `/path/to/linux/Image`。构建从锁定的 Erhai deb 中提取完整 IKCONFIG，在固定的 Ubuntu 24.04 amd64 容器里用 GCC 13、binutils 2.42、Rust 1.85 和 bindgen 0.71.1 编译。源码取自 linux-sm8750 的固定提交，本地补丁使 RPMh 驱动在首次启用已通电的稳压器时保留固件电压。构建核对配置、kernelrelease、导出符号表和 Image 的 SHA-256。Ubuntu 继续使用发行版模块、完整 initramfs 和原始命令行。
+
+首次构建可联网取得输入。离线时预载 `pins/linux-build.lock.toml` 指定的 Ubuntu 容器，将锁定的 deb、Rust 和 bindgen 归档按文件名放入 `--inputs`，并在 `git/linux` 提供含指定提交的 Git 仓。Ubuntu 工具包文件名与 SHA-256 见 `pins/linux-toolchain-debs.sha256`。同一输出目录可增量重建。
