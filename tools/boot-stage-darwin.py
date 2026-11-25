@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Stage RAM-based DarwinBoot into a fresh copy of the diagnostic firmware source."""
+import argparse
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
-import sys
+import tomllib
 
-firmware, upstream = map(Path, sys.argv[1:])
 repo = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("firmware", type=Path)
+parser.add_argument("upstream", type=Path)
+parser.add_argument("--board-config", type=Path, default=repo / "boards/erhai/board.toml")
+args = parser.parse_args()
+firmware, upstream = args.firmware, args.upstream
+board_memory = runpy.run_path(str(repo / "tools/fw-prepare-diagnostic.py"))["board_memory"]
+base, size, _ = board_memory(tomllib.loads(args.board_config.read_text()))
 board = firmware / "Platforms/OnePlus/erhaiPkg"
 driver = board / "DarwinRam"
 driver.mkdir()
 # Origin: UniXNU/DarwinBoot, the arm64e MH_FILESET parser and EL1 handoff.
-revision = "8544957e04bdc43e2aac9243764ac16979f15c42"
+revision = tomllib.loads((repo / "pins/kernel-build.lock.toml").read_text())["darwinboot"]["commit"]
 def source(name):
     return subprocess.check_output(["git", "-C", upstream, "show", revision + ":DarwinBootPkg/Driver/" + name])
 for name in ("Entry.S", "BootArgs.h", "WindowSize.h"):
@@ -41,12 +50,7 @@ s = fdf.read_text().replace("  APRIORI DXE {\n    INF " + old + "\n  }", "  APRI
                              "".join("    INF " + m + "\n" for m in mods[:-1]) + "  }")
 fdf.write_text(s.replace("  INF " + old, "\n".join("  INF " + m for m in mods)))
 memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
-# Read from the same hardware DTS as the ADT, so both describe the same owned window.
-import re
-dts = (repo / "boards/erhai/erhai.dts").read_text()
-cells = re.search(r'memory@[\da-f]+\s*\{[^}]*reg\s*=\s*<([^>]+)>', dts)[1]
-hi, lo, shi, slo = (int(cell,0) for cell in cells.split())
-row = '  {"XNU_RAM", %#xULL, %#xULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},\n' % ((hi<<32)+lo, (shi<<32)+slo)
+row = '  {"XNU_RAM", %#xULL, %#xULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},\n' % (base, size)
 memory.write_text(memory.read_text().replace("  // Other Memory Regions", row + "  // Other Memory Regions"))
 sec = firmware / "Silicon/Qualcomm/PakalaPkg/Library/PlatformSecLib/PlatformSec.c"
 sec.write_text(sec.read_text().replace("  if (!MapDiagnosticMailbox", '  checkpoint(box, "SEC enter\\n");\n  if (!MapDiagnosticMailbox'))

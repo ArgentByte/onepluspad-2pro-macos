@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build native macOS components in an external output directory on x86_64 Linux."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -45,15 +46,21 @@ def stage_file(pin, inputs, destination):
         sys.exit(f'Wrong {pin["filename"]} digest. Supply the pinned input at {source}')
 
 
-def checkout(name, pin, inputs, destination):
+def checkout(name, pin, inputs, destination, *, objects_only=False):
     source = inputs / 'git' / name
+    git = ['git', '-C', destination]
     if (destination / '.git').exists():
+        if objects_only:
+            # Firmware staging exports git objects at the pin without reading the working tree.
+            if subprocess.run(git + ['cat-file', '-e', pin['commit'] + '^{commit}'],
+                              stderr=subprocess.DEVNULL).returncode:
+                run(*git, 'fetch', '-q', '--depth=1', source if source.is_dir() else pin['url'], pin['commit'])
+            return
         head = subprocess.check_output(['git', '-C', destination, 'rev-parse', 'HEAD'], text=True).strip()
         if head != pin['commit']:
             sys.exit(f'{destination}: expected {pin["commit"]}, found {head}')
         return
     run('git', 'init', '-q', destination)
-    git = ['git', '-C', destination]
     run(*git, 'remote', 'add', 'origin', pin['url'])
     run(*git, 'fetch', '-q', '--depth=1', source if source.is_dir() else 'origin', pin['commit'])
     run(*git, 'checkout', '-q', '--detach', pin['commit'])
@@ -183,11 +190,41 @@ def container_image(inputs, directory):
     return tag
 
 
-def firmware(output, inputs, esp=False):
+def firmware_version(esp, board_config):
+    board = tomllib.loads(board_config.read_text())
+    size = int(str(board['payload']['adt']['owned_memory_size']), 0)
+    version = hashlib.sha256(json.dumps([size, esp, PIN['container'], PIN['darwinboot']],
+                                        sort_keys=True).encode())
+    files = ['pins/firmware.lock.toml', 'boards/erhai/erhai.dts', 'tools/fw-prepare-diagnostic.py',
+             'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py', 'tools/fw-compile-diagnostic.sh',
+             'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/diagnostic/Checkpoint.h',
+             'boot/darwin/DarwinRam.c', 'boot/darwin/DarwinRam.inf', 'boot/darwin/Handoff.h']
+    if esp:
+        files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h']
+        files += ['firmware/ufs-loader/' + name for name in ('sources.lock.toml', 'EspVolume.c', 'EspVolume.h',
+                  'Transport.c', 'Transport.h', 'Stream.cpp', 'EspBundle.c', 'EspBundle.h')]
+    for name in files:
+        version.update(name.encode() + b'\0' + (REPO / name).read_bytes() + b'\0')
+    return version.hexdigest()
+
+
+def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml'):
     src = output / 'firmware-inputs'
     src.mkdir(parents=True, exist_ok=True)
+    # Both FD variants share the pinned source checkouts.
+    with (src / 'build.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build_firmware(output, inputs, src, esp, board_config)
+
+
+def build_firmware(output, inputs, src, esp, board_config):
     variant = '-esp' if esp else ''
     fd = output / f'erhai{variant}.fd'
+    version = firmware_version(esp, board_config)
+    stamp = fd.with_suffix('.inputs.sha256')
+    if fd.is_file() and stamp.is_file() and stamp.read_text() == version:
+        print(fd)
+        return
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     secpart = inputs / 'SecParti.cfg'
     if not secpart.is_file() and (inputs / 'uefi.img').is_file():
@@ -201,23 +238,25 @@ def firmware(output, inputs, esp=False):
     if not uefi.is_dir():
         uefi = src / 'uefi'
         for tree in lock['tree']:
-            checkout('uefi/' + tree['path'], tree, inputs, uefi / tree['path'])
+            checkout('uefi/' + tree['path'], tree, inputs, uefi / tree['path'], objects_only=True)
     community = src / 'board-patch'
-    checkout('board-patch', lock['board_patch'], inputs, community)
+    checkout('board-patch', lock['board_patch'], inputs, community, objects_only=True)
     darwin = src / 'DarwinBoot'
-    checkout('DarwinBoot', PIN['darwinboot'], inputs, darwin)
-    build = output / f'firmware{variant}'
+    checkout('DarwinBoot', PIN['darwinboot'], inputs, darwin, objects_only=True)
+    # A changed configuration must also restage the generated C memory map.
+    build = output / f'firmware{variant}' / version
+    build.parent.mkdir(exist_ok=True)
     if not build.exists():
         # Publish only a complete source tree; an interrupted compiler can then resume.
         with tempfile.TemporaryDirectory(dir=output) as preparation:
             staged = Path(preparation) / 'source'
             run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi, '--community', community,
                 '--secpart', secpart, '--output', staged)
-            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin)
+            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin, '--board-config', board_config)
             if esp:
                 loader = tomllib.loads((REPO / 'firmware/ufs-loader/sources.lock.toml').read_text())
                 source = src / 'sunuefi'
-                checkout('sunuefi', loader['sunuefi'], inputs, source)
+                checkout('sunuefi', loader['sunuefi'], inputs, source, objects_only=True)
                 run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--mode', 'boot',
                     '--esp-name', 'macos_esp', '--sunuefi', source)
             staged.rename(build)
@@ -229,7 +268,11 @@ def firmware(output, inputs, esp=False):
     with tempfile.TemporaryDirectory(dir=output) as publication:
         completed = Path(publication) / fd.name
         shutil.copyfile(build / 'Build/erhaiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd', completed)
+        completed_stamp = Path(publication) / stamp.name
+        completed_stamp.write_text(version)
+        stamp.unlink(missing_ok=True)
         completed.replace(fd)
+        completed_stamp.replace(stamp)
     print(fd)
 
 
@@ -480,9 +523,6 @@ def main():
         builder['build'](output, inputs, args.recipe, args.data_size_mib)
         return
     if args.target == 'firmware':
-        if (output / 'erhai.fd').is_file():
-            print(output / 'erhai.fd')
-            return
         firmware(output, inputs)
         return
     if args.target == 'boot':
@@ -490,9 +530,7 @@ def main():
         stamp = (output / name).with_suffix('.storage-version')
         if not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version():
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
-        fd = output / ('erhai-esp.fd' if args.esp else 'erhai.fd')
-        if not fd.is_file():
-            firmware(output, inputs, args.esp)
+        firmware(output, inputs, args.esp)
         pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after)
         return
     if args.target == 'kernel' and kernel.is_file():

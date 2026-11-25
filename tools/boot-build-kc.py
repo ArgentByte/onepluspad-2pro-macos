@@ -58,9 +58,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("kc", "fd", "dtb", "output", "adt-tools", "soc-dts", "unixnu"):
         parser.add_argument("--" + name, type=Path, required=True)
-    board = tomllib.loads((BOARD / "board.toml").read_text())
-    parser.add_argument("--root-volume-uuid", default=board["payload"]["adt"]["root_match_volume_uuid"])
-    parser.add_argument("--systemos-uuid", default=board["adt"]["chosen"]["string"]["owner-systemos-uuid"])
+    parser.add_argument("--board-config", type=Path, default=BOARD / "board.toml")
+    parser.add_argument("--root-volume-uuid")
+    parser.add_argument("--systemos-uuid")
     parser.add_argument("--abl-splash-region", action="store_true",
                         help="Restore the stock splash reservation in the ABL DTB")
     parser.add_argument("--esp-bundle", type=Path,
@@ -69,6 +69,14 @@ def main():
     parser.add_argument("--data-seed", type=Path)
     parser.add_argument("--trust-cache", type=Path)
     args = parser.parse_args()
+    config_path = args.board_config.resolve()
+    board = tomllib.loads(config_path.read_text())
+    board_memory = runpy.run_path(str(ROOT / "tools/fw-prepare-diagnostic.py"))["board_memory"]
+    _, _, dts = board_memory(board)
+    if args.root_volume_uuid is None:
+        args.root_volume_uuid = board["payload"]["adt"]["root_match_volume_uuid"]
+    if args.systemos_uuid is None:
+        args.systemos_uuid = board["adt"]["chosen"]["string"]["owner-systemos-uuid"]
     if args.boot_args is None:
         if args.data_seed and args.trust_cache:
             args.boot_args = (BASE_ARGS + " sheng-smp=1 piano-reset-after=300 piano-fbdump=1 droidvm-timebase-hz=24000000 native-ufs-root=1"
@@ -88,8 +96,8 @@ def main():
             (device / sub).mkdir(parents=True)
         generator = device / "tooling/adt/make-piano-adt.py"
         shutil.copyfile(args.adt_tools / generator.name, generator)
-        (device / "board.toml").symlink_to(BOARD / "board.toml")
-        (device / "dts/piano.dts").symlink_to(BOARD / "erhai.dts")
+        (device / "board.toml").symlink_to(config_path)
+        (device / "dts/piano.dts").write_text(dts)
         (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
         stage_adt_sources(args.unixnu.resolve(), work)
         common = work / "UniXNU-sm8750-common"
@@ -99,7 +107,7 @@ def main():
         if not chip.exists():
             chip.write_text(secrets.token_hex(8))
         tree = work / "erhai.adt"
-        subprocess.run([sys.executable, generator, tree, "--identity", BOARD / "board.toml",
+        subprocess.run([sys.executable, generator, tree, "--identity", config_path,
                         "--root-volume-uuid", args.root_volume_uuid, "--systemos-uuid", args.systemos_uuid,
                         "--unique-chip-id", chip.read_text().strip(), "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],

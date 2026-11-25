@@ -3,6 +3,7 @@
 """Export verified source objects into a fresh board firmware build directory."""
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -10,6 +11,21 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+
+def board_memory(config):
+    """Render the hardware DTS and return the matching UEFI physical window."""
+    template = (ROOT / "boards/erhai/erhai.dts").read_text()
+    marker = "/* XNU_RAM_REG */"
+    node = re.search(r'\bmemory@([\da-fA-F]+)\s*\{[^}]*?' + re.escape(marker), template)
+    if node is None or template.count(marker) != 1:
+        raise ValueError("Expected one XNU_RAM_REG marker in the board memory node")
+    base = int(node[1], 16)
+    size = int(str(config["payload"]["adt"]["owned_memory_size"]), 0)
+    # Match the pinned DarwinBoot WindowSize.h accepted range and alignment.
+    if not 0x10000000 <= size <= 0x200000000 or size % 0x200000:
+        raise ValueError("owned_memory_size must be 256 MiB to 8 GiB in 2 MiB steps")
+    reg = f"reg = <{base >> 32:#x} {base & 0xffffffff:#x} {size >> 32:#x} {size & 0xffffffff:#x}>;"
+    return base, size, template.replace(marker, reg)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
