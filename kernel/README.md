@@ -11,8 +11,6 @@ live in [`../drivers`](../drivers).
 ```
 patches/<xnu version>/
   series        the order in which patches apply
-  baseline/     generic changes for non-Apple arm64 hardware with 4 KiB pages
-  sm8750/       SoC support
   local/        changes that first appeared in this project
 config/         kernel configuration fragments
 ```
@@ -30,3 +28,16 @@ with one commit per patch. Make changes there, commit them, then
 The series in this directory is the authority; the checkout is disposable.
 
 The patches are derived from XNU and are licensed under APSL-2.0.
+
+## Pinned imports
+
+The sequence contains 71 upstream patches and twelve local patches. Entries
+starting with `@` name a URL and SHA-256 in the kernel lock file. The original
+patch is checked and cached outside this repository, preserving its contents
+and attribution, including obsolete upstream build files. Local patches live
+here. Upstream mailboxes without an email keep the author name and use a
+placeholder recorded in the pin; a plain diff uses the pin's attribution.
+
+Use `--cache <dir>` to choose the patch cache and `--reference <git-dir>` to
+fetch the pinned Apple revision from an existing checkout. Imported patches
+stay fixed during export; add subsequent changes as local commits.

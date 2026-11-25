@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# A patch's context markers include blank spaces and spaces before source tabs.
+*.patch -whitespace
