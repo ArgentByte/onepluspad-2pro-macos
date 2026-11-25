@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Link the board's native objects in provider order and verify the resulting fileset."""
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+WORK = Path.cwd()
+INPUTS = Path('/build/driver-inputs')
+OBJECTS = Path('/build/native-kexts')
+KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
+MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay', 'PianoNullEthernet',
+           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoThermal', 'PianoDwc3')
+
+
+def readback(path, expected):
+    sys.path.insert(0, str(WORK / 'scripts'))
+    from fileset_kc import Kernelcache
+    collection = Kernelcache(path.read_bytes())
+    info = next(s for s in collection.segments if s['name'] == '__PRELINK_INFO')['sections'][0]
+    start = info['fileoff']
+    plist = plistlib.loads(collection.data[start:start + info['size']].rstrip(b'\0'))
+    bundles = plist['_PrelinkInfoDictionary']
+    names = {b['CFBundleIdentifier'] for b in bundles}
+    for b in bundles:
+        missing = set(b.get('OSBundleLibraries', {})) - names
+        if missing:
+            raise ValueError(f'{b["CFBundleIdentifier"]}: missing libraries {missing}')
+    if set(KEEP.read_text().split()) - names or expected - set(collection.entries):
+        raise ValueError('Requested bundle missing from the kernel collection')
+    segments = sorted((s['va'], s['va'] + s['size'], bundle, s['name']) for bundle in collection.entries
+                      for s in collection.macho(bundle)['segments'] if s['size'] and s['name'] != '__LINKEDIT')
+    for left, right in zip(segments, segments[1:]):
+        if left[1] > right[0]:
+            raise ValueError(f'Overlapping segments {left} and {right}')
+    print(f'{len(collection.entries)} entries and {len(segments)} private segments; all requested bundles present')
+
+
+def main():
+    native = INPUTS / 'native'
+    persistent = sys.argv[1:] == ['--persistent-data']
+    suffix = '-persistent' if persistent else ''
+    target = Path('/build') / f'kernelcollection{suffix}.bin'
+    keep = KEEP.read_text().split()
+    specs = [(Path('/build/persistent-kexts') if persistent and name == 'NativeUfs' else OBJECTS) /
+             (name + '.json') for name in MODULES]
+    kernel = WORK / 'out/k27/kernel.macho'
+    base = INPUTS / 'desktop_collection.bin'
+    with tempfile.TemporaryDirectory(dir='/build') as temp:
+        staging = Path(temp)
+        # Each call gets a clean copy of the pinned builder sources.
+        subprocess.run(['git', 'clone', '-q', '--local', WORK, staging / 'builder'], check=True)
+        builder = staging / 'builder'
+        for group in ('k27-kc', 'k273-kc'):
+            for patch in sorted((native / 'patches' / group).glob('*.patch')):
+                subprocess.run(['git', '-C', builder, 'apply', patch], check=True)
+        (builder / 'configs/kc-keep.txt').write_text(KEEP.read_text())
+        layout = staging / 'segments.json'
+        subprocess.run(['python3', builder / 'k27/kc27-layout.py', base, kernel,
+                        '--natives', OBJECTS], check=True)
+        # The layout checker estimates headroom using the current kernel's size.
+        # Link the collection at the addresses actually used to link the Mach-O.
+        segments = tomllib.loads(Path('/project/pins/kernel-build.lock.toml').read_text())['mac17j_segments']
+        layout.write_text(json.dumps(dict(DATA_CONST_START=segments['__DATA_CONST'], DATA_START=segments['__KLDDATA'])))
+        candidate = staging / 'collection.bin'
+        env = dict(os.environ, KC_NATIVE_PLACEMENT='best-fit', KC_SEGADDRS_JSON=str(layout))
+        command = ['python3', builder / 'k27/kc-build273-piano.py', base, kernel, candidate, '--keep', *keep,
+                   '--native', *specs]
+        with (Path('/build') / f'collection{suffix}.log').open('w') as report:
+            subprocess.run(command, env=env, check=True, stdout=report, stderr=subprocess.STDOUT)
+        for line in (Path('/build') / f'collection{suffix}.log').read_text().splitlines():
+            if 'problem slots' in line and not line.endswith(': 0 problem slots'):
+                raise ValueError(line)
+        readback(candidate, {json.loads(spec.read_text())['bundle'] for spec in specs})
+        candidate.with_suffix('.natives.json').replace(target.with_suffix('.natives.json'))
+        candidate.replace(target)
+    print(target)
+
+
+if __name__ == '__main__':
+    main()

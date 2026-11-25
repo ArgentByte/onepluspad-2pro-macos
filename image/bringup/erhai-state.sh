@@ -1,0 +1,225 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# The RAM seed supplies a UTC floor until a board RTC is available.
+stamp=/private/var/db/erhai-build-utc
+if [ -f "$stamp" ] && read -r utc < "$stamp"; then
+    if [ "$(/bin/date -u +%Y)" -ge 2024 ] || /bin/date -u "$utc" >/dev/null; then
+        /bin/rm -f "$stamp"
+    fi
+fi
+exec /usr/bin/perl - "$@" <<'PERL'
+use strict;
+use warnings;
+use File::Find qw(find);
+use JSON::PP;
+use POSIX qw(setsid strftime);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
+
+my $watch = (@ARGV && $ARGV[0] eq '--watch');
+if ($watch) {
+    # Release rc.server only after its child has left the boot task's process group.
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    my $pid = fork();
+    defined $pid or die "fork: $!";
+    if ($pid) {
+        close $writer;
+        exit(defined getc($reader) ? 0 : 1);
+    }
+    close $reader;
+    defined(setsid()) or die "setsid: $!";
+    print {$writer} "+" or die "reporter startup: $!";
+    close $writer;
+}
+open(STDOUT, '>', '/dev/console') or die "console: $!";
+$| = 1;
+
+my $firmware_child;
+if ($watch && grep { $_ eq '--start-gpu' } @ARGV) {
+    # The firmware helper waits on the driver's matching notification. Start it as
+    # soon as SystemOS and Data are available, outside the boot task's process group.
+    my $loader = '/Library/PrivilegedHelperTools/adreno-firmware';
+    if (-x $loader) {
+        $firmware_child = fork();
+        if (!defined $firmware_child) { warn "firmware helper: fork: $!"; }
+        elsif (!$firmware_child) { exec {$loader} $loader; exit 1; }
+    }
+}
+
+my @services = qw(WindowServer loginwindow Dock Finder SystemUIServer opendirectoryd fskitd logd cryptexd apsd);
+my (%read_file, %reported);
+my $last_window_pid = 0;
+my $window_exits = 0;
+my $budget = 6144;
+my $window_reserve = 1792;
+my $json = JSON::PP->new->utf8;
+
+sub field {
+    my ($value, $limit) = @_;
+    return '-' unless defined $value && !ref $value && length $value;
+    $value =~ s/[^ -~]/?/g;
+    return substr($value, 0, $limit);
+}
+
+sub read_report {
+    my ($path) = @_;
+    open(my $in, '<:raw', $path) or return;
+    local $/;
+    my $raw = <$in>;
+    my ($header, $used) = eval { $json->decode_prefix($raw) };
+    return unless ref($header) eq 'HASH';
+    # Modern IPS starts with one metadata object followed by the JSON body.
+    my $body = $header;
+    if (!exists $body->{threads}) {
+        $body = eval { $json->decode(substr($raw, $used)) };
+    }
+    return unless ref($body) eq 'HASH' && ref($body->{threads}) eq 'ARRAY';
+    return ($body, $header);
+}
+
+sub crash_summary {
+    my ($body, $name) = @_;
+    my $threads = $body->{threads};
+    my $index = $body->{faultingThread};
+    ($index) = grep { $threads->[$_]{triggered} } 0 .. $#$threads unless defined $index;
+    my $ex = $body->{exception} || {};
+    my $term = $body->{termination} || {};
+    my $reason = $term->{indicator} // $term->{reason};
+    $reason //= join(' ', @{$term->{reasons}}) if ref($term->{reasons}) eq 'ARRAY';
+    $reason //= join(' ', @{$term->{details}}) if ref($term->{details}) eq 'ARRAY';
+    my $out = sprintf "ERHAI-CRASH process=%s exception=%s signal=%s codes=%s termination=%s/%s reason=%s thread=%s\n",
+        field($name, 70), field($ex->{type}, 40), field($ex->{signal}, 30), field($ex->{codes}, 80),
+        field($term->{namespace}, 48), field($term->{code}, 30), field($reason, 160), field($index, 8);
+    my $thread = defined $index ? $threads->[$index] : undef;
+    my $frames = $thread ? ($thread->{frames} || []) : [];
+    my $images = $body->{usedImages} || [];
+    for my $n (0 .. $#$frames) {
+        last if $n == 10;
+        my $f = $frames->[$n];
+        my $image = defined $f->{imageIndex} ? $images->[$f->{imageIndex}] : undef;
+        $image ||= {};
+        my $binary = $image->{name} // $image->{path} // $image->{uuid};
+        $binary =~ s{.*/}{} if defined $binary;
+        $out .= sprintf "  %02d %s+0x%x %s+%d\n", $n, field($binary, 44), $f->{imageOffset} // 0,
+            field($f->{symbol}, 70), $f->{symbolLocation} // 0;
+    }
+    return $out;
+}
+
+sub new_reports {
+    return if $budget <= 0;
+    my @roots = grep { -d $_ } ('/Library/Logs/DiagnosticReports', '/private/var/db',
+        '/private/var/mobile/Library/Logs/CrashReporter', glob('/Users/*/Library/Logs/DiagnosticReports'));
+    my @paths;
+    {
+        # Some protected directories are unreadable even to the system reporter.
+        local $SIG{__WARN__} = sub {
+            warn @_ unless $_[0] =~ /Can't opendir\(.*\): (?:Operation not permitted|Permission denied)/;
+        };
+        find({no_chdir => 1, wanted => sub {
+            my $p = $File::Find::name;
+            push @paths, $p if $p =~ /\.ips\z/i && !$read_file{$p} && !-l $p && -f $p;
+        }}, @roots) if @roots;
+    }
+    # Print the first available WindowServer report even in a storm of unrelated crashes.
+    my %modified = map { $_ => ((stat($_))[9] // 0) } @paths;
+    @paths = sort { ($b =~ m{/WindowServer[-_]}i) <=> ($a =~ m{/WindowServer[-_]}i)
+                    || $modified{$a} <=> $modified{$b} || $a cmp $b } @paths;
+    for my $path (@paths) {
+        my ($body, $header) = read_report($path);
+        next unless $body;       # ReportCrash may still be writing this file.
+        $read_file{$path} = 1;
+        my $name = $body->{procName} // $header->{app_name} // $header->{name};
+        next unless defined $name;
+        next if $reported{$name}++;
+        my $available = $budget - (($name eq 'WindowServer' || $reported{WindowServer}) ? 0 : $window_reserve);
+        my $summary = crash_summary($body, $name);
+        for my $line (split /(?<=\n)/, $summary) {
+            last if length($line) > $available;
+            print $line;
+            $available -= length($line);
+            $budget -= length($line);
+        }
+    }
+}
+
+sub window_exit_log {
+    my ($previous, $current, $seconds) = @_;
+    my $heading = "ERHAI-WS-EXIT pid=$previous next=$current\n";
+    # Leave room for a status line and for LF -> CRLF on the console.
+    my $capacity = 2048 - length($heading) - 72;
+    my @tail;
+    my $bytes = 0;
+    my $pid = open(my $pipe, '-|');
+    unless (defined $pid) { print $heading, "log show: fork failed\n"; return; }
+    if (!$pid) {
+        open(STDERR, '>&', STDOUT) or exit 1;
+        # rc.server's descendants inherit the boot task's unavailable XPC services.
+        # A directory store can read persisted events without a live logd connection.
+        my $start = strftime('%Y-%m-%d %H:%M:%S', localtime(time - $seconds));
+        exec '/usr/bin/log', 'show', '--directory', '/private/var/db/diagnostics',
+            '--start', $start, '--process', "$previous", '--info', '--no-pager', '--style', 'compact';
+        exit 1;
+    }
+    local $SIG{ALRM} = sub { kill 'KILL', $pid; };
+    alarm 10;  # Keep sampling even if logd stalls during a crash.
+    while (my $line = <$pipe>) {
+        $line =~ s/[\r\n]+\z//;
+        next if !$line || $line =~ /^(?:Timestamp\s|Filtering the log data|Log\s+-\s+Default:|Activity\s+-)/;
+        $line = substr($line, 0, 100) . ' ... ' . substr($line, -300) if length($line) > 405;
+        push @tail, $line;
+        $bytes += length($line) + 2;
+        $bytes -= length(shift @tail) + 2 while @tail > 30 || $bytes > $capacity;
+    }
+    close $pipe;
+    my $status = $?;
+    alarm 0;
+    print $heading, map { "$_\n" } @tail;
+    print "ERHAI-WS-LOG lines=", scalar(@tail), " wait_status=$status\n";
+}
+
+if ($watch && open(my $limits, '-|', '/usr/sbin/sysctl', 'kern.maxvnodes', 'kern.maxproc',
+                  'kern.maxfiles', 'kern.maxfilesperproc', 'kern.nbuf')) {
+    my @values = <$limits>;
+    close $limits;
+    chomp @values;
+    print "ERHAI-LIMITS ", join(' ', @values), "\n";
+}
+my $next = clock_gettime(CLOCK_MONOTONIC);
+my $last_sample = $next;
+while (1) {
+    undef $firmware_child if $firmware_child && waitpid($firmware_child, 1) == $firmware_child;
+    my %running;
+    my ($window_pid, $sampled) = (0, 0);
+    if (open(my $ps, '-|', '/bin/ps', '-Aww', '-o', 'pid=,comm=')) {
+        while (<$ps>) {
+            chomp;
+            next unless /^\s*(\d+)\s+(.+)$/;
+            my ($pid, $name) = ($1, $2);
+            $name =~ s{.*/}{};
+            $running{$name} = 1;
+            $window_pid = $pid if $name eq 'WindowServer';
+        }
+        $sampled = close $ps;
+    }
+    my $uid = (stat('/dev/console'))[4];
+    my $user = !defined($uid) ? 'unknown' : ($uid == 0 ? 'root' : (getpwuid($uid) // $uid));
+    printf "ERHAI-STATE uptime_s=%d %s console_user=%s\n", clock_gettime(CLOCK_MONOTONIC),
+        join(' ', map { "$_=" . ($running{$_} // 0) } @services), $user;
+    if ($watch && $sampled) {
+        my $now = clock_gettime(CLOCK_MONOTONIC);
+        if ($last_window_pid && $last_window_pid != $window_pid && $window_exits < 3) {
+            ++$window_exits;
+            my $seconds = int($now - $last_sample) + 5;
+            window_exit_log($last_window_pid, $window_pid, $seconds > 20 ? $seconds : 20);
+        }
+        $last_window_pid = $window_pid;
+        $last_sample = $now;
+    }
+    new_reports();
+    last unless $watch;
+    $next += 15;
+    my $now = clock_gettime(CLOCK_MONOTONIC);
+    $next += 15 while $next <= $now;
+    sleep($next - $now);
+}
+PERL

@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Compile the board's native driver objects against this build of XNU."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+PROJECT = Path('/project')
+WORK = Path.cwd()
+INPUTS = Path('/build/driver-inputs')
+NATIVE = INPUTS / 'native'
+K27 = NATIVE / 'tooling/k27'
+PACKAGE = NATIVE / 'package'
+DRIVERS = PROJECT / 'drivers'
+OUTPUT = Path('/build/native-kexts')
+INCLUDE = OUTPUT / 'include'
+PIN = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
+GLUE = K27 / 'NativeKextGlue.cpp'
+os.environ['PIANO_K27_TREE'] = str(WORK)
+
+
+def run(*args, **kwargs):
+    subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+def compile_driver(name, sources, includes=(), defines=(), descriptor=None, destination=OUTPUT):
+    target = destination / name
+    run('python3', K27 / 'build-native-kext.py', name, *sources, GLUE, '--obj', 'native-obj',
+        '--out', target, *(v for path in includes for v in ('-I', path)),
+        *(v for define in defines for v in ('-D', define)))
+    objects = target / 'objects.json'
+    if name == 'PianoA830':
+        run('python3', K27 / 'coalesce-weak.py', objects, target / 'coalesced')
+        objects = target / 'coalesced/objects.json'
+    spec = json.loads((descriptor or K27 / 'kext' / (name + '.json')).read_text())
+    spec['objects'] = str(objects)
+    (destination / (name + '.json')).write_text(json.dumps(spec, indent=2) + '\n')
+
+
+def sdk_headers():
+    sdk = INPUTS / PIN['mac_sdk']['directory']
+    headers = sdk / 'System/Library/Frameworks/Kernel.framework/Headers'
+    (INCLUDE / 'IOKit').mkdir(parents=True, exist_ok=True)
+    for group in ('storage', 'graphics', 'hidsystem', 'hid'):
+        (INCLUDE / 'IOKit' / group).symlink_to(headers / 'IOKit' / group)
+    (INCLUDE / 'IOKit/network').symlink_to(INPUTS / 'network')
+    (INCLUDE / 'HIDDriverKit').symlink_to(headers / 'HIDDriverKit')
+    (INCLUDE / 'TargetConditionals.h').symlink_to(sdk / 'usr/include/TargetConditionals.h')
+    return headers
+
+
+def display_abi():
+    run('make', '-C', INPUTS / 'lzfse', '-j8')
+    decompress = NATIVE / 'tooling/k273/decompress-kernelcache.py'
+    # Keep its IM4P parser and fat-slice checks, run the pinned Linux LZFSE decoder.
+    linux_tool = INPUTS / 'decompress.py'
+    source = decompress.read_text().replace("'/usr/bin/compression_tool', '-decode', '-a', 'lzfse'",
+                                            "str(Path(__file__).parent / 'lzfse/build/bin/lzfse'), '-decode'")
+    linux_tool.write_text(source)
+    for key in ('display_reference', 'desktop_collection'):
+        pin = PIN[key]
+        run('python3', linux_tool, INPUTS / 'apple' / pin['build'] / pin['member'], INPUTS / (key + '.bin'),
+            '--sha256', pin['sha256'])
+    ref = INPUTS / 'display_reference.bin'
+    base = INPUTS / 'desktop_collection.bin'
+    family = 'com.apple.iokit.IOMobileGraphicsFamily'
+    classes = ['IOMobileFramebuffer', 'IOMobileFramebufferLegacy', 'IOMFBSwapIORequest']
+    run('python3', NATIVE / 'tooling/k273/check-family-abi.py', '--vtables-only', ref, base,
+        *(f'{cls}@{family}' for cls in classes))
+    header = INCLUDE / 'IOMobileFramebufferABI.h'
+    run('python3', WORK / 'scripts/gen-iomfb-abi.py', ref, header)
+    lines = header.read_text().splitlines(keepends=True)
+    header.write_text(''.join(line.replace('0x1dd8', '0x23a0') if 'iomfbLegacyState' in line
+                              or 'static_assert' in line else line for line in lines))
+
+
+def graphics():
+    root = PACKAGE / 'PianoA830'
+    a = root / 'adreno830'
+    soc = a / 'platform/sm8750'
+    kits = root / 'kits'
+    board = root / 'board'
+    run('git', '-C', NATIVE, 'apply', PROJECT / 'drivers/soc/gpu/a830-board.patch')
+    units = ('UserClient Submit Ring Vm Memory Cpu SmmuMemory SmmuContext GmuContext GpuContext GmuMemory '
+             'Timer Pwrup Firmware FirmwareDefaults Sha256 KernelTime').split()
+    sources = [a / ('NativeAdreno' + n + '.cpp') for n in units]
+    sources += [a / 'Adreno830Status.cpp']
+    sources += [a / ('A830' + n + '.cpp') for n in
+                'Smmu GmuFirmware Gmu Votes Hfi Cp Zap Irq Fence SelfTest PowerState Recovery Dcvs'.split()]
+    sources += [a / 'NativeAdrenoPublish.cpp', a / 'Adreno830Start.cpp']
+    sources += [soc / ('Sm8750' + n + '.c') for n in 'GpuPower Rpmh Scm SocInfo AossQmp Llcc Tsens'.split()]
+    sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
+    sources += [board / n for n in ['PianoA830.cpp', 'PianoA830Board.cpp', 'PianoA830Survey.cpp']]
+    gpu = DRIVERS / 'soc/gpu'
+    compile_driver('PianoA830', [*sources, gpu / 'VendorFirmware.cpp'],
+                   [a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu], ['ADRENO830_MACOS'])
+
+
+def storage_driver(persistent=False):
+    includes = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
+    defines = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'NATIVE_UFS_SM8750=1',
+               'NATIVE_UFS_POLL_ONLY=1', 'NATIVE_UFS_UNVERIFIED_ROOT=1']
+    if persistent:
+        defines.append('NATIVE_UFS_DATA_WRITES=1')
+    compile_driver('NativeUfs', [DRIVERS / 'soc/ufs/NativeUfs.cpp'], includes, defines,
+                   destination=Path('/build/persistent-kexts') if persistent else OUTPUT)
+
+
+def main():
+    headers = sdk_headers()
+    display_abi()
+    run('git', '-C', NATIVE, 'apply', PROJECT / 'tools/build-support/erhai-usb.patch')
+    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+    (INCLUDE / 'ErhaiUsbRepeater.inc').write_text(''.join(
+        f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in board['usb']['repeater']['tuning']))
+    common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
+    storage = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
+    compile_driver('ARMPlatformStandIn', [PACKAGE / 'ARMPlatformStandIn/ARMPlatformStandIn.cpp',
+                   PACKAGE / 'ARMPlatformStandIn/UsbCableKeys.cpp', PACKAGE / 'PianoUsbHostStandIn/PianoUsbHostStandIn.cpp'])
+    storage_driver()
+    compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'], storage, common)
+    compile_driver('NativeGopDisplay', [PACKAGE / 'NativeGopDisplay/NativeGopDisplay.cpp'], [INCLUDE], ['NATIVE_GOP_IOMFB_ABI=2'])
+    compile_driver('PianoNullEthernet', [PACKAGE / 'PianoNullEthernet/PianoNullEthernet.cpp'], [INCLUDE])
+    compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
+    touch = DRIVERS / 'board/erhai/touch'
+    compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
+    graphics()
+    thermal = DRIVERS / 'soc/thermal'
+    compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
+    usb = PACKAGE / 'PianoDwc3'
+    compile_driver('PianoDwc3', [usb / 'PianoDwc3.cpp', usb / 'PianoUsbNet.cpp'],
+                   [usb, *(PACKAGE / d for d in ('PianoKeyboard', 'PianoBacklight', 'PianoBluetooth', 'PianoPower')),
+                    INCLUDE, headers], common)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--persistent-data']:
+        storage_driver(persistent=True)
+    elif sys.argv[1:] in (['--storage-only'], ['--storage-only', '--persistent-data']):
+        storage_driver(persistent='--persistent-data' in sys.argv[1:])
+        compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'],
+                       [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk'], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+    else:
+        main()

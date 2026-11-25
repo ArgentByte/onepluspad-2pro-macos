@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Build native macOS components in an external output directory on x86_64 Linux."""
+import argparse
+import hashlib
+import json
+import os
+import runpy
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+import urllib.request
+
+REPO = Path(__file__).resolve().parents[1]
+PIN = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
+
+
+def run(*args, **kwargs):
+    subprocess.run([str(a) for a in args], check=True, **kwargs)
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def stage_file(pin, inputs, destination):
+    if destination.is_file() and digest(destination) == pin['sha256']:
+        return
+    source = inputs / pin['filename']
+    if source.is_file():
+        shutil.copyfile(source, destination)
+    else:
+        try:
+            with urllib.request.urlopen(pin['url'], timeout=60) as stream, destination.open('wb') as output:
+                shutil.copyfileobj(stream, output)
+        except OSError as error:
+            sys.exit(f'{error}\nSupply the pinned input at {source}')
+    if digest(destination) != pin['sha256']:
+        sys.exit(f'Wrong {pin["filename"]} digest. Supply the pinned input at {source}')
+
+
+def checkout(name, pin, inputs, destination):
+    source = inputs / 'git' / name
+    if (destination / '.git').exists():
+        head = subprocess.check_output(['git', '-C', destination, 'rev-parse', 'HEAD'], text=True).strip()
+        if head != pin['commit']:
+            sys.exit(f'{destination}: expected {pin["commit"]}, found {head}')
+        return
+    run('git', 'init', '-q', destination)
+    git = ['git', '-C', destination]
+    run(*git, 'remote', 'add', 'origin', pin['url'])
+    run(*git, 'fetch', '-q', '--depth=1', source if source.is_dir() else 'origin', pin['commit'])
+    run(*git, 'checkout', '-q', '--detach', pin['commit'])
+
+
+def in_container(output, image, script, *args):
+    run('docker', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
+        '--user', f'{os.getuid()}:{os.getgid()}', '--memory', '14g', '--memory-swap', '20g', '--cpus', '8',
+        '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-w', '/build/builder',
+        '-e', 'HOME=/build', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'SOURCE_DATE_EPOCH=1794009600',
+        '-e', 'ZERO_AR_DATE=1', '-e', 'JOBS=8', image, 'python3', '/project/tools/build-support/' + script, *args)
+
+
+def drivers(output, inputs):
+    directory = output / 'driver-inputs'
+    directory.mkdir()
+    sdk = inputs / PIN['mac_sdk']['directory']
+    if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
+        sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {sdk}')
+    shutil.copytree(sdk, directory / sdk.name, symlinks=True)
+    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
+    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
+    checkout('native', native, inputs, directory / 'native')
+    checkout('IONetworkingFamily', PIN['network_headers'], inputs, directory / 'network')
+    sources = json.loads((output / 'builder/configs/sources.lock.json').read_text())
+    checkout('lzfse', sources['sources']['lzfse'], inputs, directory / 'lzfse')
+    apple = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
+    for pin in [PIN['display_reference'], PIN['desktop_collection']]:
+        member = next(m for m in apple['member'] if m['file'] == pin['member'] and m['source'] == pin['build'])
+        relative = Path(pin['build']) / member['file']
+        local = inputs / 'apple' / relative
+        target = directory / 'apple' / relative
+        if local.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local, target)
+        else:
+            run(sys.executable, REPO / 'tools/fetch-inputs.py', 'fetch', '--cache', directory / 'apple',
+                '--source', member['source'], '--only', member['file'])
+        if digest(target) != member['sha256']:
+            sys.exit(f'Wrong {member["file"]} digest. Supply the pinned input at {local}')
+    in_container(output, PIN['container']['image'], 'drivers.py')
+
+
+
+def storage_version():
+    # Both storage drivers consume shared headers. Update already-built collections
+    # when local source changes, including headers newly introduced by a board fix.
+    files = [REPO / 'tools/build-support/drivers.py', REPO / 'tools/build-support/collection.py',
+             REPO / 'kernel/config/desktop-kc-keep.txt']
+    for folder in ('drivers/common', 'drivers/soc/ufs'):
+        files += sorted(f for f in (REPO / folder).rglob('*') if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp'))
+    digest = hashlib.sha256()
+    for f in files:
+        digest.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
+    return digest.hexdigest()
+
+
+def collection(output, inputs, persistent):
+    version = storage_version()
+    image = PIN['container']['image']
+    objects = output / 'native-kexts'
+    stamp = objects / 'storage-inputs.sha256'
+    if not (objects / 'PianoDwc3.json').is_file():
+        drivers(output, inputs)
+        stamp.write_text(version)
+    base_current = stamp.is_file() and stamp.read_text() == version
+    mode = ['--persistent-data'] if persistent else []
+    persisted = output / 'persistent-kexts/storage-inputs.sha256'
+    if persistent:
+        if not persisted.is_file() or persisted.read_text() != version:
+            if not base_current:
+                # A different shared RAMBlock invalidates the old read-only pair.
+                stamp.unlink(missing_ok=True)
+            options = mode if base_current else ['--storage-only', *mode]
+            in_container(output, image, 'drivers.py', *options)
+            persisted.write_text(version)
+    elif not base_current:
+        if persisted.is_file() and persisted.read_text() != version:
+            persisted.unlink()
+        in_container(output, image, 'drivers.py', '--storage-only')
+        stamp.write_text(version)
+    in_container(output, image, 'collection.py', *mode)
+    if storage_version() != version:
+        sys.exit('Storage sources changed during compilation. Run the collection build again.')
+    name = 'kernelcollection-persistent' if mode else 'kernelcollection'
+    (output / (name + '.storage-version')).write_text(version)
+
+
+def update_kernel(output, inputs):
+    # Fast-forward an existing generated source tree. A temporary xnu-tree sync
+    # validates the complete public series without changing timestamps on the old
+    # kernel's unaffected inputs or touching the SDK, toolchain or userland.
+    tree = output / 'builder/out/k27/xnu'
+    git = ['git', '-C', tree]
+    if not (output / 'builder/out/k27/kernel.macho').is_file():
+        sys.exit('Build the kernel in this output directory before updating it')
+    if subprocess.check_output([*git, 'status', '--porcelain'], text=True).strip():
+        sys.exit(f'Generated XNU tree has local changes: {tree}')
+    reference = inputs / 'git/xnu'
+    if not reference.is_dir():
+        reference = output / 'builder/out/x12377/xnu-m'
+    with tempfile.TemporaryDirectory(dir=output) as staging:
+        donor = Path(staging) / 'xnu'
+        run(sys.executable, REPO / 'tools/xnu-tree', 'sync', donor, '--cache', output / 'kernel-patches', '--reference', reference)
+        run(*git, 'fetch', '-q', donor, 'HEAD')
+        changed = subprocess.check_output([*git, 'diff', '--name-only', 'HEAD', 'FETCH_HEAD'], text=True).splitlines()
+        if any(Path(f).suffix.lower() not in ('.c', '.cc', '.cpp', '.s') for f in changed):
+            sys.exit('Kernel headers or build inputs changed; use a fresh output to regenerate the SDK and kext ABI')
+        run(*git, 'merge', '--ff-only', 'FETCH_HEAD')
+        run(*git, 'update-ref', 'refs/xnu-tree/applied', 'HEAD')
+    in_container(output, PIN['container']['image'], 'kernel.py', '--incremental')
+    # Each collection must be relinked at least once against the updated Mach-O.
+    for name in ('kernelcollection', 'kernelcollection-persistent'):
+        (output / (name + '.storage-version')).unlink(missing_ok=True)
+    print(output / 'builder/out/k27/kernel.macho')
+
+
+def container_image(inputs, directory):
+    pin = PIN['container']
+    tag = pin['image']
+    if subprocess.run(['docker', 'image', 'inspect', tag], stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        recipe = directory / 'Dockerfile'
+        stage_file(pin, inputs, recipe)
+        with recipe.open('rb') as stream:
+            run('docker', 'build', '--platform', 'linux/amd64', '-t', tag, '-', stdin=stream)
+    return tag
+
+
+def firmware(output, inputs, esp=False):
+    src = output / 'firmware-inputs'
+    src.mkdir(parents=True, exist_ok=True)
+    variant = '-esp' if esp else ''
+    fd = output / f'erhai{variant}.fd'
+    lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
+    secpart = inputs / 'SecParti.cfg'
+    if not secpart.is_file() and (inputs / 'uefi.img').is_file():
+        secpart = src / 'stock/raw/SecParti.cfg'
+        if not secpart.is_file():
+            run(sys.executable, REPO / 'tools/fw-extract-stock-uefi.py', '--stock-uefi', inputs / 'uefi.img',
+                '--output', src / 'stock')
+    if not secpart.is_file() or digest(secpart) != lock['erhai']['secpart_sha256']:
+        sys.exit(f'Supply {inputs / "uefi.img"} from the pinned stock firmware or its matching {inputs / "SecParti.cfg"}')
+    uefi = inputs / 'git/uefi'
+    if not uefi.is_dir():
+        uefi = src / 'uefi'
+        for tree in lock['tree']:
+            checkout('uefi/' + tree['path'], tree, inputs, uefi / tree['path'])
+    community = src / 'board-patch'
+    checkout('board-patch', lock['board_patch'], inputs, community)
+    darwin = src / 'DarwinBoot'
+    checkout('DarwinBoot', PIN['darwinboot'], inputs, darwin)
+    build = output / f'firmware{variant}'
+    if not build.exists():
+        # Publish only a complete source tree; an interrupted compiler can then resume.
+        with tempfile.TemporaryDirectory(dir=output) as preparation:
+            staged = Path(preparation) / 'source'
+            run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi, '--community', community,
+                '--secpart', secpart, '--output', staged)
+            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin)
+            if esp:
+                loader = tomllib.loads((REPO / 'firmware/ufs-loader/sources.lock.toml').read_text())
+                source = src / 'sunuefi'
+                checkout('sunuefi', loader['sunuefi'], inputs, source)
+                run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--mode', 'boot',
+                    '--esp-name', 'macos_esp', '--sunuefi', source)
+            staged.rename(build)
+    image = container_image(inputs, src)
+    run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
+        '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '-v', f'{build}:/build',
+        '-v', f'{REPO}:/project:ro', '-w', '/build', '-e', 'HOME=/build', image,
+        'bash', '/project/tools/fw-compile-diagnostic.sh')
+    with tempfile.TemporaryDirectory(dir=output) as publication:
+        completed = Path(publication) / fd.name
+        shutil.copyfile(build / 'Build/erhaiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd', completed)
+        completed.replace(fd)
+    print(fd)
+
+
+def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300):
+    directory = output / 'boot-inputs'
+    directory.mkdir(exist_ok=True)
+    image_lock = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
+    adt = image_lock['unixnu-adt-chosen-children']
+    checkout('UniXNU', {'url': adt['git'], 'commit': adt['base_commit']}, inputs, directory / 'UniXNU')
+    checkout('soc-dts', PIN['soc_dts'], inputs, directory / 'soc-dts')
+    for key in ('dtc', 'libfdt', 'linux_boot'):
+        pin = PIN[key]
+        deb = directory / pin['filename']
+        stage_file(pin, inputs, deb)
+        run('dpkg-deb', '-x', deb, directory / ('linux' if key == 'linux_boot' else 'tools'))
+    vendor, = (directory / 'linux/usr/lib/erhai/boot').glob('*/vendor_boot.img')
+    with vendor.open('rb') as stream:
+        header = stream.read(2128)
+        if header[:8] != b'VNDRBOOT' or struct.unpack_from('<I', header, 8)[0] != 4:
+            sys.exit('Expected a vendor_boot v4 image')
+        page, = struct.unpack_from('<I', header, 12)
+        ramdisk, = struct.unpack_from('<I', header, 24)
+        size, dtb_size = struct.unpack_from('<II', header, 2096)
+        stream.seek(((size + page - 1) // page + (ramdisk + page - 1) // page) * page)
+        dtb = directory / 'erhai-abl.dtb'
+        dtb.write_bytes(stream.read(dtb_size))
+    firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
+    if digest(dtb) != firmware_lock['erhai']['dtb_sha256']:
+        sys.exit('The DTB in the Linux package differs from the board pin')
+    suffix = '-persistent' if persistent else ''
+    variant = '-esp' if esp else ''
+    filename = f'boot{variant}{suffix}.img'
+    command = ['python3', '/project/tools/boot-build-kc.py', '--kc', f'/build/kernelcollection{suffix}.bin',
+               '--fd', f'/build/erhai{variant}.fd', '--dtb', '/build/boot-inputs/erhai-abl.dtb',
+               '--adt-tools', '/build/driver-inputs/native/tooling/adt',
+               '--soc-dts', '/build/boot-inputs/soc-dts/soc/sm8750/dts', '--unixnu', '/build/boot-inputs/UniXNU',
+               '--abl-splash-region', '--output', f'/build/{filename}']
+    if esp:
+        command += ['--esp-bundle', '/build/BOOT.BIN']
+    mounts = []
+    if data:
+        for name, path in [('data-seed', data), ('trust-cache', trust)]:
+            if not path.is_file():
+                sys.exit(f'Missing local {name}: {path}')
+            mounts += ['-v', f'{path.resolve()}:/{name}:ro']
+            command += ['--' + name, '/' + name]
+        # Boot the desktop with the RAM Data seed. The firmware keeps the panel state.
+        args = ('-v sheng-smp=1 vm_compression_limit=1572864 vm_compressor=2 '
+                'piano-usb=2 piano-usb-hid=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
+                'rootauth=0 union-hide-lower=1 piano-gpu=2 '
+                'k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/watchdogd,/usr/libexec/PerfPowerServices '
+                'panic_on_crash_disabled=1')
+        args += ' data-persist=2 data-store-flatten=1' if persistent else ' data-persist=0'
+        panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['size_mm']
+        args += f' native-gop-display-mm={panel[0]}x{panel[1]}'
+    else:
+        args = '-v vm_compression_limit=1572864'
+    config = firmware_lock['erhai']
+    console = config['ramoops_base'] + config['console_offset']
+    args += f' pstore-console={console:#x} pstore-console-size={config["console_size"]:#x}'
+    if reset_after:
+        args += f' piano-reset-after={reset_after}'
+    else:
+        args += ' piano-boot-guard=180 piano-boot-guard-exec=WindowServer piano-reset-to=normal'
+    command += ['--boot-args', args]
+    run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
+        '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '-v', f'{output}:/build',
+        '-v', f'{REPO}:/project:ro', *mounts, '-w', '/build', '-e', 'HOME=/build',
+        '-e', 'PATH=/build/boot-inputs/tools/usr/bin:/usr/lib/llvm-21/bin:/usr/bin:/bin',
+        '-e', 'LD_LIBRARY_PATH=/build/boot-inputs/tools/usr/lib/x86_64-linux-gnu',
+        '-e', 'PYTHONDONTWRITEBYTECODE=1', PIN['container']['image'], *command)
+    print(output / filename)
+
+
+def metal(output, inputs):
+    directory = output / 'metal'
+    directory.mkdir(parents=True)
+    builder = directory / 'builder'
+    checkout('builder', PIN['builder'], inputs, builder)
+    env = json.loads((builder / 'configs/env.lock.json').read_text())
+    for name in ('NativeMetal', 'metal2vulkan'):
+        pin = env['git'][name]
+        checkout(name, pin, inputs, builder / pin['path'])
+    native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
+    checkout('native', {'url': native['git'], 'commit': native['commit']}, inputs, directory / 'native')
+    sdk = inputs / PIN['mac_sdk']['directory']
+    if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
+        sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {sdk}')
+    shutil.copytree(sdk, builder / 'toolchains/sdks' / sdk.name, symlinks=True)
+    # A pre-fetched toolchain and Cargo registry are optional download caches.
+    offline = all((inputs / name).is_dir() for name in ('rustup', 'cargo'))
+    if offline:
+        for name in ('rustup', 'cargo'):
+            shutil.copytree(inputs / name, directory / name, symlinks=True)
+    image = container_image(inputs, directory)
+    network = ['--network', 'none', '-e', 'CARGO_NET_OFFLINE=true'] if offline else []
+    run('docker', 'run', '--rm', '--platform', 'linux/amd64', *network, '--user', f'{os.getuid()}:{os.getgid()}',
+        '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '-v', f'{output}:/build',
+        '-v', f'{REPO}:/project:ro', '-w', '/build/metal/builder', '-e', 'HOME=/build/metal',
+        '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'ZERO_AR_DATE=1', image,
+        'python3', '/project/tools/build-support/metal.py')
+
+
+def turnip_sources(output, inputs):
+    directory = output / 'turnip'
+    directory.mkdir(parents=True)
+    recipes = directory / 'recipe'
+    archive = PIN['turnip_recipe_archive']
+    if (inputs / archive['filename']).is_file():
+        saved = directory / archive['filename']
+        stage_file(archive, inputs, saved)
+        recipes.mkdir()
+        run('tar', '-xf', saved, '-C', recipes, '--strip-components=1')
+    else:
+        checkout('turnip-recipe', PIN['turnip_recipe'], inputs, recipes)
+    config = json.loads((recipes / 'scripts/data/adreno-compiler-inputs.json').read_text())
+    mesa = directory / 'mesa'
+    checkout('mesa', {'url': config['mesa']['repository'], 'commit': config['mesa']['commit']}, inputs, mesa)
+    builder = directory / 'builder'
+    checkout('builder', PIN['builder'], inputs, builder)
+    native = directory / 'native'
+    pin = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
+    checkout('native', {'url': pin['git'], 'commit': pin['commit']}, inputs, native)
+    patches = [recipes / name for name in config['patches']]
+    patches += sorted((builder / 'patches/mesa-macos').glob('000[12]-*.patch'))
+    patches += sorted((native / 'tooling/metal/turnip-a830/mesa').glob('*.patch'))
+    patches += [REPO / 'userland/turnip-iokit.patch']
+    for patch in patches:
+        run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
+    abi = directory / 'abi'
+    abi.mkdir()
+    versioned = abi / 'NativeAdrenoABI.v2.h'
+    shutil.copyfile(native / 'package/PianoA830/adreno830/NativeAdrenoABI.h', versioned)
+    shutil.copyfile(native / 'tooling/metal/turnip-a830/NativeAdrenoABICompat.h', abi / 'NativeAdrenoABICompat.h')
+    includes = '#include "NativeAdrenoABI.v2.h"\n'
+    if 'NativeAdrenoParamsOwnedCoherent' not in versioned.read_text():
+        includes += '#include "NativeAdrenoABICompat.h"\n'
+    (abi / 'NativeAdrenoABI.h').write_text(includes)
+    print(mesa)
+
+
+def graphics_compile(output, inputs, script):
+    sdk = output / 'metal/builder/toolchains/sdks/MacOSX26.1.sdk'
+    if not sdk.is_dir():
+        sdk = output / 'turnip/MacOSX26.1.sdk'
+        source = inputs / PIN['mac_sdk']['directory']
+        if not (source / 'SDKSettings.json').is_file() or digest(source / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
+            sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {source}')
+        if not sdk.is_dir():
+            shutil.copytree(source, sdk, symlinks=True)
+    shared_tmp = output / 'graphics-tmp'
+    shared_tmp.mkdir(exist_ok=True)
+    service = runpy.run_path(str(REPO / 'tools/build-support/darling.py'))
+    image = container_image(inputs, output)
+    with service['linker'](output, inputs, stage_file) as link_service:
+        run('docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
+            '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '--user', f'{os.getuid()}:{os.getgid()}',
+            '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-v', f'{link_service}:/link-service',
+            '-w', '/build/turnip', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
+            '-e', 'MACOS_SDK=/build/' + str(sdk.relative_to(output)), '-e', 'PYTHONDONTWRITEBYTECODE=1',
+            '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', image,
+            'python3', '/project/tools/build-support/' + script)
+
+
+def turnip(output, inputs):
+    if not (output / 'turnip/abi/NativeAdrenoABI.h').is_file():
+        turnip_sources(output, inputs)
+    graphics_compile(output, inputs, 'turnip.py')
+
+
+def graphics(output, inputs):
+    if not (output / 'metal/builder/out/metal/bridge/libnative_metal_bridge.a').is_file():
+        metal(output, inputs)
+    if not (output / 'turnip/libvulkan_freedreno.dylib').is_file():
+        turnip(output, inputs)
+    directory = output / 'graphics-tools'
+    directory.mkdir(exist_ok=True)
+    signer = PIN['signer']
+    archive = directory / signer['filename']
+    stage_file(signer, inputs, archive)
+    with tarfile.open(archive) as tar:
+        member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
+        with tar.extractfile(member) as src, (directory / 'rcodesign').open('wb') as dst:
+            shutil.copyfileobj(src, dst)
+    (directory / 'rcodesign').chmod(0o755)
+    graphics_compile(output, inputs, 'graphics.py')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'kernel-update'])
+    parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
+    parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
+    parser.add_argument('--reset-after', type=int, metavar='SECONDS',
+                        help='reset after SECONDS (default: 300); 0 enables guarded continuous operation')
+    parser.add_argument('--esp', action='store_true', help='load the separate BOOT.BIN from the ESP at boot')
+    parser.add_argument('--persistent-data', action='store_true', help='enable persistent APFS Data on the dedicated partition')
+    parser.add_argument('--data-seed', type=Path, help='packed desktop RAM Data image for boot')
+    parser.add_argument('--trust-cache', type=Path, help='matching desktop trust cache for boot')
+    parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
+    parser.add_argument('--data-size-mib', type=int, default=51200, help='APFS Data capacity in MiB')
+    args = parser.parse_args()
+    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection') or
+                                 (args.target == 'boot' and not args.data_seed)):
+        parser.error('--persistent-data requires desktop, collection, or boot with a matching seed and trust cache')
+    mode = ['--persistent-data'] if args.persistent_data else []
+    if args.reset_after is None:
+        args.reset_after = 300
+    elif args.target not in ('boot', 'desktop') or not 0 <= args.reset_after <= 0xffffffff:
+        parser.error('--reset-after requires boot or desktop and an unsigned 32-bit number of seconds')
+    if args.esp and args.target not in ('boot', 'desktop'):
+        parser.error('--esp requires boot or desktop')
+    if args.recipe and args.target not in ('volumes', 'desktop'):
+        parser.error('--recipe requires volumes or desktop')
+    if (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
+        parser.error('--data-seed and --trust-cache must be supplied together for boot')
+    output = args.output.resolve()
+    if output.is_relative_to(REPO):
+        parser.error('Build outside the source repository to keep Apple and stock files local')
+    inputs = args.inputs.resolve()
+    kernel = output / 'builder/out/k27/kernel.macho'
+    if args.target == 'kernel-update':
+        update_kernel(output, inputs)
+        return
+    if args.target == 'desktop':
+        if not (output / 'graphics/erhai-metal-probe').is_file():
+            graphics(output, inputs)
+        module = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
+        work = module['build'](output, inputs, args.recipe, args.data_size_mib)
+        run(sys.executable, __file__, 'boot', '--inputs', inputs, '--output', output, *mode,
+            *(['--esp'] if args.esp else []), '--reset-after', args.reset_after,
+            '--data-seed', work / 'scratch-data.img', '--trust-cache', work / 'graphics.trustcache')
+        return
+    if args.target == 'graphics':
+        graphics(output, inputs)
+        return
+    if args.target == 'turnip':
+        turnip(output, inputs)
+        return
+    if args.target == 'turnip-source':
+        turnip_sources(output, inputs)
+        return
+    if args.target == 'metal':
+        metal(output, inputs)
+        return
+    if args.target == 'volumes':
+        builder = runpy.run_path(str(REPO / 'tools/build-support/volumes.py'))
+        builder['build'](output, inputs, args.recipe, args.data_size_mib)
+        return
+    if args.target == 'firmware':
+        if (output / 'erhai.fd').is_file():
+            print(output / 'erhai.fd')
+            return
+        firmware(output, inputs)
+        return
+    if args.target == 'boot':
+        name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
+        stamp = (output / name).with_suffix('.storage-version')
+        if not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version():
+            run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
+        fd = output / ('erhai-esp.fd' if args.esp else 'erhai.fd')
+        if not fd.is_file():
+            firmware(output, inputs, args.esp)
+        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after)
+        return
+    if args.target == 'kernel' and kernel.is_file():
+        print(kernel)
+        return
+    if args.target == 'collection' and kernel.is_file():
+        collection(output, inputs, args.persistent_data)
+        return
+    sdk = inputs / PIN['sdk']['directory']
+    if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['sdk']['settings_sha256']:
+        sys.exit(f'Copy the iPhoneOS 26.5 SDK from Xcode to {sdk}')
+    output.mkdir(parents=True, exist_ok=True)
+    if any((output / name).exists() for name in ('builder', 'kernel-patches', 'downloads')):
+        sys.exit(f'Choose a fresh output for a clean kernel build: {output}')
+    sources = output / 'builder'
+    checkout('builder', PIN['builder'], inputs, sources)
+    lock = json.loads((sources / 'configs/env.lock.json').read_text())
+    recipes = sources / 'compat/xnu-linux'
+    tool_sources = json.loads((recipes / 'linux/sources.json').read_text())
+    for name in ('bootstrap_cmds-linux', 'cctools-port-linux'):
+        checkout(name, tool_sources[name], inputs, sources / 'toolchains/linux-sources' / name)
+    for name in ('refer-libdispatch', 'refer-libplatform', 'refer-AvailabilityVersions', 'ArmCpu', 'ArmDTPlatform'):
+        pin = lock['git'][name]
+        checkout(name, pin, inputs, sources / pin['path'])
+
+    xnu = sources / 'out/k27/xnu'
+    patch_cache = output / 'kernel-patches'
+    if (inputs / 'kernel-patches').is_dir():
+        shutil.copytree(inputs / 'kernel-patches', patch_cache)
+    reference = inputs / 'git/xnu'
+    run(sys.executable, REPO / 'tools/xnu-tree', 'sync', xnu, '--cache', patch_cache,
+        *(['--reference', reference] if reference.is_dir() else []))
+    # Firehose uses the original XNU headers.
+    original = sources / lock['git']['xnu']['path']
+    run('git', 'clone', '-q', '--local', '--no-checkout', xnu, original)
+    run('git', '-C', original, 'checkout', '-q', '--detach', lock['git']['xnu']['commit'])
+    shutil.copytree(sdk, sources / lock['toolchain']['sdk'], symlinks=True)
+
+    downloads = output / 'downloads'
+    downloads.mkdir()
+    for name in ('cltools', 'kdk', 'kdk_headers', 'parser'):
+        pin = PIN[name]
+        stage_file(pin, inputs, downloads / pin['filename'])
+
+    image = container_image(inputs, downloads)
+    in_container(output, image, 'kernel.py')
+    print(kernel)
+    if args.target == 'collection':
+        collection(output, inputs, args.persistent_data)
+
+
+if __name__ == '__main__':
+    main()

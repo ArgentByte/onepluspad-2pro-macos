@@ -170,7 +170,7 @@ SOURCE_KEYS = ['url', 'bytes', 'server_sha256', 'product', 'build', 'identity', 
 MEMBER_KEYS = ['file', 'source', 'component', 'path', 'header', 'method', 'compressed', 'bytes', 'crc32', 'sha256',
                'sha256_also', 'plain', 'plain_bytes', 'plain_sha256', 'plain_sha256_also', 'fcs_key_sha256']
 HEADER = """\
-# SPDX-License-Identifier: CC0-1.0
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Apple inputs of the macOS images, pinned: written by tools/fetch-inputs.py (pin: geometry from Apple's server;
 # fetch: a hash not yet pinned is recorded at the first download, a pinned one is enforced). Apple's files are
 # never part of this repository; only their names, places and digests are.

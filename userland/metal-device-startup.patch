@@ -1,0 +1,84 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+Origin: https://github.com/Droid-VM/macOS-DroidVM 854aac22da246ae8ddacf253e19ad9b04c37d2dd
+
+--- a/overlay/metal/NativeAdrenoMetalPlugin.mm
++++ b/overlay/metal/NativeAdrenoMetalPlugin.mm
+@@ -13,6 +13,7 @@
+ #include <objc/runtime.h>
+ #include <objc/message.h>
+ #include <stdio.h>
++#include <os/log.h>
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <sys/sysctl.h>
+@@ -294,13 +295,20 @@
+ static id deviceForPort(io_service_t port)
+ {
+     static id device;
+-    static bool tried;
++    static bool opening;
+     @synchronized([NativeAdrenoMetalDevice class]) {
+-        if (tried)
++        if (device || opening)
+             return device;
+-        tried = true;
++        struct OpeningDevice {
++            bool &flag;
++            explicit OpeningDevice(bool &value) : flag(value) { flag = true; }
++            ~OpeningDevice() { flag = false; }
++        } guard(opening);
++        const bool window = !strcmp(getprogname(), "WindowServer");
++        if (window) os_log(OS_LOG_DEFAULT, "Adreno Metal: plugin entered");
+         char turnip[1024];
+         if (!turnipPath(turnip, sizeof turnip)) {
++            if (window) os_log_error(OS_LOG_DEFAULT, "Adreno Metal: cannot locate Turnip beside the plugin");
+             fprintf(stderr, "NativeAdrenoMetal: %s: no Turnip beside the plugin\n", getprogname());
+             return nil;
+         }
+@@ -382,28 +390,33 @@
+         if (!confstr(_CS_DARWIN_USER_TEMP_DIR, candidates[2], sizeof candidates[2] - 16))
+             candidates[2][0] = 0;
+         strlcpy(candidates[3], "/private/var/tmp/", sizeof candidates[3]);
+-        for (unsigned i = 0; i < 4 && !device; i++) {
+-            if (!candidates[i][0])
+-                continue;
+-            strlcat(candidates[i], "m2v", sizeof candidates[i]);
+-            mkdir(candidates[i], 0700);
+-            if (access(candidates[i], W_OK) != 0)
+-                continue;
++        if (!device && !(geteuid() == 0 && getenv("NATIVE_METAL_PRIMER"))) {
++            const char *cache = "";
++            for (unsigned i = 0; i < 4; ++i) {
++                if (!candidates[i][0]) continue;
++                strlcat(candidates[i], "m2v", sizeof(candidates[i]));
++                mkdir(candidates[i], 0700);
++                if (access(candidates[i], W_OK) == 0) {
++                    cache = candidates[i];
++                    break;
++                }
++            }
++            if (window) os_log(OS_LOG_DEFAULT, "Adreno Metal: opening native device, explicit cache=%{public}d", !!*cache);
+             @try {
+-                device = native_bridge_metal_open(turnip, candidates[i], registryID, missingSelector);
++                device = native_bridge_metal_open(turnip, *cache ? cache : nullptr, registryID, missingSelector);
+             } @catch (NSException *exception) {
+-                fprintf(stderr, "NativeAdrenoMetal: %s: %s\n", getprogname(), exception.reason.UTF8String);
+-                device = nil;
++                if (window) os_log_error(OS_LOG_DEFAULT, "Adreno Metal: %{public}@", exception.reason);
+             }
+-            if (!device) {   // the reason past the path, which the kernel's log line would cut off
+-                const char *error = nmb_last_error(), *kind = error ? strstr(error, "kind") : nullptr;
+-                fprintf(stderr, "NativeAdrenoMetal: %s: %s refused: %.160s\n", getprogname(), candidates[i], kind ? kind : error ? error : "");
++            if (!device && window) {
++                const char *reason = nmb_last_error();
++                os_log_error(OS_LOG_DEFAULT, "Adreno Metal: device creation failed: %{public}s", reason ? reason : "no detail");
+             }
+         }
+         if (device) {
+             IOObjectRetain(port);
+             gAcceleratorPort = port;
+             addIOGPUMethods(device);
++            if (window) os_log(OS_LOG_DEFAULT, "Adreno Metal: device registered");
+             fprintf(stderr, "NativeAdrenoMetal: %s: device %s\n", getprogname(), [[device name] UTF8String]);
+         } else
+             fprintf(stderr, "NativeAdrenoMetal: %s: no device: %.100s\n", getprogname(), nmb_last_error());

@@ -1,8 +1,96 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# 构建
+# 在 x86_64 Linux 上构建
 
 [English](BUILD.en.md)
 
-构建在 x86_64 Linux 上完成，不需要 Mac。所有输入都钉在 [`../pins/`](../pins/)；Apple 的文件由构建工具从 Apple 的服务器下载，不在本仓库里。
+在本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、dpkg-deb 和 Docker。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统卷另外需要 Apple 输入和根镜像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。更换源码或锁文件后使用新的输出目录。
 
-各部分的构建入口在 [`../tools/`](../tools/)。每条构建线落地时，对应的命令补在这里。
+## 完整桌面构建
+
+按下表准备输入后，在本仓运行一条命令。使用新的输出目录和支持稀疏文件的 Linux 文件系统。源码、工具链、固件、图形库、APFS 系统卷和启动镜像全部在本地构建。除输入归档和 Docker 镜像外，建议预留约 70 GiB 工作空间。
+
+```sh
+tools/build desktop --inputs /path/to/inputs --output /path/to/build --persistent-data
+```
+
+产物为 `boot-persistent.img`、专用系统分区的 `desktop/volumes/root.img` 和初始 Data 的 `desktop/volumes/scratch-data.img`。启动镜像已包含压紧的 Data 种子及其对应的 `graphics.trustcache`。持久配置单独编译打开 Data 写入的 UFS 驱动并设置对应启动参数。驱动同时核对 Apple APFS 类型和本板 `macos_data` 分区名。省略 `--persistent-data` 则得到 `boot.img`，使用易失 Data 与只读 UFS 驱动。
+
+默认私有配方创建本地账户 `erhai`，启用自动登录，随机密码保存在 `desktop/account.txt`（权限 0600）。指定自己的账户设置或其他文件可传入 `--recipe /path/to/private.toml`。输出含账户数据，以及本地组装的 Apple 和原厂组件，请保存在本地。构建仅生成主机文件，不操作平板。
+
+## 从 ESP 加载桌面
+
+`boot` 与 `desktop` 默认在 300 秒后复位。`--reset-after 0` 启用常驻模式，启动守卫在 180 秒检查 WindowServer 是否已执行，早期故障复位后回到默认 Ubuntu。
+
+```sh
+tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data
+```
+
+此次构建生成 `boot-esp-persistent.img` 和独立的 `BOOT.BIN`。前者包含 shim、板级 UEFI 和 ABL 设备树，后者包含 KC、Apple 设备树、Data 种子和信任缓存。省略 `--persistent-data` 时启动镜像名为 `boot-esp.img`。`tools/build boot` 同样接受 `--esp`，可传入已有的种子与信任缓存。两种 Data 配置均将本次选择的载荷写到输出目录的 `BOOT.BIN`。
+
+ESP 固件单独构建到 `firmware-esp/`，产物为 `erhai-esp.fd`。已有输出目录中的内核、匹配的内核集合、图形和系统卷可继续使用。UFS 读盘源码按 `firmware/ufs-loader/sources.lock.toml` 获取，离线可提供 `inputs/git/sunuefi`。UEFI 按 GPT 类型及 `macos_esp` 名称识别只读窗口，从 FAT32 文件 `EFI/DARWIN/BOOT.BIN` 读取载荷。
+
+需要生成本地 FAT32 分区镜像时，安装 mtools，从目标设备现有 GPT 取 ESP 的首块及块数（均为 4096 字节块），代入以下命令。工具从生成的镜像读回载荷并校验 SHA-256。
+
+```sh
+tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
+  --first-lba "$esp_first_lba" --blocks "$esp_blocks"
+```
+
+## 输入
+
+原厂输入的取得方法及 Apple 卷解密所需的离线 PEM，见[本地输入准备](STOCK-INPUTS.md)。
+
+本地输入放在 `--inputs` 指定的目录。构建按需下载其余固定依赖。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`。
+
+| 输入目录内的路径 | 来源和用途 |
+|---|---|
+| `iPhoneOS26.5.sdk/` | Xcode 26.5 的 iPhoneOS SDK，位于 `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`，供 XNU 使用。 |
+| `MacOSX26.1.sdk/` | Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展使用。复制 SDK 目录内容并保留内部符号链接。 |
+| `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Apple Developer Downloads 的同版 KDK。下载需要登录时，将文件放在此处。 |
+| `CLTools-052-59890.pkg` | 可选，固定版 Apple Command Line Tools 软件包。构建从中提取内核运行库。 |
+| `uefi.img` 或 `SecParti.cfg` | 匹配的一加 C.34 固件 UEFI 分区镜像，或从中提取、哈希匹配的 `raw/SecParti.cfg`。板级固件必需。 |
+| `firmware/gen80000_gmu.bin`、`firmware/gen80000_sqe.fw`、`firmware/gen80000_aqe.fw`、`firmware/gen80000_zap.mbn` | C.34 原厂 vendor 文件系统 `/firmware` 下的四个 GPU 固件。桌面配方与板级清单核对大小和 SHA-256 后将它们放入 SystemOS。 |
+| `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
+| `erhai-kernel-image.deb` | 可选，锁定的一加 Linux 内核包。打包器从其中的 v4 vendor boot 镜像提取 ABL 设备树并核对 SHA-256。 |
+
+离线构建可以把其余锁定文件按 `filename` 放入输入目录。容器配方的缓存名为 `Dockerfile`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`bootstrap_cmds-linux`、`cctools-port-linux`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`native`、`IONetworkingFamily`、`lzfse`、`board-patch`、`DarwinBoot`、`UniXNU` 和 `soc-dts`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。XNU 补丁的缓存路径是 `kernel-patches/<sha256>`。构建器的固定提交和它自己的锁文件确定 Linux 工具适配层、cctools、MIG、平台库和生成的 IIG 头文件。
+
+## 内核、固件和启动镜像
+
+```sh
+tools/build boot --inputs /path/to/inputs --output /path/to/build
+```
+
+入口构建打过补丁的 arm64e XNU，链接 ArmCpu、ArmDTPlatform，编译十个原生驱动，链接 mac17j 内核集合，再编入带 DarwinBoot 的板级 UEFI。产物 `boot.img` 为临时启动用的 Android v2 镜像。不提供 Data 种子时执行诊断内核启动。仅构建一个组件可将目标改为 `kernel`、`collection` 或 `firmware`，对应产物为 `builder/out/k27/kernel.macho`、`kernelcollection.bin` 和 `erhai.fd`。
+
+打包已配好的桌面时，加 `--data-seed /path/to/scratch-data.img --trust-cache /path/to/graphics.trustcache`。种子、原生图形程序和信任缓存须与准备好的系统卷匹配。这份启动配方使用易失 Data，UFS 驱动的写入路径在编译时关闭。`desktop` 会自动生成相互匹配的输入。`boot` 提供种子和信任缓存时也可加 `--persistent-data`。
+
+## APFS 系统卷
+
+构建主机需要 x86_64 QEMU、可访问的 `/dev/kvm`、busybox-static、GNU tar、cpio、make、gcc-13、dpkg-deb，以及内核工具使用的 libelf 运行库。`desktop` 和 `volumes` 从固定 Ubuntu 快照取得辅助虚拟机的内核镜像、通用头文件及 amd64 generic 头文件，将三份包（约 31.5 MiB）解到输出目录，再编译 APFS 模块。构建主机可以继续使用自己的内核。离线构建时，将 `pins/image-tools.lock.toml` 中三项 `guest.debs` 的文件按原名放在 `--inputs` 目录。APFS 读写在一次性 Linux 辅助虚拟机内对本地镜像执行。
+
+```sh
+tools/build volumes --inputs /path/to/inputs --output /path/to/build
+```
+
+产物为 `volumes/root.img`（OS 和 SystemOS）、`volumes/data.img`（默认 50 GiB 的稀疏 APFS）、`volumes/scratch-data.img`（压紧的内存种子）和 `volumes/apple.trustcache`（Apple 模块）。可用 `--data-size-mib` 改 Data 容量。账户设置和本地文件覆盖通过私有 `--recipe /path/to/desktop.toml` 提供。APFS 工具可从锁定的 Git 提交构建，也可在输入目录放入对应的 `apfsprogs-1bd1c1c2.tar.gz` 和 `linux-apfs-rw-03187127.tar.gz`。
+
+## 图形用户态源码
+
+```sh
+tools/build graphics --inputs /path/to/inputs --output /path/to/build
+```
+
+`metal` 从固定的 NativeMetal、metal2vulkan 和构建器源码应用项目补丁，编译支持单平面 IOSurface 的前端、插件入口、错误报告模块和 arm64e Rust 静态桥接库。前三个对象位于 `metal/`，桥接库位于 `metal/builder/out/metal/bridge/target/arm64e-apple-darwin/release/`。在线构建从 Rust 官方源取得固定日期的 nightly，通过 Cargo.lock 获取 crates。离线可提供 `git/NativeMetal`、`git/metal2vulkan`、标准 `rustup/` 和 `cargo/` 缓存（含 rust-src 和 crates 注册表）。
+
+`turnip-source` 准备相同版本的 Mesa、编译器补丁和原生驱动 ABI 头文件，输出位于 `turnip/mesa` 和 `turnip/abi`。可提供 `git/mesa`、`git/turnip-recipe` 或用锁定的 `UniXNU-527b8b7.tar.gz` 代替后者。`turnip` 使用 Darling 内的 Apple ld-classic 编译链接 arm64e 动态库。`graphics` 另外链接原生 Metal bundle，用固定版本的 rcodesign 完成封装签名，并构建固件加载器和 Metal 探测工具，输出位于 `graphics/`。本段可选的本地下载缓存为 `debs_20260608.zip` 和 `apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz`。Darling 在独立本地 Docker 容器中使用 SYS_ADMIN 和 SYS_PTRACE 运行。Linux 交叉编译器通过本地链接请求套接字调用 ld-classic。
+
+## 内核源码
+
+```sh
+python3 tools/xnu-tree sync /path/to/xnu
+```
+
+内核锁文件和补丁序列确定 Apple 提交、导入补丁的哈希和本地补丁顺序。已有输入时，加 `--cache /path/to/kernel-patches --reference /path/to/xnu-git` 复用。在生成的树里修改并提交后，运行 `python3 tools/xnu-tree export /path/to/xnu` 导出提交。
+
+追加仅修改实现的 XNU 补丁后，可运行 `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build`，将干净的派生树快进并增量编译改动的内核对象。再运行 `boot` 或 `desktop` 重链集合。存储驱动源码及共用存储头文件的改动会触发对应对象重编。更换工具链、内核头文件、图形源码或账户及卷配方时，使用新的输出目录。

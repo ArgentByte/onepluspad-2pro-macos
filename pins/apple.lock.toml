@@ -205,7 +205,11 @@ method = 0
 compressed = 11408506880
 bytes = 11408506880
 crc32 = "52d83cc7"
+sha256 = "b7dbb5c6c3ee18ba43fcccb2e865aee008e4388f634bcfbd611b93bf9907d434"
 plain = "141-22233-021.dmg"
+plain_bytes = 14493417472
+plain_sha256 = "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70"
+fcs_key_sha256 = "a34c0f8f955b07a43e3fe94484fd9fd9f0117aa69c483651ec9721a2e529850a"
 
 # KernelCache
 [[member]]

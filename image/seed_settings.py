@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Generate Data overlay entries from seed settings and the original preference files."""
+import datetime
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import re
+import struct
+import uuid
+import zlib
+
+LOGIN = 'Library/Preferences/com.apple.loginwindow.plist'
+DISABLED = 'private/var/db/com.apple.xpc.launchd/disabled.plist'
+USERS = 'private/var/db/dslocal/nodes/Default/users'
+STAFF = 'private/var/db/dslocal/nodes/Default/groups/staff.plist'
+SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
+SKIP_PANES = (
+    'Accessibility AdditionalPrivacySettings Appearance AppleID AppStore Biometric Diagnostics '
+    'DisplayTone EnableLockdownMode FileVault iCloudDiagnostics iCloudStorage Intelligence Location '
+    'OSShowcase Privacy Restore Safety ScreenTime Siri SoftwareUpdate TermsOfAddress TextSize TOS '
+    'TouchIDPrompt UnlockWithWatch Wallpaper Welcome'
+).split()
+
+# The static cryptex union and offline local login do not use these services.
+OFFLINE_SERVICES = ('com.apple.security.cryptexd', 'com.apple.apsd')
+
+# System-domain jobs with no hardware, network or persistent index in the RAM desktop.
+DESKTOP_DISABLED = (
+    'com.apple.watchdogd', 'com.apple.PerfPowerServices', 'com.apple.PerfPowerServicesExtended',
+    'com.apple.audiomxd', 'com.apple.AppSSODaemon', *OFFLINE_SERVICES,
+    'com.apple.metadata.mds.index', 'com.apple.metadata.mds.scan',
+    'com.apple.msrpc.wkssvc', 'com.apple.msrpc.netlogon', 'com.apple.msrpc.srvsvc',
+    'com.apple.msrpc.echosvc', 'com.apple.msrpc.lsarpc', 'com.apple.msrpc.mdssvc',
+)
+
+
+def still_wallpaper(home, uid, login_ids, built):
+    stock = {'relative': 'file:///System/Library/CoreServices/DefaultDesktop.heic'}
+    config = plistlib.dumps({'type': 'imageFile', 'url': stock}, fmt=plistlib.FMT_BINARY)
+    choice = {'Provider': 'com.apple.wallpaper.choice.image', 'Files': [stock], 'Configuration': config}
+    content = {'Choices': [choice], 'Shuffle': '$null', 'EncodedOptionValues': '$null'}
+    default = {'Choices': [{'Configuration': b'', 'Files': [], 'Provider': 'default'}],
+               'Shuffle': '$null', 'EncodedOptionValues': '$null'}
+    def linked(value):
+        return {'Type': 'linked', 'Linked': {'Content': value, 'LastSet': built, 'LastUse': built}}
+    store = {'Displays': {}, 'Spaces': {}, 'AllSpacesAndDisplays': linked(content), 'SystemDefault': linked(default)}
+    yield (home + '/Library/Application Support/com.apple.wallpaper/Store/Index.plist',
+           plistlib.dumps(store, fmt=plistlib.FMT_BINARY), 0o600, uid, 20)
+    # SecurityAgent stretches this neutral pixel while waiting for the first login.
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    pixel = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+             + chunk(b'IDAT', zlib.compress(bytes((0, 49, 60, 75)))) + chunk(b'IEND', b''))
+    metadata = {'Content': {'Choices': [choice], 'OptionValues': '$null', 'Shuffle': '$null',
+                            'UseAsDesktopWallpaperAndScreenSaverWallpaper': False}}
+    for guid in login_ids:
+        directory = 'private/var/db/Wallpapers/' + guid
+        yield directory + '/Wallpaper.png', pixel, 0o644, 0, 0
+        yield directory + '/Metadata.plist', plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
+
+
+def launchd_overrides(settings, previous):
+    original = plistlib.loads(previous) if previous is not None else {}
+    disabled = original.copy()
+    if settings.get('auto_login'):
+        disabled.update(dict.fromkeys(DESKTOP_DISABLED, True))
+    if settings.get('disable_fskitd', False):
+        disabled['com.apple.filesystems.fskitd'] = True
+    else:
+        # Older Data seeds disabled FSKit even when the kernel provided lifs.
+        disabled.pop('com.apple.filesystems.fskitd', None)
+    if disabled == original:
+        return previous
+    return plistlib.dumps(disabled, fmt=plistlib.FMT_BINARY)
+
+
+def files(settings, originals):
+    """Yield (path, bytes, mode, uid, gid) for an optional local desktop account."""
+    def updated(path, additions, mode=0o644, uid=0, gid=0):
+        values = plistlib.loads(originals[path]) if path in originals else {}
+        values.update(additions)
+        return path, plistlib.dumps(values, fmt=plistlib.FMT_BINARY), mode, uid, gid
+
+    previous = originals.get(DISABLED)
+    disabled = launchd_overrides(settings, previous)
+    if disabled != previous:
+        yield DISABLED, disabled, 0o644, 0, 0
+    if settings.get('auto_login'):
+        # launchd may already have registered a system job before reading disabled.plist.
+        # Apply the same policy once from a regular system-domain job.
+        script = 'Library/Scripts/erhai-offline-services.sh'
+        label = 'org.erhai.offline-services'
+        yield script, (Path(__file__).parent / 'bringup/offline-services.sh').read_bytes(), 0o755, 0, 0
+        yield updated('Library/LaunchDaemons/' + label + '.plist', {
+            'Label': label, 'RunAtLoad': True,
+            'ProgramArguments': ['/bin/sh', '/' + script, *OFFLINE_SERVICES],
+            'StandardErrorPath': '/dev/console',
+        })
+    if settings.get('skip_setup', bool(settings.get('user'))):
+        yield 'private/var/db/.AppleSetupDone', b'', 0o644, 0, 0
+        yield updated(SETUP, {'SkipSetupItems': SKIP_PANES})
+    name = settings.get('user')
+    if not name:
+        if settings.get('auto_login') or settings.get('accessibility_keyboard'):
+            raise ValueError('desktop options require a user')
+        return
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,30}', name):
+        raise ValueError('invalid local account name')
+    password = settings['password'].encode()
+    if not password or b'\0' in password:
+        raise ValueError('supply a nonempty account password')
+    uid = 501
+    accounts = [plistlib.loads(data) for path, data in originals.items() if path.startswith(USERS + '/')]
+    if any(name in a.get('name', []) or str(uid) in a.get('uid', []) for a in accounts):
+        raise ValueError('user name or UID already present in Data template')
+    home = 'Users/' + name
+    salt = os.urandom(32)
+    rounds = 100000
+    verifier = hashlib.pbkdf2_hmac('sha512', password, salt, rounds, 128)
+    shadow = plistlib.dumps({'SALTED-SHA512-PBKDF2': dict(entropy=verifier, iterations=rounds, salt=salt)},
+                            fmt=plistlib.FMT_BINARY)
+    record = dict(name=[name], realname=[name], uid=[str(uid)], gid=['20'], home=['/' + home],
+                  shell=['/bin/zsh'], generateduid=[str(uuid.uuid4()).upper()], passwd=['********'],
+                  authentication_authority=[';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>'], ShadowHashData=[shadow])
+    yield updated(f'{USERS}/{name}.plist', record, 0o600)
+    if STAFF in originals:
+        staff = plistlib.loads(originals[STAFF])
+        for key, member in (('users', name), ('groupmembers', record['generateduid'][0])):
+            if member not in staff.setdefault(key, []):
+                staff[key].append(member)
+        yield updated(STAFF, staff, 0o600)
+    if settings.get('skip_setup', True):
+        yield home + '/.skipbuddy', b'', 0o600, uid, 20
+    if settings.get('auto_login'):
+        yield updated(LOGIN, {'autoLoginUser': name})
+        built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+        yield 'private/var/db/erhai-build-utc', built.strftime('%m%d%H%M%Y.%S\n').encode(), 0o644, 0, 0
+        login_ids = record['generateduid'] + [guid for a in accounts if a.get('name', [''])[0] in
+                                             ('root', '_securityagent') for guid in a.get('generateduid', [])]
+        yield from still_wallpaper(home, uid, login_ids, built)
+        key = bytes.fromhex('7d895223d2bcddeaa3b91f')
+        padded = password + b'\0'
+        padded += bytes(-len(padded) % 12)
+        encoded = bytes(b ^ key[i % len(key)] for i, b in enumerate(padded))
+        yield 'private/etc/kcpassword', encoded, 0o600, 0, 0
+    if settings.get('accessibility_keyboard'):
+        yield updated(home + '/Library/Preferences/com.apple.universalaccess.plist',
+                      {'virtualKeyboardOnOff': True, 'virtualKeyboardEnabledByAccessibility': True}, uid=uid, gid=20)

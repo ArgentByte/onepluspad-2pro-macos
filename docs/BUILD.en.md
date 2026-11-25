@@ -1,8 +1,96 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# Building
+# Building on x86_64 Linux
 
 [中文](BUILD.md)
 
-Builds run on x86_64 Linux; no Mac is needed. Every input is pinned in [`../pins/`](../pins/); the build tools download Apple files from Apple's servers, and none are kept in this repository.
+Run `tools/build` from the clone with Python 3.12+, Git, GNU patch, dpkg-deb and Docker. Keep the input and output directories outside the repository. The kernel, drivers and board firmware compile in a local x86_64 container built from a fixed Ubuntu snapshot. Allow about 8 GiB of working space for a boot image with cached sources. System volumes require additional space for the Apple inputs and root image. Install the Python cryptography package for IPSW downloads and liblzfse when decrypting AEA members. Use a fresh output directory after changing a source or pin.
 
-Build entry points are in [`../tools/`](../tools/). The commands for each part are added here as that part lands.
+## Complete desktop build
+
+After placing the inputs below, run one command from this clone. Use a fresh output directory and a Linux filesystem that supports sparse files. The build stages sources, compilers, firmware, graphics libraries, APFS volumes and the boot image locally. Allow about 70 GiB of free working space in addition to input archives and Docker images.
+
+```sh
+tools/build desktop --inputs /path/to/inputs --output /path/to/build --persistent-data
+```
+
+The results are `boot-persistent.img`, `desktop/volumes/root.img` for the dedicated system partition and `desktop/volumes/scratch-data.img` for initial Data. The boot image embeds this packed seed and its matching `graphics.trustcache`. The persistent variant compiles a separate UFS driver with Data writes enabled and selects the matching boot arguments. The driver accepts the Apple APFS type and the board's `macos_data` partition. Omit `--persistent-data` for `boot.img` with volatile Data and a read-only UFS driver.
+
+The default private profile creates the local account `erhai`, enables automatic login and records its randomly generated password in `desktop/account.txt` (mode 0600). To supply account options or additional files, pass `--recipe /path/to/private.toml`. The output contains account data and locally assembled Apple and vendor components. Keep it private. The build creates files on the host and performs no device operations.
+
+## Load the desktop from the ESP
+
+The `boot` and `desktop` targets reset after 300 seconds by default. Use `--reset-after 0` for continuous operation. The boot guard checks at 180 seconds whether WindowServer has executed, and an early failure returns to the default Ubuntu system on reset.
+
+```sh
+tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data
+```
+
+This produces `boot-esp-persistent.img` and a separate `BOOT.BIN`. The boot image contains the shim, board UEFI and ABL device tree. The bundle contains the KC, Apple device tree, Data seed and trust cache. Omitting `--persistent-data` produces `boot-esp.img`. The `boot` target also accepts `--esp` with an existing seed and trust cache. Both Data variants write the selected payload to `BOOT.BIN` in the output directory.
+
+The ESP firmware uses its own `firmware-esp/` build tree and `erhai-esp.fd` output. An existing output directory can supply the kernel, matching collection, graphics and system volumes. The UFS reader uses the Git revision in `firmware/ufs-loader/sources.lock.toml`; offline builds can provide `inputs/git/sunuefi`. UEFI identifies the read-only window by its ESP type GUID and `macos_esp` GPT name and opens `EFI/DARWIN/BOOT.BIN` on FAT32.
+
+To build a local FAT32 partition image, install mtools and set the ESP start and length from the target device's existing GPT, both in 4096-byte blocks. The tool reads back the bundle from the completed image and verifies its SHA-256.
+
+```sh
+tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
+  --first-lba "$esp_first_lba" --blocks "$esp_blocks"
+```
+
+## Inputs
+
+For stock firmware extraction and offline PEM inputs for Apple volume decryption, see [Local input preparation](STOCK-INPUTS.en.md).
+
+Put the local files in the directory passed to `--inputs`. The build downloads the remaining fixed dependencies as needed. Versions, URLs, names and SHA-256 values are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`.
+
+| Path under the input directory | Source and use |
+|---|---|
+| `iPhoneOS26.5.sdk/` | The iPhoneOS SDK in Xcode 26.5, under `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`. Needed for XNU. |
+| `MacOSX26.1.sdk/` | The macOS SDK in Xcode 26.1, under `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`. Needed for kernel extensions. Copy the SDK contents and preserve internal symbolic links. |
+| `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Matching KDK from Apple Developer Downloads. Supply the file here when the download requires a signed-in account. |
+| `CLTools-052-59890.pkg` | Optional local copy of the pinned Apple Command Line Tools package. The build extracts its kernel runtime archive. |
+| `uefi.img` or `SecParti.cfg` | The UEFI partition image from the matching OnePlus C.34 release, or its extracted and hash-checked `raw/SecParti.cfg`. Required for the board firmware. |
+| `firmware/gen80000_gmu.bin`, `firmware/gen80000_sqe.fw`, `firmware/gen80000_aqe.fw`, `firmware/gen80000_zap.mbn` | Four GPU firmware files from `/firmware` in the C.34 stock vendor filesystem. The desktop recipe verifies their sizes and SHA-256 against the board manifest before placing them in SystemOS. |
+| `apple/<build>/<filename>` | Optional IPSW members extracted from the exact build in the Apple lock. The collection uses `26A434/kernelcache.release.vma2` and `26C5035r/kernelcache.release.mac17j`. For volumes, supply the three OS images (plain names from the lock) and the static, System and App trust caches from 26C5035r if Apple's URLs expire. |
+| `erhai-kernel-image.deb` | Optional copy of the locked OnePlus Linux kernel package. The packager extracts the ABL device tree from its v4 vendor boot image and checks its SHA-256. |
+
+For offline builds, place the remaining locked files directly under the input directory using their `filename` entries. The Dockerfile can be cached as `Dockerfile`. Optional Git mirrors live under `git/` using the names `builder`, `xnu`, `bootstrap_cmds-linux`, `cctools-port-linux`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `native`, `IONetworkingFamily`, `lzfse`, `board-patch`, `DarwinBoot`, `UniXNU` and `soc-dts`. The optional `git/uefi/` cache is the UEFI source with the submodule checkouts in the paths in the firmware lock. Cached XNU patches use `kernel-patches/<sha256>`. The builder revision pins its Linux compiler adapters, cctools, MIG, platform libraries and generated IIG headers transitively in its own locks.
+
+## Kernel, firmware and boot image
+
+```sh
+tools/build boot --inputs /path/to/inputs --output /path/to/build
+```
+
+This builds the patched arm64e XNU, links ArmCpu and ArmDTPlatform, compiles the ten native drivers, links the mac17j kernel collection and compiles the board UEFI with DarwinBoot. The output is a temporary-boot Android v2 image at `boot.img`. With no Data seed, it is a diagnostic kernel boot. For individual components use the same command with the target `kernel`, `collection` or `firmware`. Their outputs are `builder/out/k27/kernel.macho`, `kernelcollection.bin` and `erhai.fd`.
+
+To package an existing configured desktop, add `--data-seed /path/to/scratch-data.img --trust-cache /path/to/graphics.trustcache`. The seed, native graphics binaries and trust cache must match the prepared system volumes. This boot profile uses volatile Data. The storage driver is compiled with UFS writes disabled. The `desktop` target builds these matching inputs automatically. The `boot` target also accepts `--persistent-data` with a seed and trust cache.
+
+## APFS volumes
+
+The build host needs x86_64 QEMU with access to `/dev/kvm`, busybox-static, GNU tar, cpio, make, gcc-13, dpkg-deb, and the libelf runtime used by the kernel tools. The `desktop` and `volumes` targets fetch the guest kernel image, common headers and amd64 generic headers from a fixed Ubuntu snapshot, extract the three packages (about 31.5 MiB) into the output directory, and build the APFS module there. The host keeps its own kernel. For offline builds, place the three files named under `guest.debs` in `pins/image-tools.lock.toml` directly in `--inputs`. A disposable Linux guest reads and writes the local APFS images.
+
+```sh
+tools/build volumes --inputs /path/to/inputs --output /path/to/build
+```
+
+This writes `volumes/root.img` (OS and SystemOS), `volumes/data.img` (50 GiB sparse APFS by default), `volumes/scratch-data.img` (packed RAM seed) and `volumes/apple.trustcache` (Apple modules). Set `--data-size-mib` to choose the Data capacity. Pass a private `--recipe /path/to/desktop.toml` to supply account settings and local file overlays. The APFS tools can use the pinned Git commits or the corresponding `apfsprogs-1bd1c1c2.tar.gz` and `linux-apfs-rw-03187127.tar.gz` archives in the input directory.
+
+## Graphics userspace sources
+
+```sh
+tools/build graphics --inputs /path/to/inputs --output /path/to/build
+```
+
+`metal` applies the project patches to the pinned NativeMetal, metal2vulkan and builder sources. It compiles the single-plane IOSurface frontend, plugin entry point, error reporter and arm64e Rust bridge archive. The three objects are under `metal/`, and the archive is under `metal/builder/out/metal/bridge/target/arm64e-apple-darwin/release/`. Online builds use the dated official Rust nightly and Cargo.lock. Offline inputs can include `git/NativeMetal`, `git/metal2vulkan` and the standard `rustup/` and `cargo/` caches, including rust-src and the crate registry.
+
+`turnip-source` prepares the matching Mesa sources, compiler patches and native driver ABI headers under `turnip/mesa` and `turnip/abi`. Supply optional mirrors as `git/mesa` and `git/turnip-recipe`, or use the pinned `UniXNU-527b8b7.tar.gz` archive for the latter. The `turnip` target builds the arm64e dylib using Apple ld-classic inside Darling. `graphics` also links the native Metal bundle, seals it with the pinned rcodesign, and builds the firmware loader and Metal probe. The resulting files are under `graphics/`. Optional local downloads for this stage are `debs_20260608.zip` and `apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz`. Darling uses a separate local Docker container with SYS_ADMIN and SYS_PTRACE for its runtime. The Linux cross-compiler communicates with ld-classic over a local link-request socket.
+
+## Kernel source
+
+```sh
+python3 tools/xnu-tree sync /path/to/xnu
+```
+
+The kernel lock and patch series define the Apple revision, imported patch digests and local patch order. Use `--cache /path/to/kernel-patches --reference /path/to/xnu-git` to reuse existing inputs. Run `python3 tools/xnu-tree export /path/to/xnu` to export commits from the generated tree.
+
+After appending implementation-only XNU patches, `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build` fast-forwards the clean generated tree and rebuilds changed kernel objects. Re-run `boot` or `desktop` to relink its collection. Changes to the storage driver sources and shared storage headers trigger a rebuild of their objects. Use a fresh output when changing toolchain pins, kernel headers, graphics sources or the account/volume recipe.
