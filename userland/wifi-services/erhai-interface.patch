@@ -1,3 +1,14 @@
+--- a/package/PianoWifi/WifiProfile.h
++++ b/package/PianoWifi/WifiProfile.h
+@@ -16,6 +16,8 @@
+ #define PIANO_WIFI_PROFILE_MAGIC 0x314a5750u   /* "PWJ1" */
+ #define PIANO_WIFI_PROFILE_VERSION 1u
+ #define PIANO_WIFI_PROFILE_SYSCTL "machdep.piano_wifi_join"
++#define PIANO_WIFI_CURRENT_JOIN_OID "piano_wifi_join_current"
++#define PIANO_WIFI_CURRENT_JOIN_SYSCTL "machdep." PIANO_WIFI_CURRENT_JOIN_OID
+ #define PIANO_WIFI_PROFILE_PATH "/private/var/db/piano-wifi/profile"
+ 
+ enum { PianoWifiSecOpen = 0, PianoWifiSecWpa2Psk = 1 };
 --- a/tooling/native/piano-wifi-controls/piano-wifi-controls.c
 +++ b/tooling/native/piano-wifi-controls/piano-wifi-controls.c
 @@ -3,6 +3,7 @@
@@ -44,7 +55,52 @@
  #include <errno.h>
  #include <fcntl.h>
  #include <libproc.h>
-@@ -457,7 +458,7 @@
+@@ -415,6 +416,7 @@
+   CWNetwork *network;
+   unsigned readiness_attempt;
+ };
++// Raw SET20 acceptance, also used before and after the CoreWLAN call.
+ static uint32_t receipt(void *unused)
+ {
+   (void)unused;
+@@ -433,9 +435,24 @@
+   return generation;
+ }
+ 
+-static int native_join_seen(struct apple_join *a)
++static int native_join_seen(CWInterface *interface)
+ {
+-  if (!receipt(NULL) && !a->interface.ssidData.length) return 0;
++  uint64_t generation = 0;
++  size_t size = sizeof generation;
++  if (sysctlbyname(PIANO_WIFI_CURRENT_JOIN_SYSCTL, &generation, &size, NULL, 0) == 0) {
++    if (size != sizeof generation || generation > UINT32_MAX) {
++      timeline("fallback skipped=invalid-current-join");
++      return 1;
++    }
++    timeline("SET20 current generation=%u", (unsigned)generation);
++    if (!generation) return 0;
++  } else if (errno == ENOENT) {
++    // The opt-in OID is absent on the default path and on older kernels.
++    if (!receipt(NULL) && !interface.ssidData.length) return 0;
++  } else {
++    timeline("fallback skipped=current-join-read-error errno=%d", errno);
++    return 1;
++  }
+   timeline("fallback skipped=association-present-or-requested");
+   return 1;
+ }
+@@ -448,16 +465,13 @@
+   if (since_kick < NativeJoinGraceSeconds) return 0;
+   // airportd's own auto-join (DRIVER_AVAILABLE, scan TIMESTAMP, ASSOCIATE outcome) usually joins first: the kernel receipt needs no
+   // CoreWLAN or CoreLocation call, so it is read before the CoreLocation gate, whose query can stay unanswered for minutes.
+-  if (receipt(NULL)) {
+-    timeline("fallback skipped=association-present-or-requested");
+-    return -1;
+-  }
++  if (native_join_seen(nil)) return -1;
+   if (!a->location_passed) {
+     if (!location_ready(&a->location, a->executable, attempt)) return 0;
      a->location_passed = 1;
    }
    timeline("interface attempt=%u begin", attempt);
@@ -53,7 +109,25 @@
    timeline("interface attempt=%u present=%d", attempt, a->interface != nil);
    if (!a->interface) return 0;
    timeline("power attempt=%u begin", attempt);
-@@ -585,7 +586,7 @@
+@@ -467,7 +481,7 @@
+     timeline("fallback skipped=powered-off");
+     return -1;
+   }
+-  if (native_join_seen(a)) return -1;
++  if (native_join_seen(a->interface)) return -1;
+   NSData *name = [NSData dataWithBytes:a->profile->ssid length:a->profile->ssid_len];
+   NSError *error = nil;
+   timeline("scan attempt=%u begin", attempt);
+@@ -493,7 +507,7 @@
+ static int associate(void *context)
+ {
+   struct apple_join *a = context;
+-  if (!a->interface.powerOn || native_join_seen(a)) return -1;
++  if (!a->interface.powerOn || native_join_seen(a->interface)) return -1;
+   const struct piano_wifi_profile *p = a->profile;
+   NSString *password = p->psk_len ? [[NSString alloc] initWithBytes:p->psk length:p->psk_len encoding:NSUTF8StringEncoding] : nil;
+   NSError *error = nil;
+@@ -585,7 +599,7 @@
    int rc;
    @autoreleasepool {
      enum saved_profile saved = SavedPreserved;
