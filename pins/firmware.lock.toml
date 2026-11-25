@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+[erhai]
+base = 0xA7000000
+size = 0x2A8000
+ramoops_base = 0xAFFF00000
+console_offset = 0xA0000
+console_size = 0x40000
+dtb_sha256 = "c01b289bc24fe86f9cf3bfac521bd8de6fa5d9a0ee34212b4e907b7a3dd2d2ab"
+secpart_sha256 = "6970a330bd67203e7d6c05046ad5bf2f2f5e15cb239bfbbe0f33a556339d1c5e"
+
+[[tree]]
+path = "."
+url = "https://github.com/UniXNU/uefi-sheng.git"
+commit = "66421cb7bb5694843aec8de1ca3d1de4c20cca38"
+
+[[tree]]
+path = "Mu_Basecore"
+url = "https://github.com/microsoft/mu_basecore.git"
+commit = "cfb93724a06ff86ff5ba971413368a7809ee42a5"
+
+[[tree]]
+path = "Common/Mu"
+url = "https://github.com/microsoft/mu_plus.git"
+commit = "b8d46c71610318e36a661819e1e3c0b8bdda413a"
+
+[[tree]]
+path = "Common/Mu_OEM_Sample"
+url = "https://github.com/microsoft/mu_oem_sample.git"
+commit = "b70b4b7bb02c43bf9db2172dfb3ed0457e2361d6"
+
+[[tree]]
+path = "Mu_Basecore/MdeModulePkg/Library/BrotliCustomDecompressLib/brotli"
+url = "https://github.com/google/brotli"
+commit = "e230f474b87134e8c6c85b630084c612057f253e"
+
+[[tree]]
+path = "Mu_Basecore/MdePkg/Library/MipiSysTLib/mipisyst"
+url = "https://github.com/MIPI-Alliance/public-mipi-sys-t.git"
+commit = "370b5944c046bab043dd8b133727b2135af7747a"
+
+[[tree]]
+path = "Mu_Basecore/MdePkg/Library/BaseFdtLib/libfdt"
+url = "https://github.com/devicetree-org/pylibfdt.git"
+commit = "cfff805481bdea27f900c32698171286542b8d3c"
+
+[board_patch]
+url = "https://github.com/linux0922/UniXNU-erhai.git"
+commit = "5d1f305549cb2c5376f583e08a628546efca064b"
+path = "patches/uefi-erhai.patch"
+sha256 = "6c4b3eec6c13626328a21dc8037a19f4691fca11aa34ba56d4844f5c68baa425"
+
+[stock]
+url = "https://gauss-compota-c-cn.allawnfs.com/remove-b0608b3ac0ca59a1e916aec540e6a9f5/g-10eab6008d5642cf42abd2aa41f847cb/component-ota/26/07/07/1d5489232fd6471cbdd222dd701e771a.zip"
+release = "OPD2413_11.C.34_1340_202607031844"
+sha256 = "71bd5d0cf23b2a46e7b134a3a362c3703322aaaaf3a9951938c827d8b3a67bde"

@@ -1,0 +1,382 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
+Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af
+
+--- a/package/PianoA830/board/PianoA830.cpp
++++ b/package/PianoA830/board/PianoA830.cpp
+@@ -38,6 +38,7 @@
+ #include <stdarg.h>
+ #include <string.h>
+ #include "PianoA830.h"
++#include "VendorFirmware.h"
+ #include "PianoA830Rows.h"
+ #include "A830Idle.h"
+ #include "A830Dcvs.h"
+@@ -63,6 +64,7 @@
+ extern "C" const Adreno830Board *piano_a830_board(void);
+ 
+ extern "C" void proc_selfname(char *, int);
++extern "C" int proc_selfpid(void);
+ extern "C" IOReturn native_adreno_new_user_client(IOService *, task_t, void *, uint32_t, OSDictionary *, IOUserClient **, unsigned);
+ extern "C" void native_adreno_note_property_read(const char *);
+ extern "C" int vsnprintf(char *, size_t, const char *, va_list) __attribute__((format(printf, 3, 0)));
+@@ -1101,6 +1103,7 @@
+   OSDeclareDefaultStructors(PianoA830)
+ public:
+   IOService *probe(IOService *provider, SInt32 *score) override;
++  IOReturn setProperties(OSObject *properties) override;
+   bool start(IOService *provider) override;
+   IOReturn setPowerState(unsigned long state, IOService *device) override;
+   IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2, void *param3,
+@@ -1133,6 +1136,24 @@
+ }
+ }  // namespace
+ 
++IOReturn PianoA830::setProperties(OSObject *properties)
++{
++  auto *dict = OSDynamicCast(OSDictionary, properties);
++  if (!dict || !dict->getObject("AdrenoFirmware")) return IOService::setProperties(properties);
++  if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
++    return kIOReturnNotPrivileged;
++  const IOReturn r = retainVendorFirmware(OSDynamicCast(OSDictionary, dict->getObject("AdrenoFirmware")));
++  if (r != kIOReturnSuccess) return r;
++  thread_t worker = nullptr;
++  if (kernel_thread_start(run, nullptr, &worker) != KERN_SUCCESS) {
++    releaseVendorFirmware();
++    return kIOReturnNoResources;
++  }
++  thread_deallocate(worker);
++  piano_a830_note("stock GPU firmware accepted");
++  return kIOReturnSuccess;
++}
++
+ bool PianoA830::start(IOService *provider)
+ {
+   if (!IOService::start(provider)) return false;
+@@ -1143,7 +1164,7 @@
+     piano_a830_note("piano-gpu=%u: unknown level (1 survey, 2 bring-up); nothing done", gLevel);
+     return true;
+   }
+-  const uint32_t traceArg = bootArg("piano-gpu-trace", 1);
++  const uint32_t traceArg = bootArg("piano-gpu-trace", 0);
+   gTrace = gLevel >= 2 && traceArg != 0;
+   gTraceSync = gLevel >= 2 && traceArg == 3;   // the driver gets 1 (PianoA830Board.cpp)
+   gLoggerPollMs = bootArg("piano-gpu-logger-ms", 0);
+@@ -1192,12 +1213,6 @@
+                     gTraceSync ? "polling every 1 ms" : gLoggerPollMs ? "polling: piano-gpu-logger-ms" : "woken by each line, a look once a second",
+                     gTraceSync ? "; piano-gpu-trace=3: each trace line printed before its access by the thread making it" : "");
+   }
+-  thread = nullptr;
+-  if (kernel_thread_start(run, nullptr, &thread) != KERN_SUCCESS) {
+-    piano_a830_note("FAILED: no kernel thread");
+-    return true;
+-  }
+-  thread_deallocate(thread);
+   const bool following = gDisplayFollow.start(displayChanged, nullptr);
+   piano_a830_note("display power: %s; display off: the mailbox looked at every %u ms (piano-gpu-mailbox-dark-ms, 0: as lit)",
+                   following ? "following NativeGopDisplay's messages" : "NOT followed (no notification)", mailboxPoll ? 0u : mailboxDarkMs);
+@@ -1278,7 +1293,6 @@
+ {
+   if (!IOAccelerator::start(provider)) return false;
+   // The processes an XNU sandbox-grant patch would let open the user client (inert without one; NativeAdrenoPublish.h, macOS list).
+-  setProperty("NativeSandboxGrantProcess", NativeAdrenoSandboxGrantList);
+   registerService();
+   piano_a830_note("Metal accelerator AGXAccelerator on %s (MetalPluginName NativeAdrenoMetal)", provider->getName());
+   return true;
+@@ -1287,49 +1301,36 @@
+ IOReturn AGXAccelerator::newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler)
+ {
+   const unsigned limit = bootArg("piano-gpu-metal-opens", 0);   // connections ever granted to the plugin (0 = no limit)
+-  const IOReturn status = native_adreno_new_user_client(this, owningTask, securityID, type, properties, handler, limit);
+-  // Every Metal process opens twice (Turnip's enumeration, then its device) and a login session has a few dozen of them: the first 160
+-  // opens are logged (64 before 2026-11-11, which a session after login could use up); a refused GPU open also gets the publish
+-  // shell's "gpu open refused" line with its reason.
+-  static unsigned logged;
+-  if (logged < 160) {
+-    logged++;
+-    char name[20] = {};
+-    proc_selfname(name, sizeof name);
+-    uint64_t ns = 0;   // the uptime: the boot-time timeline's GUI milestones (docs/boot-time.md section 10), to the millisecond
+-    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+-    piano_a830_note("%s opens the accelerator, type %#x: %#x (at %llu ms)", name, unsigned(type), status,
+-                    (unsigned long long)(ns / 1000000ull));
+-  }
+-  return status;
+-}
+-
+-static void notePropertyRead(const char *key)
++  return native_adreno_new_user_client(this, owningTask, securityID, type, properties, handler, limit);
++}
++
++static OSObject *notePropertyRead(const char *key, OSObject *value)
+ {
+   native_adreno_note_property_read(key);
+   static unsigned logged;
+-  if (key && !strcmp(key, "MetalPluginName") && logged < 96) {   // 32 before 2026-11-11 (a session after login reads more)
+-    logged++;
+-    char name[20] = {};
++  if (key && (!strcmp(key, "MetalPluginName") || !strcmp(key, "MetalPluginClassName") ||
++              !strcmp(key, "SafeEjectRequested") || !strcmp(key, "Removable")) &&
++      __atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) < 160) {
++    char name[32] = {};
+     proc_selfname(name, sizeof name);
+-    piano_a830_note("%s reads MetalPluginName", name);
+-  }
++    const OSString *string = OSDynamicCast(OSString, value);
++    const char *description = string ? string->getCStringNoCopy() : (value ? "present" : "absent");
++    piano_a830_note("%s reads %s = %s (pid %d)", name, key, description, proc_selfpid());
++  }
++  return value;
+ }
+ 
+ OSObject *AGXAccelerator::copyProperty(const OSSymbol *key) const
+ {
+-  notePropertyRead(key ? key->getCStringNoCopy() : nullptr);
+-  return IORegistryEntry::copyProperty(key);
++  return notePropertyRead(key ? key->getCStringNoCopy() : nullptr, IORegistryEntry::copyProperty(key));
+ }
+ 
+ OSObject *AGXAccelerator::copyProperty(const OSString *key) const
+ {
+-  notePropertyRead(key ? key->getCStringNoCopy() : nullptr);
+-  return IORegistryEntry::copyProperty(key);
++  return notePropertyRead(key ? key->getCStringNoCopy() : nullptr, IORegistryEntry::copyProperty(key));
+ }
+ 
+ OSObject *AGXAccelerator::copyProperty(const char *key) const
+ {
+-  notePropertyRead(key);
+-  return IORegistryEntry::copyProperty(key);
+-}
++  return notePropertyRead(key, IORegistryEntry::copyProperty(key));
++}
+--- a/package/PianoA830/board/PianoA830Board.cpp
++++ b/package/PianoA830/board/PianoA830Board.cpp
+@@ -19,15 +19,9 @@
+ #include <string.h>
+ #include "Adreno830Board.h"
+ #include "Sm8750SocInfo.h"
+-#include "PianoGpuInputs.h"
+-#include "PianoGpuFirmwarePins.h"   // generated by tooling/k27/build-native-piano-a830.sh from board/piano-gpu-firmware.json
++#include "erhai/ErhaiGpuInputs.h"
++#include "VendorFirmware.h"
+ #include "PianoA830.h"
+-
+-// The images of the generated firmware source (strong), or the driver's weak zero-length defaults without firmware.
+-extern "C" const uint8_t native_adreno_firmware_image[], native_adreno_sqe_firmware_image[], native_adreno_aqe_firmware_image[],
+-    native_adreno_zap_image[];
+-extern "C" const uint64_t native_adreno_firmware_image_size, native_adreno_sqe_firmware_image_size,
+-    native_adreno_aqe_firmware_image_size, native_adreno_zap_image_size;
+ 
+ namespace {
+ Adreno830Board board;
+@@ -49,13 +43,6 @@
+ const uint8_t binCounts[Adreno830BinCount] = {PIANO_GPU_BIN0_COUNT, PIANO_GPU_BIN1_COUNT, PIANO_GPU_BIN2_COUNT,
+                                               PIANO_GPU_BIN3_COUNT, PIANO_GPU_BIN4_COUNT, PIANO_GPU_BIN5_COUNT};
+ const uint32_t socIds[] = PIANO_GPU_SOC_IDS;
+-
+-Adreno830Firmware image(const uint8_t *bytes, uint64_t length, const uint8_t (&pin)[32])
+-{
+-  Adreno830Firmware firmware = {bytes, length, {}};
+-  for (unsigned i = 0; i < 32; ++i) firmware.sha256[i] = pin[i];
+-  return firmware;
+-}
+ 
+ void fillBoard(Adreno830Board *b)
+ {
+@@ -101,7 +88,7 @@
+   b->slot_gmu = 1;
+   b->cb_gpu = 0;
+   b->cb_gmu = 2;
+-  b->smmu_actlr = 0x303;   // the 13T measured that of the DT's PIANO_GPU_SMMU_ACTLR_DT only 0x303 sticks under Gunyah; piano: needs-boot
++  b->smmu_actlr = PIANO_GPU_SMMU_ACTLR_DT;
+   b->pool_mib = piano_a830_pool_default(max_mem);   // the 13T's 512 MiB was 95 % used by the login screen alone (PianoA830.h)
+   b->qfprom_speedbin_offset = PIANO_GPU_QFPROM_SPEEDBIN_OFFSET;
+   b->speedbin_bits = PIANO_GPU_SPEEDBIN_BITS;
+@@ -127,10 +114,10 @@
+   b->ubwc_mode = PIANO_GPU_UBWC_MODE;
+   b->min_access_length = PIANO_GPU_MIN_ACCESS_LENGTH;
+   b->highest_bank_bit = 16;   // Gen8 constant (the driver's ARCHITECTURE 3.2 D, 4.14.3), not a DT value
+-  b->gmu_fw = image(native_adreno_firmware_image, native_adreno_firmware_image_size, PIANO_GPU_FW_GMU_SHA256);
+-  b->sqe_fw = image(native_adreno_sqe_firmware_image, native_adreno_sqe_firmware_image_size, PIANO_GPU_FW_SQE_SHA256);
+-  b->aqe_fw = image(native_adreno_aqe_firmware_image, native_adreno_aqe_firmware_image_size, PIANO_GPU_FW_AQE_SHA256);
+-  b->zap_fw = image(native_adreno_zap_image, native_adreno_zap_image_size, PIANO_GPU_FW_ZAP_SHA256);
++  b->gmu_fw = gpuFirmware[0];
++  b->sqe_fw = gpuFirmware[1];
++  b->aqe_fw = gpuFirmware[2];
++  b->zap_fw = gpuFirmware[3];
+ }
+ 
+ // The driver's names (Adreno830KnobTable) are "pagani-gpu-*", "pagani-screenoff", "pagani-diag": piano's are the same with "piano-".
+@@ -148,6 +135,10 @@
+   if (PE_parse_boot_argn(name, value, sizeof *value)) {
+     // piano-gpu-trace=3 is the board's synchronous printing (PianoA830.cpp); the driver's trace counts runs as with 1.
+     if (!strcmp(name, "piano-gpu-trace") && *value == 3) *value = 1;
++    return true;
++  }
++  if (!strcmp(name, "piano-gpu-trace")) {
++    *value = 0;
+     return true;
+   }
+   if (runLevel >= 2 && !strcmp(name, "piano-gpu-status")) {   // the diagnostic page rows in the log by default
+--- a/package/PianoA830/board/PianoA830Survey.cpp
++++ b/package/PianoA830/board/PianoA830Survey.cpp
+@@ -16,16 +16,11 @@
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <string.h>
+ #include "PianoA830.h"
+-#include "PianoGpuInputs.h"
+-#include "PianoGpuFirmwarePins.h"
++#include "erhai/ErhaiGpuInputs.h"
++#include "VendorFirmware.h"
+ #include "Adreno830Board.h"
+ #include "A830Regs.h"
+ #include "NativeAdrenoSha256.h"
+-
+-extern "C" const uint8_t native_adreno_firmware_image[], native_adreno_sqe_firmware_image[], native_adreno_aqe_firmware_image[],
+-    native_adreno_zap_image[];
+-extern "C" const uint64_t native_adreno_firmware_image_size, native_adreno_sqe_firmware_image_size,
+-    native_adreno_aqe_firmware_image_size, native_adreno_zap_image_size;
+ 
+ namespace {
+ struct Win {
+@@ -100,21 +95,9 @@
+   piano_a830_note("inputs: INTID gpu %u cx_host %u hfi %u gmu %u smmu %u cb %u..%u scm-waitq %u; SID gpu %u lpac %u gmu %u; digest %.16s",
+                   PIANO_GPU_IRQ_GPU, PIANO_GPU_IRQ_CX_HOST, PIANO_GPU_IRQ_HFI, PIANO_GPU_IRQ_GMU, PIANO_GPU_IRQ_SMMU_GLOBAL, cb[0], cb[3],
+                   PIANO_GPU_IRQ_SCM_WAITQ, PIANO_GPU_SID_GPU, PIANO_GPU_SID_LPAC, PIANO_GPU_SID_GMU, PIANO_GPU_INPUTS_DIGEST);
+-  const struct {
+-    const char *name;
+-    const uint8_t *bytes;
+-    uint64_t length;
+-    const uint8_t *pin;
+-  } images[] = {{"gen80000_gmu.bin", native_adreno_firmware_image, native_adreno_firmware_image_size, PIANO_GPU_FW_GMU_SHA256},
+-                {"gen80000_sqe.fw", native_adreno_sqe_firmware_image, native_adreno_sqe_firmware_image_size, PIANO_GPU_FW_SQE_SHA256},
+-                {"gen80000_aqe.fw", native_adreno_aqe_firmware_image, native_adreno_aqe_firmware_image_size, PIANO_GPU_FW_AQE_SHA256},
+-                {"gen80000_zap.mbn", native_adreno_zap_image, native_adreno_zap_image_size, PIANO_GPU_FW_ZAP_SHA256}};
+-  for (const auto &image : images) {
+-    uint8_t digest[32];
+-    NativeAdrenoSha256::hash(image.bytes, size_t(image.length), digest);
+-    piano_a830_note("firmware %s: %llu bytes, sha256 %02x%02x%02x%02x... %s", image.name, image.length, digest[0], digest[1], digest[2],
+-                    digest[3], memcmp(digest, image.pin, 32) ? "DIFFERS from its pin" : "= pin");
+-  }
++  for (const auto &image : gpuFirmware)
++    piano_a830_note("vendor firmware: %llu bytes, expected sha256 %02x%02x%02x%02x...",
++                    image.length, image.sha256[0], image.sha256[1], image.sha256[2], image.sha256[3]);
+ }
+ 
+ void survey_gcc(bool *gpuccReadable)
+--- a/package/PianoA830/adreno830/Adreno830Start.cpp
++++ b/package/PianoA830/adreno830/Adreno830Start.cpp
+@@ -332,9 +332,6 @@
+      * (NativeAdrenoSandboxGrantList, NativeAdrenoPublish.h, the poster extensions among them). No Apple device identity is claimed. */
+     accelerator->setProperty("MetalPluginName","NativeAdrenoMetal");
+     accelerator->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice");
+-    accelerator->setProperty("NativeSandboxGrantProcess",NativeAdrenoSandboxGrantList);
+-    /* Every process's open, with the optional zzwc-native-adreno-sandbox-grant-all.patch (inert without it; NativeAdrenoPublish.h). */
+-    if(NativeAdrenoSandboxGrantAll)accelerator->setProperty("NativeSandboxGrantAll",kOSBooleanTrue);
+     metalAccelerator=accelerator;
+     report->step=4;
+     return kIOReturnSuccess;
+@@ -1027,7 +1024,7 @@
+         board->irq_smmu_global,board->irq_smmu_cb[0],board->irq_smmu_cb[1],board->irq_smmu_cb[2],board->irq_smmu_cb[3],
+         board->irq_scm_waitq};
+     for(unsigned i=0;i<Adreno830BoardIrqCount;++i)
+-        if(!spi(irqs[i]))return refuse(failure,uint16_t(A830S0StepIrq+i),A830ReasonArgument,i,irqs[i]);
++        if(!(i == Adreno830BoardIrqCount - 1 && irqs[i] == 0) && !spi(irqs[i]))return refuse(failure,uint16_t(A830S0StepIrq+i),A830ReasonArgument,i,irqs[i]);
+     /* Three distinct streams on three distinct stream-match slots; the GPU and GMU contexts on different banks. */
+     const bool streams=board->sid_gpu!=board->sid_lpac && board->sid_gpu!=board->sid_gmu && board->sid_lpac!=board->sid_gmu &&
+         board->slot_gpu!=board->slot_lpac && board->slot_gpu!=board->slot_gmu && board->slot_lpac!=board->slot_gmu &&
+@@ -1312,7 +1309,7 @@
+     Sm8750SmcResult info={};
+     if(Sm8750ScmWaitqInfo(&d->scm,&queues,&intid,&info)!=Sm8750ScmOk || intid<32 || intid>=1020)intid=b->irq_scm_waitq;
+     uint32_t readback=0;uint64_t router=0;
+-    const IOReturn attached=spiAttach(intid,true,Sm8750ScmWaitqIrq,&d->scm,&readback,&router);
++    const IOReturn attached=spi(intid) ? spiAttach(intid,true,Sm8750ScmWaitqIrq,&d->scm,&readback,&router) : kIOReturnUnsupported;
+     if(attached==kIOReturnSuccess && (readback&A830IrqReadbackMask)==A830IrqReadbackEdge)Sm8750ScmSetIrqAttached(&d->scm,1);
+     else adreno830_status_irq_off(A830IrqOffScmWaitq);
+     adreno830_status_step(A830S2StepProbe);
+--- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
+@@ -719,20 +719,7 @@
+         *options=kIOMapAnywhere|kIOMapInhibitCache;   /* firmware framebuffer: device memory, never cached by the CPU */
+         return kIOReturnSuccess;
+     }
+-    if(type==NativeAdrenoMailboxType) {
+-        IOLockLock(g.lock);
+-        if(live_ && gMailbox && gMailboxOwner==this) {
+-            gMailbox->retain();
+-            *memory=gMailbox;
+-            *options=kIOMapAnywhere;   /* ordinary cached memory: both sides are CPUs, so it is coherent */
+-            native_adreno_metal_diag.mb_maps=native_adreno_metal_diag.mb_maps+1;
+-            gMailboxMapped=true;
+-            IOLockWakeup(g.lock,&gMailboxDoorbell,false);
+-            status=kIOReturnSuccess;
+-        } else status=kIOReturnNotReady;
+-        IOLockUnlock(g.lock);
+-        return status;
+-    }
++    if(type==NativeAdrenoMailboxType)return kIOReturnUnsupported;
+     if(!lock_)return kIOReturnNotReady;
+     native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;
+     /* [5]: threads inside this function right now (a thread stuck here, on a lock or in a mapping, shows as a non-zero count that stays). */
+@@ -1142,23 +1129,6 @@
+         {&action,0,sizeof(NativeAdrenoAbiBoImport),0,sizeof(NativeAdrenoAbiBoAllocReply)}};
+     native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;
+     if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);
+-    /* Tunnel. The sandbox resolves a filter policy for this class at open time and then admits only the selectors its profile lists,
+-     * so which selector numbers reach this object is decided outside the driver. A tunnel call carries the real ABI method in its
+-     * first eight bytes and may use ANY admitted selector: {magic, method, payload...} in, the method's exact output out. Method
+-     * 0xffffffff is a probe that only proves the selector was admitted. */
+-    if(arguments && arguments->structureInput && arguments->structureInputSize>=8 &&
+-        static_cast<const uint32_t *>(arguments->structureInput)[0]==NativeAdrenoTunnelMagic) {
+-        const uint32_t *header=static_cast<const uint32_t *>(arguments->structureInput);
+-        if(header[1]==0xffffffffu) {
+-            native_adreno_metal_diag.probes=native_adreno_metal_diag.probes+1;
+-            return kIOReturnSuccess;
+-        }
+-        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;
+-        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,
+-            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);
+-        native_adreno_metal_diag.ext_status=uint32_t(tunneled);
+-        return tunneled;
+-    }
+     native_adreno_metal_diag.ext_selector=selector;
+     native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
+     native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
+@@ -1240,7 +1210,7 @@
+ /* limit > 0 caps the connections ever granted to each process name (sheng-gpu-metal-opens): a plugin that crashes its host process on
+  * every launch (the process respawns and loads it again) must not keep a system process in a crash loop. Concurrency is the other bound:
+  * NativeAdrenoMaxClients connections at a time (ARCHITECTURE 6.2). */
+-extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
++static IOReturn openGpuClient(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
+     OSDictionary *properties,IOUserClient **handler,unsigned limit)
+ {
+     if(handler)*handler=nullptr;
+@@ -1310,10 +1280,6 @@
+     const bool kernel=owningTask==kernel_task;
+     char opener[20]={};
+     proc_selfname(opener,sizeof opener);
+-    if(!kernel && (macf || resolver!=uint32_t(kIOReturnSuccess))) {
+-        connection->setProperty("NativeSandboxGrant",kOSBooleanTrue);
+-        native_adreno_metal_diag.grants=native_adreno_metal_diag.grants+1;
+-    }
+     IOLockLock(g.lock);
+     waitForRecoveryLocked();
+     /* A global device loss (hang class, no recovery left) refuses a GPU connection (ARCHITECTURE 4.13.4), a page fault never does; a name
+@@ -1373,6 +1339,17 @@
+     *handler=connection;
+     return kIOReturnSuccess;
+ }
++extern "C" IOReturn native_adreno_new_user_client(IOService *provider, task_t owningTask, void *securityID, uint32_t type,
++    OSDictionary *properties, IOUserClient **handler, unsigned limit)
++{
++    IOReturn status = openGpuClient(provider, owningTask, securityID, type, properties, handler, limit);
++    char name[32] = {};
++    proc_selfname(name, sizeof name);
++    IOLog("PianoA830: %s opens the accelerator, type %#x: %#x (pid %d, service %s)\n",
++          name, unsigned(type), unsigned(status), proc_selfpid(), provider->getName());
++    return status;
++}
++
+ extern "C" void native_adreno_note_property_read(const char *key)
+ {
+     if(key && !strcmp(key,"MetalPluginName")) {

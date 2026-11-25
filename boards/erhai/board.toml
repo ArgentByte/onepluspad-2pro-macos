@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Mac17,11 identity for the mac17j collection; board hardware comes from erhai.dts.
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+owned_memory_size = "0x100000000"
+packed_data_ramdisk = true
+root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+
+[adt.root.string]
+model = "Mac17,11"
+target-type = "K114c"
+target-sub-type = "K114cAP"
+compatible = "K114cAP"
+
+[adt.chosen.string]
+osenvironment = "main"
+crypto-hash-method = "sha2-384"
+owner-systemos-uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
+
+[adt.chosen.u32]
+board-id = 4
+security-domain = 1
+amfi-only-platform-code = 1
+kernel-ctrr-to-be-enabled = 0
+display-scale = 2
+
+[adt.chosen.bytes]
+boot-manifest-hash = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+# Development boot policy for the native macOS system image.
+[adt.chosen.asmb.u64]
+lp-sip0 = 2
+
+[adt.chosen.asmb.u32]
+lp-sip1 = 1
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 0
+
+[adt.product.string]
+product-name = "OnePlus Pad 2 Pro"
+product-soc-name = "Snapdragon 8 Elite"
+fdr-product-type = "Mac17,11"
+
+[usb.repeater]
+# Linux sm8750-erhai.dts: amplitude, disconnect threshold, squelch, pre-emphasis.
+# RES_FSDIF (0x52) has no board override and retains its inherited value.
+tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
+
+[display.panel]
+# Linux panel-novatek-nt36536.c, csot_xn242_desc.
+size_mm = [274, 193]
+
+[boot.selector]
+# Last zone of the board's 1 MiB ramoops reservation (Linux sm8750-erhai.dts).
+pmsg_base = 0xafffe0000
+pmsg_size = 0x20000
+# The unlocked board ABL places Linux at this base, then the initrd and live DTB
+# descend from the end of its boot window. Values are independent of v2 legacy load hints.
+kernel_load = 0xa8000000
+initrd_top = 0xb7fff000
+dtb_window = 0x201000

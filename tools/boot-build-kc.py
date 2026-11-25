@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Package a fileset KC and its board ADT for a temporary v2 boot."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import tomllib
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+BOARD = ROOT / "boards/erhai"
+BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000 vm_compression_limit=1572864"
+
+def abl_dtb(path, work, splash_region):
+    if not splash_region:
+        return path.read_bytes()
+    # The stock display driver looks up this literal path. Preserve the overlay
+    # sink and the rest of the released ABL tree; change its temporary copy.
+    target = work / "erhai-abl-splash.dtb"
+    shutil.copyfile(path, target)
+    node = "/reserved-memory/splash_region"
+    gop = tomllib.loads((BOARD / "gop.toml").read_text())["arm-io"]["gop-display"]["u64"]
+    subprocess.run(["fdtput", "-p", "-t", "x", target, node, "reg",
+                    "0", format(gop["framebuffer-base"], "x"),
+                    "0", format(gop["framebuffer-size"], "x")], check=True)
+    subprocess.run(["fdtput", "-t", "s", target, node, "label", "cont_splash_region"], check=True)
+    return target.read_bytes()
+
+def stage_adt_sources(source, work):
+    """Derive the small generator package without modifying its source checkout."""
+    target = work / "UniXNU"
+    modules = target / "scripts/unixnu"
+    modules.mkdir(parents=True)
+    for name in ("__init__.py", "config.py", "devicetree.py", "profiles.py", "util.py"):
+        shutil.copyfile(source / "scripts/unixnu" / name, modules / name)
+    pin = tomllib.loads((ROOT / "pins/image-tools.lock.toml").read_text())["unixnu-adt-chosen-children"]
+    patch = ROOT / pin["patch"]
+    if hashlib.sha256(patch.read_bytes()).hexdigest() != pin["patch_sha256"]:
+        raise ValueError("chosen child-node patch does not match its pin")
+    command = ["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch)]
+    check = subprocess.run(command + ["--dry-run", "--forward"], cwd=target, capture_output=True)
+    if check.returncode == 0:
+        subprocess.run(command + ["--forward"], cwd=target, check=True)
+    else:
+        # An upstream generator that already contains this change needs no patch.
+        subprocess.run(command + ["--dry-run", "--reverse"], cwd=target, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("kc", "fd", "dtb", "output", "adt-tools", "soc-dts", "unixnu"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    board = tomllib.loads((BOARD / "board.toml").read_text())
+    parser.add_argument("--root-volume-uuid", default=board["payload"]["adt"]["root_match_volume_uuid"])
+    parser.add_argument("--systemos-uuid", default=board["adt"]["chosen"]["string"]["owner-systemos-uuid"])
+    parser.add_argument("--abl-splash-region", action="store_true",
+                        help="Restore the stock splash reservation in the ABL DTB")
+    parser.add_argument("--esp-bundle", type=Path,
+                        help="write the payload separately for EFI/DARWIN/BOOT.BIN and package only shim + FD")
+    parser.add_argument("--boot-args")
+    parser.add_argument("--data-seed", type=Path)
+    parser.add_argument("--trust-cache", type=Path)
+    args = parser.parse_args()
+    if args.boot_args is None:
+        if args.data_seed and args.trust_cache:
+            args.boot_args = (BASE_ARGS + " sheng-smp=1 piano-reset-after=300 piano-fbdump=1 droidvm-timebase-hz=24000000 native-ufs-root=1"
+                              " offline-apfs-load=1 data-persist=0 rootauth=0 union-hide-lower=1")
+        else:
+            args.boot_args = BASE_ARGS + " piano-reset-after=60"
+    tools = runpy.run_path(str(ROOT / "tools/boot-build-diagnostics.py"))
+    config = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())["erhai"]
+    output = args.output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if args.esp_bundle and args.esp_bundle.resolve() == output:
+        parser.error("The bundle and Android boot image need distinct output paths")
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        work = Path(tmp)
+        device = work / "board"
+        for sub in ("tooling/adt", "dts", "configs"):
+            (device / sub).mkdir(parents=True)
+        generator = device / "tooling/adt/make-piano-adt.py"
+        shutil.copyfile(args.adt_tools / generator.name, generator)
+        (device / "board.toml").symlink_to(BOARD / "board.toml")
+        (device / "dts/piano.dts").symlink_to(BOARD / "erhai.dts")
+        (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
+        stage_adt_sources(args.unixnu.resolve(), work)
+        common = work / "UniXNU-sm8750-common"
+        common.mkdir()
+        (common / "dts").symlink_to(args.soc_dts.resolve())
+        chip = output.parent / "local-ecid"
+        if not chip.exists():
+            chip.write_text(secrets.token_hex(8))
+        tree = work / "erhai.adt"
+        subprocess.run([sys.executable, generator, tree, "--identity", BOARD / "board.toml",
+                        "--root-volume-uuid", args.root_volume_uuid, "--systemos-uuid", args.systemos_uuid,
+                        "--unique-chip-id", chip.read_text().strip(), "--no-bt-address",
+                        *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
+                       check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
+        fields = [path.read_bytes() if path else b"" for path in (args.kc, tree, args.data_seed, args.trust_cache)]
+        command = args.boot_args.encode("ascii")
+        if len(command) >= 1024:
+            parser.error("Darwin boot_args has room for 1023 command-line bytes")
+        bundle = struct.pack("<4I1024s", *map(len, fields), command) + b"".join(fields)
+        fd = args.fd.read_bytes()
+        dtb = abl_dtb(args.dtb, work, args.abl_splash_region)
+        watchdog = SimpleNamespace(ramoops_base=config["ramoops_base"], bark=30000, bite=32000,
+                                   sequence="bark,bite,control,ping")
+        embedded = b"" if args.esp_bundle else bundle
+        prefix = tools["shim"](work, len(fd), config, watchdog, main=ROOT / "boot/darwin/shim.c",
+                               appended_bytes=len(embedded))
+        kernel_size = len(prefix) + len(fd) + len(embedded)
+        total = 4096 + (kernel_size + 4095 & ~4095) + (len(dtb) + 4095 & ~4095)
+        if total > 240 * 1024 * 1024:
+            parser.error(f"{total} bytes exceeds 240 MiB (shim {len(prefix)}, FD {len(fd)}, KC/ADT/seed/trust {list(map(len,fields))}, DTB {len(dtb)})")
+        candidate = work / "boot.img"
+        tools["write_v2"](candidate, prefix, fd + embedded, dtb)
+        if args.esp_bundle:
+            destination = args.esp_bundle.resolve()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+                temporary = Path(folder) / "BOOT.BIN"
+                temporary.write_bytes(bundle)
+                temporary.replace(destination)
+            print(f"{destination}: {len(bundle)} bytes at EFI/DARWIN/BOOT.BIN")
+        candidate.replace(output)
+        print(f"{output}: {total} bytes")
+if __name__ == "__main__":
+    main()

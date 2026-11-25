@@ -24,3 +24,86 @@ GunyahVM (yzddMr6), revision 5ba760ec, GPL-2.0-only
 UniXNU-xiaomipad8pro (Leo Zhang), revision 2438556, BSD-2-Clause-Patent
   tools/fetch-inputs.py follows tooling/k273/ipsw-members.py for the ZIP64
   central directory parsing and the identity selection; rewritten.
+  image/seed_settings.py follows the image-choice plist layout documented by
+  tooling/k27/still-wallpaper.py and the native desktop job selection in
+  tooling/k27/build-desktop-images.sh. Both are adapted for the RAM Data seed.
+
+UniXNU contributors, revision 8542980, BSD-2-Clause-Patent
+  image/seed_settings.py uses the Setup Assistant pane identifiers from
+  scripts/make-macos-data-seed.py and adapts its staff membership setup.
+
+UniXNU contributors, revision 8542980d02b4d2cc5c32ee3542de1760b2562aac,
+BSD-2-Clause-Patent
+  boot/patches/unixnu-chosen-children.patch extracts the /chosen child-node
+  serialization in scripts/unixnu/devicetree.py and adapts its context to
+  revision c1ecc5b74c9dc4ced13bcfbd81a2c3998025a5e5. The build applies it
+  to temporary copies of the generator's Python modules.
+
+XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
+  Droid-VM/macOS-DroidVM abcbc18f4791b9cd4a3b2a52c92ef8382435376d:
+    patches/xnu-12377/0001 through 0049.
+  lenzhang/veil 79f4c48623217077700f8a8510936fd2ae26efea:
+    native kernel prerequisites 0050 through 0052.
+  lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
+    patches/k27/0053 through 0070 and patches/k273/0001.
+  kernel/patches/ defines their order; pins/kernel.lock.toml records each
+  original URL and SHA-256. Upstream patch files are fetched to an external
+  cache, not redistributed here. Original author names, dates and messages
+  are retained. Mailboxes without email addresses use an explicit placeholder;
+  the unformatted syscall diff's attribution is recorded in its pin.
+  Local patches append the retained console, framebuffer capture and desktop
+  resource configuration without rewriting the imported changes.
+
+Native build inputs
+  tools/build fetches macOS-DroidVM 854aac22da246ae8ddacf253e19ad9b04c37d2dd
+  and invokes its Linux XNU build tools, platform patches and fileset linker
+  in the external build directory. The GunyahVM container recipe (GPL-2.0-only)
+  is fetched by digest, from a90a5b4c23aebd424a610b21885f22680b2b2695.
+  These upstream trees and container images are external inputs.
+
+  UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
+  tools/build-support/erhai-usb.patch (BSD-2-Clause-Patent) adapts the
+  retained console reader and USB repeater tuning in package/PianoDwc3.
+  The build also uses this revision's native driver sources, descriptors,
+  ABI checks, object compiler and kernel collection placement patches.
+  IONetworkingFamily bb910e2b458939f6b1f53c0fa6907f258b431ea4 supplies the
+  Apple network class declarations. Original licences remain in the
+  source directories obtained by the build.
+
+  The host builds the Metal frontend and bridge using Droid-VM/NativeMetal
+  7e5c5210c5b17d9f41bf0063b7ec5f4cb71d42f5 and steelbrain/metal2vulkan
+  46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71. The native Turnip tree uses
+  Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415e with the
+  Droid-VM/UniXNU recipe at 527b8b7a31192df14b96d10a70c339845ed2cd12.
+  Source preparation applies the original upstream patch series and then
+  the project-specific userland patches in the external build directory.
+
+  Graphics linking uses the Apple Command Line Tools package locally with
+  Darling e947f0d5a3c6bba27e3631d9bf0da2a9840e6894, using the pinned builder's
+  runtime recipe. Bundle sealing uses apple-platform-rs/apple-codesign
+  0.29.0 (2312b1e5bd77322c019613e0ca624e222c6c6e08).
+  Desktop trust cache assembly invokes the cdhash and trust_bundle functions
+  from the pinned UniXNU-xiaomipad8pro tooling/k27/stage-soft-metal.py.
+  The Metal bundle metadata follows the pinned macOS-DroidVM
+  scripts/build-metal-plugin.sh. Stock GPU firmware is a local input.
+
+Native storage, input and thermal adaptations
+  UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af,
+  BSD-2-Clause-Patent: drivers/common/ramblock, drivers/soc/ufs,
+  drivers/soc/thermal and drivers/board/erhai/touch retain the identified
+  upstream interfaces and helpers. Local changes adapt board resources,
+  dedicated macOS partition selection, queued block I/O and retained logs.
+  GPU input tables follow this revision's generator; firmware stays external.
+  xuqian-git/UniXNU-erhai (qian), c18858bb442308cd6ed5dcf8539fb82e8ecb8fb1,
+  BSD-2-Clause-Patent: the UFS board definitions and SMMU takeover planner
+  retain their origin headers and are reused by the firmware reader.
+  Linux-derived hardware tables and driver references use linux-sm8750
+  658c139dd9f3f51acd019545febb65f7a7956be2; the files' SPDX tags apply.
+
+Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
+BSD-2-Clause-Patent
+  boot/select/Entry.S and Selector.ld adapt uefi/handoff/bootselect/Entry.S
+  and BootSelect.ld for a retained pmsg request and direct Linux/UEFI branches.
+  firmware/ufs-loader fetches the pinned PianoUfsDmaLayout and PianoGpt
+  source files into the external firmware build directory. The local reader
+  supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.

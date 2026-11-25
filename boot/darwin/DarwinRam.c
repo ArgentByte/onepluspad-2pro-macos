@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <Uefi.h>
+#include <Library/BaseLib.h>
+#include <Library/BaseMemoryLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/HobLib.h>
+#include <Library/PcdLib.h>
+#include <Library/MemoryMapHelperLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include "BootArgs.h"
+#include "WindowSize.h"
+#include "DarwinReaders.inc"
+#include "Handoff.h"
+
+#ifdef DARWIN_ESP
+#include "EspBundle.h"
+#endif
+
+extern EFI_GUID gSiliciumEntryArgHobGuid;
+VOID EFIAPI DarwinEnter(UINT64, UINT64, UINT64, UINT64, UINT64, UINT64);
+
+static void failure(struct mailbox *box, const char *message)
+{
+    checkpoint(box, message);
+    system_reset();
+}
+
+static void set_range(UINT8 *tree, UINTN offset, UINT64 base, UINT64 size)
+{
+    WriteUnaligned64((UINT64 *)(tree + offset), base);
+    WriteUnaligned64((UINT64 *)(tree + offset + 8), size);
+}
+
+EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
+{
+    VOID *hob = GetFirstGuidHob(&gSiliciumEntryArgHobGuid);
+    if (!hob) system_reset();
+    struct handoff *handoff = (VOID *)(UINTN)*(UINT64 *)GET_GUID_HOB_DATA(hob);
+    struct mailbox *box = &handoff->console;
+    checkpoint(box, "DarwinBoot enter\n");
+    panel_reset_checkpoint(handoff);
+    const struct boot_bundle *input = handoff->bundle;
+    if (!input) {
+#ifdef DARWIN_ESP
+        if (EFI_ERROR(UfsLoadEspBundle(box, &input)))
+            failure(box, "ESP bundle unavailable\n");
+#else
+        failure(box, "Missing embedded Darwin bundle\n");
+#endif
+    }
+    KERNEL kernel;
+    if (EFI_ERROR(ParseKernel(input->data, input->kernel_bytes, &kernel)))
+        failure(box, "KC parse failed\n");
+
+    EFI_MEMORY_REGION_DESCRIPTOR ram, display;
+    if (EFI_ERROR(LocateMemoryRegionByName("XNU_RAM", &ram)) ||
+        EFI_ERROR(LocateMemoryRegionByName("Display_Reserved", &display)))
+        failure(box, "board map missing\n");
+    UINT64 slide_in_block = kernel.Base & (SIZE_2MB - 1);
+    UINT64 address = ram.Address + slide_in_block;
+    UINT64 kernel_span = kernel.End - kernel.Base;
+    UINT64 args_pa = ALIGN_VALUE(address + kernel_span, SIZE_16KB);
+    UINT8 *tree = (UINT8 *)(UINTN)(args_pa + EFI_PAGE_SIZE);
+    UINT64 seed_pa = ALIGN_VALUE((UINTN)tree + input->tree_bytes, EFI_PAGE_SIZE);
+    UINT64 trust_pa = ALIGN_VALUE(seed_pa + input->seed_bytes, EFI_PAGE_SIZE);
+    UINT64 top = ALIGN_VALUE(trust_pa + input->trust_bytes, SIZE_16KB);
+    if (top >= ram.Address + ram.Length) failure(box, "KC window full\n");
+    ZeroMem((VOID *)(UINTN)address, top - address);
+    for (UINTN i = 0; i < kernel.Count; ++i) {
+        SEGMENT *seg = &kernel.Segments[i];
+        CopyMem((VOID *)(UINTN)(address + seg->Address - kernel.Base),
+                input->data + seg->FileOffset, seg->FileSize);
+    }
+    checkpoint(box, "DarwinBoot KC loaded\n");
+
+    const UINT8 *adt = input->data + input->kernel_bytes;
+    CopyMem(tree, adt, input->tree_bytes);
+    UINTN pos = 0, seed = MAX_UINTN, trust = MAX_UINTN, addon = MAX_UINTN, policy = MAX_UINTN;
+    UINT64 owned = 0;
+    BOOLEAN packed = FALSE;
+    if (!AdtNode(tree, input->tree_bytes, &pos, 0, 3, &seed, &trust, &addon,
+                 &policy, &owned, &packed) || pos != input->tree_bytes)
+        failure(box, "ADT parse failed\n");
+    const UINT8 *seed_data = adt + input->tree_bytes;
+    if (input->seed_bytes) {
+        if (!packed || seed == MAX_UINTN) failure(box, "ADT missing PackedRAMDisk\n");
+        CopyMem((VOID *)(UINTN)seed_pa, seed_data, input->seed_bytes);
+        set_range(tree, seed, seed_pa, input->seed_bytes);
+    }
+    if (input->trust_bytes) {
+        if (trust == MAX_UINTN) failure(box, "ADT missing TrustCache\n");
+        CopyMem((VOID *)(UINTN)trust_pa, seed_data + input->seed_bytes, input->trust_bytes);
+        set_range(tree, trust, trust_pa, input->trust_bytes);
+    }
+    DARWIN_BOOT_ARGS *args = (VOID *)(UINTN)args_pa;
+    args->Revision = 2;
+    args->Version = 2;
+    args->PhysicalBase = ram.Address;
+    args->VirtualBase = kernel.Base - slide_in_block;
+    args->MemorySize = ram.Length;
+    args->MemorySizeActual = ram.Length;
+    args->TopOfKernelData = top;
+    args->DeviceTree = args->VirtualBase + (UINTN)tree - ram.Address;
+    args->DeviceTreeLength = input->tree_bytes;
+    CopyMem(args->CommandLine, input->command_line, sizeof(args->CommandLine));
+    args->Video[0] = display.Address;
+    args->Video[1] = 1;
+    args->Video[3] = FixedPcdGet32(PcdFrameBufferWidth);
+    args->Video[4] = FixedPcdGet32(PcdFrameBufferHeight);
+    args->Video[5] = FixedPcdGet32(PcdFrameBufferColorDepth);
+    args->Video[2] = args->Video[3] * args->Video[5] / 8;
+    checkpoint(box, "DarwinBoot ADT ready\n");
+
+    EFI_MEMORY_DESCRIPTOR *map = NULL;
+    UINTN capacity = 0, size, key, stride;
+    checkpoint(box, "DarwinBoot before ExitBootServices\n");
+    panel_reset_checkpoint(handoff);
+    EFI_STATUS status;
+    do {
+        status = GetMap(&map, &capacity, &size, &key, &stride);
+        if (EFI_ERROR(status)) failure(box, "memory map failed\n");
+        status = gBS->ExitBootServices(image, key);
+    } while (status == EFI_INVALID_PARAMETER);
+    if (EFI_ERROR(status)) failure(box, "ExitBootServices failed\n");
+    checkpoint(box, "DarwinBoot XNU entry\n");
+    DarwinEnter(args_pa, address + kernel.Entry - kernel.Base, address, top - address,
+                args->Video[0], args->Video[2] * args->Video[4]);
+    system_reset();
+}
