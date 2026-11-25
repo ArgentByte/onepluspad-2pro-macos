@@ -7,7 +7,11 @@
 
 原生的意思是：macOS 的内核直接运行在平板的硬件上，和 Android、Linux 一样是这台平板的一个系统，不是在别的系统里开虚拟机。
 
-**现在还不能用。** 仓库处于早期开发阶段，下面的结构已经定好，内容在逐步填入。支持状态见 [docs/STATUS.md](docs/STATUS.md)，它只写已经在真机上能用的能力。
+**已能原生启动到 Finder 桌面。** 支持通过电脑临时启动，也支持从 Ubuntu 一次性进入 macOS；Data 保存到专用分区，复位后默认回到 Ubuntu。日用功能仍在开发。支持状态见 [docs/STATUS.md](docs/STATUS.md)，启动方式见 [docs/BOOT.md](docs/BOOT.md)。
+
+## 构建
+
+完整桌面构建入口是 `tools/build desktop --esp --persistent-data`。依赖获取、原厂文件提取和各组件产物见 [构建说明](docs/BUILD.md)；只需本项目与说明中列出的外部输入。
 
 ## 思路
 

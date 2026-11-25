@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+[Desktop Entry]
+Type=Application
+Name=Restart into macOS
+Name[zh_CN]=重启到 macOS
+Comment=Start macOS once and return to Ubuntu on the following boot
+Comment[zh_CN]=下次启动 macOS，之后默认回到 Ubuntu
+Icon=system-reboot
+Exec=/usr/bin/pkexec /usr/libexec/erhai-macos/restart
+Terminal=false
+Categories=System;

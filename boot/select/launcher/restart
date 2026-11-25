@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+set -eu
+[ "$#" -eq 0 ] || exit 64
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -I -S /usr/libexec/erhai-macos/reboot-macos

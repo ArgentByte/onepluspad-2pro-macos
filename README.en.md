@@ -7,7 +7,11 @@ A port that runs macOS natively on the OnePlus Pad 2 Pro (sold elsewhere as the 
 
 Native means the macOS kernel runs directly on the tablet's hardware, as one of its operating systems next to Android and Linux. It is not a virtual machine inside another system.
 
-**Not usable yet.** The repository is at an early stage: the structure below is settled and is being filled in. [docs/STATUS.en.md](docs/STATUS.en.md) lists the support status and only records capabilities that work on real hardware.
+**Native boot reaches the Finder desktop.** It supports temporary boot from a computer and a one-time macOS selection from Ubuntu. Data persists in its dedicated partition, and resets return to Ubuntu by default. Everyday features are still in development. See [support status](docs/STATUS.en.md) and [boot instructions](docs/BOOT.en.md).
+
+## Build
+
+Use `tools/build desktop --esp --persistent-data` to build the desktop. The [build guide](docs/BUILD.en.md) covers dependency acquisition, stock input extraction and component outputs. Only this project and the documented external inputs are required.
 
 ## Approach
 

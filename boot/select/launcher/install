@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+set -eu
+cd -- "$(dirname -- "$0")"
+[ "$#" -le 1 ] || exit 64
+helper_dir="${DESTDIR:-}/usr/libexec/erhai-macos"
+actions_dir="${DESTDIR:-}/usr/share/polkit-1/actions"
+apps_dir="${DESTDIR:-}/usr/share/applications"
+action=org.erhai.macos.restart
+case "${1:-install}" in
+  install)
+    install -D -m 0755 ../../../tools/reboot-macos "$helper_dir/reboot-macos"
+    install -D -m 0755 restart "$helper_dir/restart"
+    install -D -m 0644 "$action.policy" "$actions_dir/$action.policy"
+    install -D -m 0644 "$action.desktop" "$apps_dir/$action.desktop"
+    ;;
+  --uninstall)
+    rm -f "$apps_dir/$action.desktop" "$actions_dir/$action.policy"
+    rm -f "$helper_dir/restart" "$helper_dir/reboot-macos"
+    ;;
+  *) exit 64 ;;
+esac

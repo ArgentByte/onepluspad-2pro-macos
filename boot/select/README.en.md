@@ -1,0 +1,65 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+# One-time Ubuntu and macOS selection
+
+[中文](README.md)
+
+The combined image boots the released Ubuntu kernel and initramfs by default. When the existing pmsg ring holds a valid one-time macOS request, the selector clears and reads back the request region before entering the embedded Erhai BootShim and board UEFI. Invalid or conflicting records and an unsuccessful clear all select Ubuntu.
+
+Package from the project root, using the same pinned download cache as the project build. The three Linux boot components come from the locked Erhai kernel deb. Supply the small ESP-loader v2 image for macOS, or the read-only UFS probe to run a diagnostic on the requested branch.
+
+```sh
+python3 tools/boot-build-coexist.py --inputs /path/to/inputs \
+  --macos-image /path/to/erhai-esp.img --output /path/to/combined.img
+```
+
+The temporary Android v2 boot image keeps the release command line, complete vendor and generic initramfs, and an ABL device tree that preserves the display buffer. The reported `file_only_*` addresses estimate placement from the packaged ramdisk length. The bootloader can append data. The live device tree's `/chosen/linux,initrd-start` and `linux,initrd-end` give the actual range delivered to Linux.
+
+For diagnostics, append Linux arguments to the release command line with `--linux-extra-cmdline 'loglevel=8 ignore_loglevel initcall_debug'`. To seal that file, pass the same option and exact value to `boot-seal-coexist.py`. Read the arguments Linux received in `/proc/cmdline` or its kernel boot log. The Ubuntu switching archive uses the original release command line.
+
+When the next boot will use the combined image and the Darwin payload is available on the dedicated ESP, run `tools/reboot-macos` as root in Ubuntu on the tablet. It reads the ring size from the live DT, writes once to `/dev/pmsg0` and requests a normal reboot. The subsequent boot defaults to Ubuntu again.
+
+On a Linux build host, run `python3 boot/select/check-request.py` to check ring phase, bit corruption and one-time consumption in the compiled C decoder.
+
+## Package the slot A boot image
+
+Temporarily boot both Ubuntu and macOS with the same combined image. Keep a host recovery copy of the Ubuntu triplet (`boot.img`, `init_boot.img`, `vendor_boot.img`) that matches the current slot A byte for byte. Package the exact file used for the temporary boots on the build host.
+
+```sh
+python3 tools/boot-seal-coexist.py --inputs /path/to/inputs \
+  --image /path/to/combined.img --output /path/to/sealed
+```
+
+The tool reads the manifest and reference image from the pinned Linux deb. It checks the Ubuntu executable code, initramfs, command line, OS version and v2 ID, then uses the pinned Android avbtool to produce the 96 MiB `sealed/boot.img`. The original v2 bytes occupy the start of the file. The default uses AVB NONE. To sign with the release algorithm SHA256_RSA4096, append `--key /path/to/local-rsa4096.pem` to the command and keep the private key on the build host. The tool verifies the signature with the supplied key and records the AVB public key SHA-256 in `seal.json`. Both modes use the same payload, SHA-256 data descriptor, rollback metadata and footer position. Compare the input SHA-256 in the accompanying `seal.json` with the temporarily booted file. The report also contains the output SHA-256. An optional `--manifest /path/to/meta.json` must match the packaged manifest byte for byte. For an offline build, place the pinned `avbtool.py` and Linux deb in the `--inputs` directory.
+
+## Preserve switching between Android, Ubuntu and macOS
+
+`erhai-switch to-ubuntu` restores its triplet from `/var/lib/erhai/switch/ubuntu`. Update that archive when installing the combined image so returning from Android restores the selector. Check the current slot A against the original host recovery triplet first. After installing the combined `boot_a` using the verified procedure, read back the entire partition in Ubuntu and update the archive with the same sealed image.
+
+```sh
+live=$(sudo sha256sum /dev/disk/by-partlabel/boot_a)
+sudo python3 tools/boot-update-switch-store.py --install /path/to/sealed/boot.img \
+  --live-boot-sha256 "${live%% *}"
+sudo erhai-switch verify --slot _a
+```
+
+Under the system switch lock, the tool checks all three archived Ubuntu digests, saves an independent copy of the original boot, atomically replaces the Ubuntu archive and updates `state.json`. The package's `kernel.json` retains the signed release identity. The tool reads the AVB algorithm from the sealed image and records it alongside the deployed boot digest in the `coexist_boot` field of `meta.json`. Signed images also record the AVB public key SHA-256. Replacing a combined image preserves the original Ubuntu boot saved at first installation. If power is lost between replacing the archive and updating the state, rerun with the same file and actual readback digest to reconcile the state.
+
+To roll back, recover the original boot from the host triplet or the tablet's `/var/lib/erhai/switch/ubuntu-coexist-original/boot.img` and restore it to the same slot A `boot_a`. Then restore the switching archive in Ubuntu.
+
+```sh
+live=$(sudo sha256sum /dev/disk/by-partlabel/boot_a)
+sudo python3 tools/boot-update-switch-store.py --restore --live-boot-sha256 "${live%% *}"
+sudo erhai-switch verify --slot _a
+```
+
+Ubuntu kernel package upgrades can replace the triplet and switching archive. To use another kernel release, rebuild the combined image against that release and verify both boot paths.
+
+## Ubuntu application menu
+
+Once the tablet boots through the combined entry and the dedicated ESP is ready, install the menu entry from the project root on the tablet's Ubuntu system.
+
+```sh
+sudo boot/select/launcher/install
+```
+
+An active local desktop user can choose **Restart into macOS**. Save your work before clicking as this immediately requests a reboot. Polkit grants this specific action and the helper accepts zero arguments. Remove it with `sudo boot/select/launcher/install --uninstall`. To stage the files in an Ubuntu root filesystem, use `make -C boot/select/launcher DESTDIR=/path/to/rootfs install`.

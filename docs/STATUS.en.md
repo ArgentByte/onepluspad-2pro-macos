@@ -5,4 +5,21 @@
 
 This page records only capabilities that work on real hardware: ✅ when a capability works, 🟡 with what is missing when it is partial.
 
-OnePlus Pad 2 Pro (`erhai`): in development; there is no bootable build yet.
+OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
+
+| Capability | Status |
+| --- | --- |
+| Native boot | ✅ XNU runs directly with all eight CPU cores enabled |
+| System root volume | ✅ macOS is read from internal UFS storage |
+| Desktop and graphics | ✅ Finder desktop, menu bar and Dock, rendered by the Adreno 830 GPU |
+| Touch controller and HID integration | ✅ Controller initialization, firmware communication and input driver integration |
+| Temperature monitoring | ✅ Hardware temperature readings |
+| Temporary boot and return | ✅ Boots from a computer through fastboot and returns to Ubuntu after a timed reset |
+| Finder windows and keyboard input | ✅ USB keyboard input opens Finder windows |
+| USB debug channel | ✅ Live kernel logs, userspace serial console, keyboard and pointer input |
+| Saved data and persistent installation | ✅ Persistent dedicated Data; Ubuntu can select macOS once, with Ubuntu as the default after reset |
+| Startup time when returning to Ubuntu | 🟡 Some boots incur a long delay |
+| Audio, Wi-Fi, battery and backlight controls, keyboard cover | 🟡 Not integrated |
+| Suspend, Bluetooth, external displays, video decoding, cameras and pen | 🟡 Not integrated |
+
+The default development configuration returns to Ubuntu after five minutes. The continuing configuration uses a boot guard without a fixed session timeout. System files and boot images are generated locally; this repository does not distribute Apple binaries.
