@@ -82,3 +82,9 @@ local/0009-retain-framebuffer-with-complement-pairs-and-crc.patch
 local/0081-arm64-preserve-color-in-retained-framebuffer-snapshots.patch
 local/0082-arm64-report-bounded-frame-records-on-invalid-kernel-stacks.patch
 local/0083-arm64-let-the-boot-guard-return-through-a-one-time-OS-select.patch
+local/0084-window-memory-excluded-ranges.patch
+local/0085-memwired-booter-size-accounting.patch
+local/0086-window-outside-memory-adoption.patch
+local/0087-window-outside-range-capacity.patch
+local/0088-window-outside-per-page-adoption.patch
+local/0089-discontiguous-ddr-and-allocation-check.patch

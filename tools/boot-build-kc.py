@@ -52,6 +52,8 @@ def stage_adt_sources(source, work):
     else:
         # An upstream generator that already contains this change needs no patch.
         subprocess.run(command + ["--dry-run", "--reverse"], cwd=target, check=True)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", ROOT / "tools/build-support/adt-memory-banks.patch"],
+                   cwd=target, check=True)
 
 
 def main():
@@ -68,11 +70,14 @@ def main():
     parser.add_argument("--boot-args")
     parser.add_argument("--data-seed", type=Path)
     parser.add_argument("--trust-cache", type=Path)
+    parser.add_argument("--memory-map", type=Path, required=True)
     args = parser.parse_args()
     config_path = args.board_config.resolve()
     board = tomllib.loads(config_path.read_text())
     board_memory = runpy.run_path(str(ROOT / "tools/fw-prepare-diagnostic.py"))["board_memory"]
-    _, _, dts = board_memory(board)
+    memory = runpy.run_path(str(ROOT / "tools/erhai-memory.py"))
+    layout = memory['load'](args.memory_map)
+    _, _, dts = board_memory(board, layout)
     if args.root_volume_uuid is None:
         args.root_volume_uuid = board["payload"]["adt"]["root_match_volume_uuid"]
     if args.systemos_uuid is None:
@@ -112,6 +117,7 @@ def main():
                         "--unique-chip-id", chip.read_text().strip(), "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
+        tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))
         fields = [path.read_bytes() if path else b"" for path in (args.kc, tree, args.data_seed, args.trust_cache)]
         command = args.boot_args.encode("ascii")
         if len(command) >= 1024:

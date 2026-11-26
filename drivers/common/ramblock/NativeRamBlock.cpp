@@ -537,10 +537,9 @@ static void publishWhenBSDMatched(void *argument, wait_result_t)
 bool NativeRamBlock::start(IOService *provider)
 {
   if (!IOBlockStorageDevice::start(provider)) return false;
-  // UniXNU-piano: the RAM window XNU got (DarwinBoot's boot_args PhysicalBase/MemorySize, configs/k27-adt.toml owned_memory_size)
-  // in the ADT's DRAM range, once a boot: "grep 'RAM window'" in any console log says which window a run had.
-  IOLog("NativeRamBlock: RAM window 0x%lx..0x%lx (%lu MiB) in DRAM 0x%llx..0x%llx; max_mem %llu MiB\n", gPhysBase,
-        gPhysBase + gPhysSize, gPhysSize >> 20, gDramBase, gDramBase + gDramSize, (unsigned long long)(max_mem >> 20));
+  // DRAM capacity is the sum of the board banks, not an interval from the lowest bank.
+  IOLog("NativeRamBlock: RAM window 0x%lx..0x%lx (%lu MiB); DRAM total %llu MiB; max_mem %llu MiB\n", gPhysBase,
+        gPhysBase + gPhysSize, gPhysSize >> 20, (unsigned long long)(gDramSize >> 20), (unsigned long long)(max_mem >> 20));
   IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
   if (!map) return false;
   OSData *packed = OSDynamicCast(OSData, map->getProperty("PackedRAMDisk"));

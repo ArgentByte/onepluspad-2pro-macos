@@ -146,8 +146,9 @@ EFI_STATUS UfsStart(struct mailbox *Box, UINT64 *Last, UINT32 *BlockBytes)
     WriteReg(0x24, 0);
     WriteReg(0x60, 0);
     if (!WaitReg(0x60, 1, 0, 100)) return EFI_TIMEOUT;
-    UINT64 *tables = AllocatePages(4);
-    mTrl = AllocatePages(pages);
+    // HCI and the SMMU may retain these addresses past ExitBootServices.
+    UINT64 *tables = AllocateReservedPages(4);
+    mTrl = AllocateReservedPages(pages);
     if (!tables || !mTrl) return EFI_OUT_OF_RESOURCES;
     ZeroMem(tables, 4 * EFI_PAGE_SIZE);
     ZeroMem(mTrl, pages * EFI_PAGE_SIZE);

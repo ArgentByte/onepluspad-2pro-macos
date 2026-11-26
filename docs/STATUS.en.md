@@ -9,7 +9,7 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 
 | Capability | Status |
 | --- | --- |
-| Native boot | ✅ XNU runs directly with all eight CPU cores enabled, with 8 GiB of system memory |
+| Native boot | ✅ XNU runs directly with all eight CPU cores; usable memory follows the target memory map, about 14.8 GiB on the 16 GB model |
 | System root volume | ✅ macOS is read from internal UFS storage |
 | Desktop and graphics | ✅ Finder desktop, menu bar and Dock, rendered by the Adreno 830 GPU |
 | Native arm64 applications | ✅ Command-line programs and AppKit windows, including ad-hoc signed applications |

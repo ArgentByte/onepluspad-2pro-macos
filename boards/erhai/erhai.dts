@@ -7,9 +7,9 @@
 / {
     model = "OnePlus Pad 2 Pro";
     compatible = "oneplus,erhai", "qcom,sm8750";
-    memory@8c0000000 {
+    memory@0 {
         device_type = "memory";
-        // Staging uses this unit address and board.toml's owned_memory_size.
+        // Staging fills in the DDR banks from the target bootloader map.
         /* XNU_RAM_REG */
     };
     reserved-memory {

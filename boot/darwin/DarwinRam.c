@@ -9,7 +9,9 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include "BootArgs.h"
 #include "WindowSize.h"
+#include "ErhaiMemory.h"
 #include "DarwinReaders.inc"
+#include "MemoryHandoff.inc"
 #include "Handoff.h"
 
 #ifdef DARWIN_ESP
@@ -64,7 +66,8 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     UINT64 seed_pa = ALIGN_VALUE((UINTN)tree + input->tree_bytes, EFI_PAGE_SIZE);
     UINT64 trust_pa = ALIGN_VALUE(seed_pa + input->seed_bytes, EFI_PAGE_SIZE);
     UINT64 top = ALIGN_VALUE(trust_pa + input->trust_bytes, SIZE_16KB);
-    if (top >= ram.Address + ram.Length) failure(box, "KC window full\n");
+    if (ram.Address != MAIN_BASE || top < address || top + MAIN_SPAN / 64 < top ||
+        top + MAIN_SPAN / 64 > ram.Address + ram.Length) failure(box, "KC window full\n");
     ZeroMem((VOID *)(UINTN)address, top - address);
     for (UINTN i = 0; i < kernel.Count; ++i) {
         SEGMENT *seg = &kernel.Segments[i];
@@ -81,6 +84,12 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (!AdtNode(tree, input->tree_bytes, &pos, 0, 3, &seed, &trust, &addon,
                  &policy, &owned, &packed) || pos != input->tree_bytes)
         failure(box, "ADT parse failed\n");
+    UINT8 *outside = match_chosen(tree, "darwinboot-memory-outside", OutsideInput, sizeof(OutsideInput),
+                                  128 * sizeof(struct memory_run));
+    if (owned != MAIN_SPAN || !outside ||
+        !match_chosen(tree, "darwinboot-dram-banks", DdrBanks, sizeof(DdrBanks), sizeof(DdrBanks)) ||
+        !match_chosen(tree, "darwinboot-memory-excluded", MainHoles, sizeof(MainHoles), sizeof(MainHoles)))
+        failure(box, "FD and ADT memory maps differ\n");
     const UINT8 *seed_data = adt + input->tree_bytes;
     if (input->seed_bytes) {
         if (!packed || seed == MAX_UINTN) failure(box, "ADT missing PackedRAMDisk\n");
@@ -97,8 +106,8 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     args->Version = 2;
     args->PhysicalBase = ram.Address;
     args->VirtualBase = kernel.Base - slide_in_block;
-    args->MemorySize = ram.Length;
-    args->MemorySizeActual = ram.Length;
+    args->MemorySize = MAIN_SPAN;
+    args->MemorySizeActual = MAIN_USABLE;
     args->TopOfKernelData = top;
     args->DeviceTree = args->VirtualBase + (UINTN)tree - ram.Address;
     args->DeviceTreeLength = input->tree_bytes;
@@ -122,6 +131,7 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         status = gBS->ExitBootServices(image, key);
     } while (status == EFI_INVALID_PARAMETER);
     if (EFI_ERROR(status)) failure(box, "ExitBootServices failed\n");
+    if (!finalize_outside(outside, map, size, stride)) failure(box, "outside memory map full or invalid\n");
     checkpoint(box, "DarwinBoot XNU entry\n");
     DarwinEnter(args_pa, address + kernel.Entry - kernel.Base, address, top - address,
                 args->Video[0], args->Video[2] * args->Video[4]);

@@ -3,7 +3,6 @@
 [payload.adt]
 chip_id = "6050"
 unique_chip_id = "required"
-owned_memory_size = "0x200000000"
 packed_data_ramdisk = true
 root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
 

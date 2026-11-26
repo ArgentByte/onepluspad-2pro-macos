@@ -135,3 +135,14 @@ WCN7860 Wi-Fi and macOS network services
   discovers the actual BSD interface and waits for its publication.
   Trust cache assembly calls the pinned stage-soft-metal.py helpers.
   Stock modem/ODM firmware is extracted locally from the pinned OnePlus OTA.
+
+Discontiguous physical memory
+  UniXNU/UniXNU, 8542980d02b4d2cc5c32ee3542de1760b2562aac, contributed
+  by rponeawa under BSD-2-Clause-Patent, with XNU sources under APSL-2.0.
+  The kernel series rebases window-memory-excluded-ranges,
+  memwired-booter-size-accounting and window-outside-memory-adoption;
+  the following two imports preserve upstream per-page refusal and range
+  capacity fixes. pins/memory.lock.toml records the originals. Local
+  changes implement DDR-bank classification, aperture bounds, exact
+  fault recovery and a VM allocation write/read diagnostic. The staged
+  ADT generator accepts multiple physical DDR banks.

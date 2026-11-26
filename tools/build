@@ -202,15 +202,16 @@ def container_image(inputs, directory):
     return tag
 
 
-def firmware_version(esp, board_config):
+def firmware_version(esp, board_config, memory_map):
     board = tomllib.loads(board_config.read_text())
-    size = int(str(board['payload']['adt']['owned_memory_size']), 0)
+    size = digest(memory_map)
     version = hashlib.sha256(json.dumps([size, esp, PIN['container'], PIN['darwinboot']],
                                         sort_keys=True).encode())
     files = ['pins/firmware.lock.toml', 'boards/erhai/erhai.dts', 'tools/fw-prepare-diagnostic.py',
              'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py', 'tools/fw-compile-diagnostic.sh',
              'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/diagnostic/Checkpoint.h',
-             'boot/darwin/DarwinRam.c', 'boot/darwin/DarwinRam.inf', 'boot/darwin/Handoff.h']
+             'boot/darwin/DarwinRam.c', 'boot/darwin/DarwinRam.inf', 'boot/darwin/Handoff.h',
+             'boot/darwin/MemoryHandoff.inc', 'tools/erhai-memory.py']
     if esp:
         files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h']
         files += ['firmware/ufs-loader/' + name for name in ('sources.lock.toml', 'EspVolume.c', 'EspVolume.h',
@@ -220,19 +221,19 @@ def firmware_version(esp, board_config):
     return version.hexdigest()
 
 
-def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml'):
+def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.toml', memory_map=None):
     src = output / 'firmware-inputs'
     src.mkdir(parents=True, exist_ok=True)
     # Both FD variants share the pinned source checkouts.
     with (src / 'build.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build_firmware(output, inputs, src, esp, board_config)
+        build_firmware(output, inputs, src, esp, board_config, memory_map)
 
 
-def build_firmware(output, inputs, src, esp, board_config):
+def build_firmware(output, inputs, src, esp, board_config, memory_map):
     variant = '-esp' if esp else ''
     fd = output / f'erhai{variant}.fd'
-    version = firmware_version(esp, board_config)
+    version = firmware_version(esp, board_config, memory_map)
     stamp = fd.with_suffix('.inputs.sha256')
     if fd.is_file() and stamp.is_file() and stamp.read_text() == version:
         print(fd)
@@ -264,7 +265,7 @@ def build_firmware(output, inputs, src, esp, board_config):
             staged = Path(preparation) / 'source'
             run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi, '--community', community,
                 '--secpart', secpart, '--output', staged)
-            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin, '--board-config', board_config)
+            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin, '--board-config', board_config, '--memory-map', memory_map)
             if esp:
                 loader = tomllib.loads((REPO / 'firmware/ufs-loader/sources.lock.toml').read_text())
                 source = src / 'sunuefi'
@@ -288,7 +289,7 @@ def build_firmware(output, inputs, src, esp, board_config):
     print(fd)
 
 
-def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300):
+def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
     image_lock = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
@@ -324,7 +325,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                '--abl-splash-region', '--output', f'/build/{filename}']
     if esp:
         command += ['--esp-bundle', '/build/BOOT.BIN']
-    mounts = []
+    mounts = ['-v', f'{memory_map.resolve()}:/target-memory.json:ro']
+    command += ['--memory-map', '/target-memory.json']
     if data:
         for name, path in [('data-seed', data), ('trust-cache', trust)]:
             if not path.is_file():
@@ -487,6 +489,7 @@ def main():
     parser.add_argument('--trust-cache', type=Path, help='matching desktop trust cache for boot')
     parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
     parser.add_argument('--data-size-mib', type=int, default=51200, help='APFS Data capacity in MiB')
+    parser.add_argument('--memory-map', type=Path, help='target ABL/DDR map from tools/erhai-memory.py')
     args = parser.parse_args()
     if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi') or
                                  (args.target == 'boot' and not args.data_seed)):
@@ -508,6 +511,9 @@ def main():
     if output.is_relative_to(REPO):
         parser.error('Build outside the source repository to keep Apple and stock files local')
     inputs = args.inputs.resolve()
+    memory_map = args.memory_map or inputs / 'erhai-memory.json'
+    if args.target in ('desktop','boot','firmware') and not memory_map.is_file():
+        parser.error('Collect /sys/firmware/fdt on the target and run tools/erhai-memory.py --fdt TARGET.dtb --output ' + str(memory_map))
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':
         update_kernel(output, inputs)
@@ -533,7 +539,7 @@ def main():
         work = module['build'](output, inputs, args.recipe, args.data_size_mib)
         run(sys.executable, __file__, 'boot', '--inputs', inputs, '--output', output, *mode,
             *(['--esp'] if args.esp else []), '--reset-after', args.reset_after,
-            '--data-seed', work / 'scratch-data.img', '--trust-cache', work / 'graphics.trustcache')
+            '--memory-map', memory_map, '--data-seed', work / 'scratch-data.img', '--trust-cache', work / 'graphics.trustcache')
         return
     if args.target == 'graphics':
         graphics(output, inputs)
@@ -552,7 +558,7 @@ def main():
         builder['build'](output, inputs, args.recipe, args.data_size_mib)
         return
     if args.target == 'firmware':
-        firmware(output, inputs)
+        firmware(output, inputs, memory_map=memory_map)
         return
     if args.target == 'boot':
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
@@ -561,8 +567,8 @@ def main():
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
                 or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
-        firmware(output, inputs, args.esp)
-        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after)
+        firmware(output, inputs, args.esp, memory_map=memory_map)
+        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map)
         return
     if args.target == 'kernel' and kernel.is_file():
         print(kernel)

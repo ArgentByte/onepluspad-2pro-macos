@@ -13,10 +13,13 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("firmware", type=Path)
 parser.add_argument("upstream", type=Path)
 parser.add_argument("--board-config", type=Path, default=repo / "boards/erhai/board.toml")
+parser.add_argument("--memory-map", type=Path, required=True)
 args = parser.parse_args()
 firmware, upstream = args.firmware, args.upstream
 board_memory = runpy.run_path(str(repo / "tools/fw-prepare-diagnostic.py"))["board_memory"]
-base, size, _ = board_memory(tomllib.loads(args.board_config.read_text()))
+mem = runpy.run_path(str(repo / 'tools/erhai-memory.py'))
+layout = mem['load'](args.memory_map)
+base, size, _ = board_memory(tomllib.loads(args.board_config.read_text()), layout)
 board = firmware / "Platforms/OnePlus/erhaiPkg"
 driver = board / "DarwinRam"
 driver.mkdir()
@@ -35,6 +38,7 @@ readers = (part("#define WINDOW_SIZE", "STATIC EFI_HANDLE") + part("STATIC UINT3
 # Capability bits of the collection and its kernel member can differ.
 readers = readers.replace("(U32 (Data + Header + 8) != U32 (Data + 8))",
                           "(((U32 (Data + Header + 8) ^ U32 (Data + 8)) & 0x00ffffff) != 0)")
+readers = readers.replace('!DarwinWindowSizeValid (*WindowSize)', '*WindowSize != MAIN_SPAN')
 (driver / "DarwinReaders.inc").write_text("// SPDX-License-Identifier: BSD-2-Clause-Patent\n" + readers)
 for name in ("DarwinRam.c", "DarwinRam.inf", "Handoff.h"):
     shutil.copyfile(repo / "boot/darwin" / name, driver / name)
@@ -50,7 +54,9 @@ s = fdf.read_text().replace("  APRIORI DXE {\n    INF " + old + "\n  }", "  APRI
                              "".join("    INF " + m + "\n" for m in mods[:-1]) + "  }")
 fdf.write_text(s.replace("  INF " + old, "\n".join("  INF " + m for m in mods)))
 memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
-row = '  {"XNU_RAM", %#xULL, %#xULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},\n' % (base, size)
-memory.write_text(memory.read_text().replace("  // Other Memory Regions", row + "  // Other Memory Regions"))
+mapped, eligible = mem['fd_map'](layout, memory.read_text())
+memory.write_text(mapped)
+(driver / 'ErhaiMemory.h').write_text(mem['c_header'](layout, eligible))
+shutil.copyfile(repo / 'boot/darwin/MemoryHandoff.inc', driver / 'MemoryHandoff.inc')
 sec = firmware / "Silicon/Qualcomm/PakalaPkg/Library/PlatformSecLib/PlatformSec.c"
 sec.write_text(sec.read_text().replace("  if (!MapDiagnosticMailbox", '  checkpoint(box, "SEC enter\\n");\n  if (!MapDiagnosticMailbox'))
