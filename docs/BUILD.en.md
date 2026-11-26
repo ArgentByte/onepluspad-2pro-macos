@@ -50,6 +50,7 @@ Put the local files in the directory passed to `--inputs`. The build downloads t
 | `CLTools-052-59890.pkg` | Optional local copy of the pinned Apple Command Line Tools package. The build extracts its kernel runtime archive. |
 | `uefi.img` or `SecParti.cfg` | The UEFI partition image from the matching OnePlus C.34 release, or its extracted and hash-checked `raw/SecParti.cfg`. Required for the board firmware. |
 | `firmware/gen80000_gmu.bin`, `firmware/gen80000_sqe.fw`, `firmware/gen80000_aqe.fw`, `firmware/gen80000_zap.mbn` | Four GPU firmware files from `/firmware` in the C.34 stock vendor filesystem. The desktop recipe verifies their sizes and SHA-256 against the board manifest before placing them in SystemOS. |
+| `firmware/WCN7860/` | Six C.34 Wi-Fi files from the stock modem and ODM partitions. The desktop recipe installs them in `/Library/Firmware/WCN7860` on Data. |
 | `apple/<build>/<filename>` | Optional IPSW members extracted from the exact build in the Apple lock. The collection uses `26A434/kernelcache.release.vma2` and `26C5035r/kernelcache.release.mac17j`. For volumes, supply the three OS images (plain names from the lock) and the static, System and App trust caches from 26C5035r if Apple's URLs expire. |
 | `erhai-kernel-image.deb` | Optional copy of the locked OnePlus Linux kernel package. The packager extracts the ABL device tree from its v4 vendor boot image and checks its SHA-256. |
 
@@ -106,3 +107,47 @@ python3 tools/boot-build-linux.py --inputs /path/to/inputs --output /path/to/lin
 The output is `/path/to/linux/Image`. The builder extracts the full IKCONFIG from the locked Erhai deb and compiles the pinned linux-sm8750 revision in an Ubuntu 24.04 amd64 container with GCC 13, binutils 2.42, Rust 1.85 and bindgen 0.71.1. The local patch preserves the firmware voltage when the RPMh driver first enables an already powered regulator. The build checks the configuration, kernel release, exported symbol table and Image digest. Ubuntu keeps the release modules, complete initramfs and original command line.
 
 The first build can download its inputs. For offline use, preload the Ubuntu image in `pins/linux-build.lock.toml`, place the locked debs and Rust and bindgen archives by filename in `--inputs`, and provide a Git repository containing the pinned commit at `git/linux`. Ubuntu tool package filenames and digests are in `pins/linux-toolchain-debs.sha256`. Reusing the same output directory enables incremental builds.
+
+## Wi-Fi on an existing Data volume
+
+A fresh `desktop` build includes PianoWifi, PianoWifiEthernet, the WCN7860 firmware, the firmware loader, the supplicant, the desktop controls, the CoreWLAN join helper and launchd jobs. To build just the kernel collection and Wi-Fi installation files for an existing persistent Data volume, supply its current trust cache:
+
+```sh
+tools/build wifi --persistent-data --inputs /path/to/inputs --output /path/to/build \
+  --trust-cache /path/to/current.trustcache
+```
+
+This produces `kernelcollection-persistent.bin`, `wifi/install.tar` and `wifi/wifi.trustcache`. The merged trust cache retains the original modules and trusts all four new Mach-O executables. Use it with the matching kernel collection and existing Data seed. The desktop boot entry sets `piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2`. The controls and join helper look up the BSD interface published by PianoWifi80211.
+
+Install the tar on macOS as root with `/usr/bin/tar -xpf /path/to/install.tar -C /`. It adds 16 Wi-Fi files to Data. Launchd loads the jobs on the next boot with the matching kernel collection and trust cache. For a running system already using that pair, register the new jobs with:
+
+```sh
+for job in com.unixnu.piano-wifi-join com.unixnu.piano-wifi-supplicant \
+           com.unixnu.piano-wifi-controls org.erhai.wcn7860-firmware \
+           com.unixnu.piano-airportd-kick; do
+  /bin/launchctl bootstrap system "/Library/LaunchDaemons/$job.plist"
+done
+```
+
+For rollback, restore the previous boot payload and remove the Wi-Fi files listed by `tar -tf install.tar`. Back up any existing files at those paths before replacing them. Network credentials remain local to macOS. For an offline source build, provide the optional Git mirror at `inputs/git/wifi`. [Wi-Fi sources and tool pins](../pins/wifi.lock.toml)
+
+## Transfer the install tar over USB NCM
+
+The desktop boot arguments enable USB Ethernet with `piano-usb-net=1`. On the Linux build host, connect the tablet, assign the host address and serve the installation directory:
+
+```sh
+ncm=$(ip -o link | awk '/link\/ether 02:50:49:41:4e:03 / {gsub(/:$/, "", $2); print $2; exit}')
+test -n "$ncm" || exit 1
+sudo ip link set "$ncm" up && sudo ip address replace 192.0.2.1/24 dev "$ncm" || exit 1
+python3 -m http.server 8765 --bind 192.0.2.1 --directory /path/to/build/wifi
+```
+
+On macOS, the system assigns and records the new interface name. Once the interface appears, run these commands as root to select it by its device MAC, wait for IPv4 configuration and download the file:
+
+```sh
+ncm=$(/sbin/ifconfig -a | awk '/^[^[:space:]]/ {n=$1; sub(/:$/, "", n)} /ether 02:50:49:41:4e:02/ {print n; exit}')
+test -n "$ncm" || exit 1
+/usr/sbin/ipconfig set "$ncm" MANUAL 192.0.2.2 255.255.255.0 || exit 1
+until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1; done
+/usr/bin/curl --noproxy '*' --interface 192.0.2.2 -fS http://192.0.2.1:8765/install.tar -o /private/tmp/wifi-install.tar
+```

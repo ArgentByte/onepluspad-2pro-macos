@@ -122,3 +122,16 @@ Ubuntu coexistence kernel
   GCC and binutils build packages, rust-lang supplies rustc, rust-src and
   rust-std, and rust-lang/rust-bindgen supplies bindgen-cli. Each external
   build tool retains its distribution license.
+
+WCN7860 Wi-Fi and macOS network services
+  lenzhang/UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent,
+  3365412ecd7bfe63fd7a7c83e309a25c8bec6119. The build fetches
+  package/PianoWifi, package/include, the two native driver descriptors,
+  the piano-wifi-supplicant, piano-wifi-controls and piano-wifi-join
+  helpers, and the piano-airportd-kick script and launchd jobs. Upstream
+  package/PianoWifi/UPSTREAM and LICENSE accompany the extracted source.
+  drivers/soc/wifi adapts board resources, power, firmware delivery and
+  WLAN configuration. userland/wifi-services/erhai-interface.patch
+  discovers the actual BSD interface and waits for its publication.
+  Trust cache assembly calls the pinned stage-soft-metal.py helpers.
+  Stock modem/ODM firmware is extracted locally from the pinned OnePlus OTA.

@@ -54,6 +54,10 @@ def desktop_recipe(output, inputs, recipe, work):
     def add(source, target, volume='Data', mode=0o644):
         files.append(dict(source=str(source), path=target, volume=volume, mode=mode))
 
+    wifi = output / 'wifi/install'
+    entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
+    for file, mode in entries:
+        add(file, str(file.relative_to(wifi)), mode=mode)
     for src, target in firmware_entries(inputs):
         add(src, target, 'SystemOS')
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
@@ -106,7 +110,11 @@ def graphics_modules(output, work):
     layers = modules(result)
     if len(layers) != 5 or layers[2:] != modules(apple):
         raise ValueError('Unexpected desktop trust cache layout')
-    (work / 'graphics.trustcache').write_bytes(result)
+    wifi = runpy.run_path(str(SUPPORT / 'wifi.py'))
+    combined = wifi['trust'](output, result)
+    if modules(combined)[1:] != layers:
+        raise ValueError('Wi-Fi trust cache changed an existing desktop module')
+    (work / 'graphics.trustcache').write_bytes(combined)
 
 
 def build(output, inputs, recipe, size):

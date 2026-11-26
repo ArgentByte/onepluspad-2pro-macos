@@ -139,7 +139,12 @@ def collect_ota(ota, missing, temp, inputs):
     partitions = []
     if 'SecParti.cfg' in missing:
         partitions.append('uefi')
-    gpu = missing - {'SecParti.cfg'}
+    wifi = runpy.run_path(str(PROJECT / 'tools/wifi-stock.py'))
+    wireless = {f['name'] for f in wifi['BOARD']} & missing
+    gpu = missing - {'SecParti.cfg'} - wireless
+    for part in ('modem', 'odm'):
+        if wireless.intersection(wifi['PIN'][part]['files']):
+            partitions.append(part)
     if gpu:
         partitions.append('vendor')
     images = temp / 'partitions'
@@ -150,9 +155,12 @@ def collect_ota(ota, missing, temp, inputs):
         data['SecParti.cfg'] = secpart((images / 'uefi.img').read_bytes())
     if gpu:
         vendor = temp / 'vendor'
-        subprocess.run(['fsck.erofs', '--no-preserve', f'--extract={vendor}', images / 'vendor.img'], check=True)
+        fsck = wifi['program']('fsck.erofs', 'erofs', inputs, temp)
+        subprocess.run([fsck, '--no-preserve', f'--extract={vendor}', images / 'vendor.img'], check=True)
         for name in gpu:
             data[name] = (vendor / 'firmware' / name).read_bytes()
+    if wireless:
+        data.update(wifi['read_images'](inputs, images, temp, wireless))
     return data
 
 
@@ -163,6 +171,11 @@ def collect(inputs, host, ota):
     hashes = {**pins, 'SecParti.cfg': PINS['erhai']['secpart_sha256']}
     paths = {name: inputs / 'firmware' / name for name in pins}
     paths['SecParti.cfg'] = inputs / 'SecParti.cfg'
+    if ota:
+        board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+        for f in board['wifi']['firmware']:
+            hashes[f['name']] = f['sha256']
+            paths[f['name']] = inputs / 'firmware/WCN7860' / f['name']
     missing = {n for n, p in paths.items() if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != hashes[n]}
     inputs.mkdir(parents=True, exist_ok=True)
 
@@ -173,7 +186,7 @@ def collect(inputs, host, ota):
             dest = paths[name]
             if not dest.parent.resolve().is_relative_to(inputs.resolve()):
                 raise ValueError(f'Use a writable directory inside --inputs for {dest.parent}')
-            dest.parent.mkdir(exist_ok=True)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as out:
                 out.write(data)
             os.replace(out.name, dest)

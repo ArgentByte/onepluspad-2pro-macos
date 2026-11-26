@@ -118,6 +118,10 @@ def storage_version():
     return digest.hexdigest()
 
 
+def wifi_tools():
+    return runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
+
+
 def collection(output, inputs, persistent):
     version = storage_version()
     image = PIN['container']['image']
@@ -142,11 +146,19 @@ def collection(output, inputs, persistent):
             persisted.unlink()
         in_container(output, image, 'drivers.py', '--storage-only')
         stamp.write_text(version)
+    wifi = wifi_tools()
+    wifi_version = wifi['kext_version']()
+    wifi_stamp = objects / 'wifi-inputs.sha256'
+    if not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_version:
+        wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
+        in_container(output, image, 'wifi-kexts.py')
+        wifi_stamp.write_text(wifi_version)
     in_container(output, image, 'collection.py', *mode)
-    if storage_version() != version:
-        sys.exit('Storage sources changed during compilation. Run the collection build again.')
+    if storage_version() != version or wifi['kext_version']() != wifi_version:
+        sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
+    (output / (name + '.wifi-version')).write_text(wifi_version)
 
 
 def update_kernel(output, inputs):
@@ -321,10 +333,11 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             command += ['--' + name, '/' + name]
         # Boot the desktop with the RAM Data seed. The firmware keeps the panel state.
         args = ('-v sheng-smp=1 vm_compression_limit=1572864 vm_compressor=2 '
-                'piano-usb=2 piano-usb-hid=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
+                'piano-usb=2 piano-usb-hid=1 piano-usb-net=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
                 'rootauth=0 union-hide-lower=1 piano-gpu=2 '
                 'k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/watchdogd,/usr/libexec/PerfPowerServices '
                 'panic_on_crash_disabled=1')
+        args += ' piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2'
         args += ' data-persist=2 data-store-flatten=1' if persistent else ' data-persist=0'
         panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['size_mm']
         args += f' native-gop-display-mm={panel[0]}x{panel[1]}'
@@ -463,7 +476,7 @@ def graphics(output, inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'kernel-update'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'kernel-update'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -475,9 +488,9 @@ def main():
     parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
     parser.add_argument('--data-size-mib', type=int, default=51200, help='APFS Data capacity in MiB')
     args = parser.parse_args()
-    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection') or
+    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi') or
                                  (args.target == 'boot' and not args.data_seed)):
-        parser.error('--persistent-data requires desktop, collection, or boot with a matching seed and trust cache')
+        parser.error('--persistent-data requires desktop, collection, wifi, or boot with a matching seed and trust cache')
     mode = ['--persistent-data'] if args.persistent_data else []
     if args.reset_after is None:
         args.reset_after = 300
@@ -487,7 +500,9 @@ def main():
         parser.error('--esp requires boot or desktop')
     if args.recipe and args.target not in ('volumes', 'desktop'):
         parser.error('--recipe requires volumes or desktop')
-    if (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
+    if args.target == 'wifi' and args.data_seed:
+        parser.error('--data-seed requires boot')
+    if args.target != 'wifi' and (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
         parser.error('--data-seed and --trust-cache must be supplied together for boot')
     output = args.output.resolve()
     if output.is_relative_to(REPO):
@@ -497,6 +512,20 @@ def main():
     if args.target == 'kernel-update':
         update_kernel(output, inputs)
         return
+    if args.target in ('wifi', 'desktop'):
+        output.mkdir(parents=True, exist_ok=True)
+        wifi = wifi_tools()
+        wifi['artifacts'](output, inputs, globals())
+        if args.target == 'wifi':
+            current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
+            merged = output / 'wifi/wifi.trustcache'
+            if args.trust_cache or current.is_file():
+                merged.write_bytes(wifi['trust'](output, current.read_bytes()))
+            else:
+                merged.unlink(missing_ok=True)
+            run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
+            print(output / 'wifi/install.tar')
+            return
     if args.target == 'desktop':
         if not (output / 'graphics/erhai-metal-probe').is_file():
             graphics(output, inputs)
@@ -528,7 +557,9 @@ def main():
     if args.target == 'boot':
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
         stamp = (output / name).with_suffix('.storage-version')
-        if not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version():
+        wifi_stamp = (output / name).with_suffix('.wifi-version')
+        if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
+                or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp)
         pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after)

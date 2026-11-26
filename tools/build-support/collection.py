@@ -15,7 +15,7 @@ INPUTS = Path('/build/driver-inputs')
 OBJECTS = Path('/build/native-kexts')
 KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
 MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay', 'PianoNullEthernet',
-           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoThermal', 'PianoDwc3')
+           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoThermal', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet')
 
 
 def readback(path, expected):

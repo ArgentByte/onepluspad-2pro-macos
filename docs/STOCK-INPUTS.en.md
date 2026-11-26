@@ -3,7 +3,7 @@
 
 [中文](STOCK-INPUTS.md)
 
-Run either command below from the repository on the build host. The tool writes a SHA-256-verified `SecParti.cfg` and four Adreno firmware files to the same `--inputs` directory. Prepare the Apple inputs and build the desktop using the build guide. [Build guide](BUILD.en.md)
+Run either command below from the repository on the build host. The tool writes a verified `SecParti.cfg` and four Adreno firmware files to `--inputs`. With a full OTA it also collects the six WCN7860 files, bringing the total to eleven. Prepare the Apple inputs and build the desktop using the build guide. [Build guide](BUILD.en.md)
 
 ## Read from a tablet running Ubuntu
 
@@ -19,13 +19,13 @@ The collector checks slot information from the kernel command line, bootconfig a
 
 Use the official `OPD2413_11.C.34_1340_202607031844` full update. The tool checks the entire archive against the lock file. Vendor CDN links may require a fresh signature. A previously downloaded full ZIP of the pinned release works directly. [Release and digest](../pins/firmware.lock.toml)
 
-The host needs `fsck.erofs` (Ubuntu's `erofs-utils`). The tool reuses a matching `payload_dumper` from PATH or fetches the pinned upstream x86_64 Linux 0.8.4 release for this extraction. For offline use, place `payload_dumper-linux-x86_64.zip` in the inputs directory. The lock file records the archive and executable digests. [Tool lock](../pins/image-tools.lock.toml) · [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4)
+The extractor uses `mcopy` for modem FAT and `fsck.erofs` for ODM and vendor EROFS. When a utility is missing, it extracts the pinned Ubuntu package in a temporary directory. For offline use include the `mtools` and `erofs` packages named in [the Wi-Fi lock](../pins/wifi.lock.toml). The tool reuses a matching `payload_dumper` from PATH or fetches the pinned upstream x86_64 Linux 0.8.4 release for this extraction. For offline use, place `payload_dumper-linux-x86_64.zip` in the inputs directory. The lock file records the archive and executable digests. [Tool lock](../pins/image-tools.lock.toml) · [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4)
 
 ```sh
 python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs
 ```
 
-You can supply `--ssh user@tablet` and `--ota /path/to/C.34-full.zip` together. The tool selects the `uefi` and `vendor` partitions as needed, extracts them temporarily under the inputs directory and removes the temporary files when finished. Subsequent builds need only the five verified outputs.
+You can supply `--ssh user@tablet` and `--ota /path/to/C.34-full.zip` together. The tool selects the required `uefi`, `vendor`, `modem` and `odm` partitions and removes their temporary extracts after verification. Wi-Fi uses `amss20.bin`, `phy_ucode20.elf` `aux_ucode20.elf` and `qdss_trace_config_v2.cfg` from `modem:/image/peach`, and `bdwlan.elf` and `regdb.bin` from `odm:/etc/wifi/peach`. The six files go in `inputs/firmware/WCN7860/`. Their sizes and SHA-256 digests are in [the board manifest](../boards/erhai/board.toml). `tools/wifi-stock.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs` collects only this set.
 
 ## Reuse encrypted Apple images
 

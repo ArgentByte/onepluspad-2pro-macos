@@ -1,0 +1,93 @@
+--- a/tooling/native/piano-wifi-controls/piano-wifi-controls.c
++++ b/tooling/native/piano-wifi-controls/piano-wifi-controls.c
+@@ -3,6 +3,7 @@
+ // Hand the boot-ON guard to desktop policy once a real console login and
+ // published AirPort state are stable. Raw SET19 has no user-origin bit.
+ #include "DesktopGate.h"
++#include "Interface.h"
+ #include <SystemConfiguration/SystemConfiguration.h>
+ #include <errno.h>
+ #include <stddef.h>
+@@ -21,7 +22,11 @@
+ {
+   int fd = socket(AF_INET, SOCK_DGRAM, 0);
+   if (fd < 0) return errno;
+-  struct request r = {.name = "en0", .type = type, .length = length, .data = (uintptr_t)data};
++  struct request r = {.type = type, .length = length, .data = (uintptr_t)data};
++  CFStringRef name = copyWifiBSDName();
++  int named = name && CFStringGetCString(name, r.name, sizeof r.name, kCFStringEncodingASCII);
++  if (name) CFRelease(name);
++  if (!named) { close(fd); return ENXIO; }
+   int error = ioctl(fd, set ? 0x802869c8UL : 0xc02869c9UL, &r) ? errno : 0;
+   close(fd);
+   return error ? error : r.length != length ? EPROTO : 0;
+@@ -33,7 +38,11 @@
+   CFStringRef user = SCDynamicStoreCopyConsoleUser(store, &s.uid, &gid);
+   s.desktop = user && s.uid >= 501 && !CFEqual(user, CFSTR("loginwindow")) && !CFEqual(user, CFSTR("_mbsetupuser"));
+   if (user) CFRelease(user);
+-  CFPropertyListRef value = SCDynamicStoreCopyValue(store, CFSTR("State:/Network/Interface/en0/AirPort"));
++  CFStringRef name = copyWifiBSDName();
++  CFStringRef key = name ? CFStringCreateWithFormat(NULL, NULL, CFSTR("State:/Network/Interface/%@/AirPort"), name) : NULL;
++  CFPropertyListRef value = key ? SCDynamicStoreCopyValue(store, key) : NULL;
++  if (key) CFRelease(key);
++  if (name) CFRelease(name);
+   s.published = value && CFGetTypeID(value) == CFDictionaryGetTypeID() && CFDictionaryGetCount(value) > 0;
+   if (value) CFRelease(value);
+   uint32_t power[6] = {0};
+--- a/tooling/native/piano-wifi-join/piano-wifi-join.m
++++ b/tooling/native/piano-wifi-join/piano-wifi-join.m
+@@ -18,6 +18,7 @@
+ #import <Security/Security.h>
+ #import <CoreLocation/CoreLocation.h>
+ #include "BootJoin.h"
++#include "Interface.h"
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <libproc.h>
+@@ -457,7 +458,7 @@
+     a->location_passed = 1;
+   }
+   timeline("interface attempt=%u begin", attempt);
+-  a->interface = [[CWWiFiClient sharedWiFiClient] interfaceWithName:@"en0"];
++  a->interface = [[CWWiFiClient sharedWiFiClient] interfaceWithName:CFBridgingRelease(copyWifiBSDName())];
+   timeline("interface attempt=%u present=%d", attempt, a->interface != nil);
+   if (!a->interface) return 0;
+   timeline("power attempt=%u begin", attempt);
+@@ -585,7 +586,7 @@
+   int rc;
+   @autoreleasepool {
+     enum saved_profile saved = SavedPreserved;
+-    CWInterface *interface = [[CWWiFiClient sharedWiFiClient] interfaceWithName:@"en0"];
++    CWInterface *interface = [[CWWiFiClient sharedWiFiClient] interfaceWithName:CFBridgingRelease(copyWifiBSDName())];
+     if (interface && !interface.powerOn) {
+       timeline("fallback skipped=powered-off");
+     } else {
+--- a/tooling/userland/piano-airportd-kick/piano-airportd-kick.sh
++++ b/tooling/userland/piano-airportd-kick/piano-airportd-kick.sh
+@@ -8,11 +8,10 @@
+   echo "piano-airportd-kick: $(/bin/date +%T) $*" > /dev/console 2> /dev/null
+   echo "piano-airportd-kick: $(/bin/date +%T) $*"
+ }
+-case "$(/usr/sbin/sysctl -n machdep.piano_wifi_apple80211 2> /dev/null)" in
+-[1-9]*) ;;
+-*) exit 0 ;;
++case " $(/usr/sbin/sysctl -n kern.bootargs) " in
++  *" piano-wifi-native-boot=1 "*) ;;
++  *) exit 0 ;;
+ esac
+-[ "$(/usr/sbin/sysctl -n machdep.piano_wifi_native_boot 2>/dev/null)" = 1 ] || exit 0
+ boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid) || exit 1
+ [ -n "$boot" ] || exit 1
+ marker=/var/run/piano-airportd-kick
+@@ -30,6 +29,11 @@
+   i=$((i + 1))
+ done
+ [ -n "$bsd" ] || exit 0
++case "$(/usr/sbin/sysctl -n machdep.piano_wifi_apple80211 2> /dev/null)" in
++[1-9]*) ;;
++*) exit 0 ;;
++esac
++[ "$(/usr/sbin/sysctl -n machdep.piano_wifi_native_boot 2>/dev/null)" = 1 ] || exit 0
+ airportd_pid() {
+   /bin/launchctl print system/com.apple.airportd 2>/dev/null |
+     /usr/bin/awk '$1 == "pid" && $2 == "=" && $3 ~ /^[1-9][0-9]*$/ { print $3; exit }'

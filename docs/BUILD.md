@@ -50,6 +50,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 | `CLTools-052-59890.pkg` | 可选，固定版 Apple Command Line Tools 软件包。构建从中提取内核运行库。 |
 | `uefi.img` 或 `SecParti.cfg` | 匹配的一加 C.34 固件 UEFI 分区镜像，或从中提取、哈希匹配的 `raw/SecParti.cfg`。板级固件必需。 |
 | `firmware/gen80000_gmu.bin`、`firmware/gen80000_sqe.fw`、`firmware/gen80000_aqe.fw`、`firmware/gen80000_zap.mbn` | C.34 原厂 vendor 文件系统 `/firmware` 下的四个 GPU 固件。桌面配方与板级清单核对大小和 SHA-256 后将它们放入 SystemOS。 |
+| `firmware/WCN7860/` | C.34 原厂 modem 和 ODM 分区中的六个无线固件。桌面配方将它们安装到 Data 上的 `/Library/Firmware/WCN7860`。 |
 | `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `erhai-kernel-image.deb` | 可选，锁定的一加 Linux 内核包。打包器从其中的 v4 vendor boot 镜像提取 ABL 设备树并核对 SHA-256。 |
 
@@ -106,3 +107,47 @@ python3 tools/boot-build-linux.py --inputs /path/to/inputs --output /path/to/lin
 产物为 `/path/to/linux/Image`。构建从锁定的 Erhai deb 中提取完整 IKCONFIG，在固定的 Ubuntu 24.04 amd64 容器里用 GCC 13、binutils 2.42、Rust 1.85 和 bindgen 0.71.1 编译。源码取自 linux-sm8750 的固定提交，本地补丁使 RPMh 驱动在首次启用已通电的稳压器时保留固件电压。构建核对配置、kernelrelease、导出符号表和 Image 的 SHA-256。Ubuntu 继续使用发行版模块、完整 initramfs 和原始命令行。
 
 首次构建可联网取得输入。离线时预载 `pins/linux-build.lock.toml` 指定的 Ubuntu 容器，将锁定的 deb、Rust 和 bindgen 归档按文件名放入 `--inputs`，并在 `git/linux` 提供含指定提交的 Git 仓。Ubuntu 工具包文件名与 SHA-256 见 `pins/linux-toolchain-debs.sha256`。同一输出目录可增量重建。
+
+## 在现有 Data 卷上增加 Wi-Fi
+
+新建 `desktop` 已包含 PianoWifi、PianoWifiEthernet、WCN7860 固件、固件加载器、supplicant、桌面开关、CoreWLAN 入网程序和 launchd 服务。为已有持久 Data 单独构建内核集合和 Wi-Fi 安装文件时，传入当前使用的信任缓存：
+
+```sh
+tools/build wifi --persistent-data --inputs /path/to/inputs --output /path/to/build \
+  --trust-cache /path/to/current.trustcache
+```
+
+产物为 `kernelcollection-persistent.bin`、`wifi/install.tar` 和 `wifi/wifi.trustcache`。合并后的信任缓存保留原有模块，加入四个 Mach-O 程序的 CDHash。打包时使用这一套内核集合与信任缓存，并沿用原 Data 种子。桌面启动入口设置 `piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2`。桌面开关及入网程序从 PianoWifi80211 查询实际 BSD 接口名。
+
+在 macOS 上以 root 执行 `/usr/bin/tar -xpf /path/to/install.tar -C /`，将 16 个 Wi-Fi 文件装入 Data。下次用匹配内核集合及信任缓存启动时，launchd 自动加载服务。若当前系统已经使用这套内核集合及信任缓存，解包后可直接注册：
+
+```sh
+for job in com.unixnu.piano-wifi-join com.unixnu.piano-wifi-supplicant \
+           com.unixnu.piano-wifi-controls org.erhai.wcn7860-firmware \
+           com.unixnu.piano-airportd-kick; do
+  /bin/launchctl bootstrap system "/Library/LaunchDaemons/$job.plist"
+done
+```
+
+回退时恢复此前的启动载荷，并删除 `tar -tf install.tar` 所列的 Wi-Fi 文件。如果安装前已有同名文件，请先备份。网络凭据保存在 macOS 本机。离线编译可提供 `inputs/git/wifi` 固定源码缓存。[Wi-Fi 源码及工具锁](../pins/wifi.lock.toml)
+
+## 通过 USB NCM 传输安装包
+
+桌面启动参数默认以 `piano-usb-net=1` 打开 USB 以太网。在 Linux 构建主机上连接平板，为主机端配置地址并提供安装包所在目录。
+
+```sh
+ncm=$(ip -o link | awk '/link\/ether 02:50:49:41:4e:03 / {gsub(/:$/, "", $2); print $2; exit}')
+test -n "$ncm" || exit 1
+sudo ip link set "$ncm" up && sudo ip address replace 192.0.2.1/24 dev "$ncm" || exit 1
+python3 -m http.server 8765 --bind 192.0.2.1 --directory /path/to/build/wifi
+```
+
+macOS 会为新接口分配名称并保存。待接口出现后，在 macOS 中以 root 执行以下命令，按设备端 MAC 选择接口，等 IPv4 地址生效后下载文件。
+
+```sh
+ncm=$(/sbin/ifconfig -a | awk '/^[^[:space:]]/ {n=$1; sub(/:$/, "", n)} /ether 02:50:49:41:4e:02/ {print n; exit}')
+test -n "$ncm" || exit 1
+/usr/sbin/ipconfig set "$ncm" MANUAL 192.0.2.2 255.255.255.0 || exit 1
+until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1; done
+/usr/bin/curl --noproxy '*' --interface 192.0.2.2 -fS http://192.0.2.1:8765/install.tar -o /private/tmp/wifi-install.tar
+```
