@@ -16,7 +16,7 @@ OBJECTS = Path('/build/native-kexts')
 KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
 MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay', 'PianoNullEthernet',
            'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoThermal', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet',
-           'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower')
+           'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'PianoBacklight')
 
 
 def readback(path, expected):

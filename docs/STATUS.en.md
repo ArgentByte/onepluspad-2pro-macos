@@ -23,7 +23,8 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 | Speaker output | ✅ Native system audio output, six amplifiers, and repeated playback/stop |
 | Battery status | ✅ System battery level, external power connection, and net charging/discharging state |
 | Sustained charging while in use | 🟡 Input from the current computer USB connection does not cover system load |
-| Microphones, backlight controls and keyboard cover | 🟡 Not integrated |
+| Backlight controls | ✅ System brightness control, synchronized dual backlights, and display off/on |
+| Microphones and keyboard cover | 🟡 Not integrated |
 | Suspend, Bluetooth, external displays, video decoding, cameras and pen | 🟡 Not integrated |
 
 The default development configuration returns to Ubuntu after five minutes. The continuing configuration uses a boot guard without a fixed session timeout. System files and boot images are generated locally; this repository does not distribute Apple binaries.

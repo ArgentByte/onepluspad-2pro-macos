@@ -112,6 +112,24 @@ def compile_graphics(root):
                    [a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu], ['ADRENO830_MACOS'])
 
 
+def backlight():
+    panel = DRIVERS / 'board/erhai/backlight'
+    run(sys.executable, panel / 'generate.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiBacklightBoard.h')
+    compile_driver('PianoBacklight', [panel / 'Backlight.cpp'], [INCLUDE, PACKAGE / 'PianoBacklight'],
+                   descriptor=panel / 'PianoBacklight.json')
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        archive = stage / 'display.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/NativeGopDisplay',
+            'package/PianoDpu/PianoDpuFlipClient.h', 'package/PianoDp/DpFake.h')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', DRIVERS / 'soc/display/gop-brightness.patch')
+        compile_driver('NativeGopDisplay', [stage / 'package/NativeGopDisplay/NativeGopDisplay.cpp'],
+                       [INCLUDE], ['NATIVE_GOP_IOMFB_ABI=2'])
+
+
 def storage_driver(persistent=False):
     includes = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
     defines = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'NATIVE_UFS_SM8750=1',
@@ -135,7 +153,7 @@ def main():
                    PACKAGE / 'ARMPlatformStandIn/UsbCableKeys.cpp', PACKAGE / 'PianoUsbHostStandIn/PianoUsbHostStandIn.cpp'])
     storage_driver()
     compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'], storage, common)
-    compile_driver('NativeGopDisplay', [PACKAGE / 'NativeGopDisplay/NativeGopDisplay.cpp'], [INCLUDE], ['NATIVE_GOP_IOMFB_ABI=2'])
+    backlight()
     compile_driver('PianoNullEthernet', [PACKAGE / 'PianoNullEthernet/PianoNullEthernet.cpp'], [INCLUDE])
     compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
     touch = DRIVERS / 'board/erhai/touch'
@@ -150,7 +168,9 @@ def main():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--gpu-only']:
+    if sys.argv[1:] == ['--backlight-only']:
+        backlight()
+    elif sys.argv[1:] == ['--gpu-only']:
         graphics()
     elif sys.argv[1:] == ['--persistent-data']:
         storage_driver(persistent=True)

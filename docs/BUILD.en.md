@@ -163,3 +163,7 @@ until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1;
 ### Internal speaker firmware
 
 The desktop build assembles the PAS-signed ADSP and its device tree from the included C.34 members and places them in `/Library/Firmware/ErhaiAudio` on Data. To update an existing persistent Data volume, run `tools/build audio --output "$OUT" --inputs "$INPUTS"`, transfer `$OUT/audio/install.tar` to macOS, run `tar -xf install.tar -C /` as root there, then boot the kernel collection containing the audio drivers. The build also checks the AW88261 Music profiles for the six speaker channels. [Audio input manifest](../pins/audio.lock.toml)
+
+## Backlight calibration
+
+The paired Erhai KTZ8868 controllers use the bundled C.34 model luminance table and matching factory register map. The build generates their mapping and enables system brightness and display power control without extracting files from the user's device. Nits are factory calibration values across all 2048 levels; absolute luminance varies between panels. Sources and digests are in `pins/backlight.lock.toml`.

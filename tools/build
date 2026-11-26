@@ -126,6 +126,18 @@ def gpu_version():
     return state.hexdigest()
 
 
+def backlight_version():
+    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['backlight']
+    state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
+    state.update(audio_tools()['compiler_inputs']())
+    folder = REPO / 'drivers/board/erhai/backlight'
+    files = sorted(p for p in folder.rglob('*') if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
+    for path in [REPO / 'pins/backlight.lock.toml', REPO / 'drivers/soc/display/gop-brightness.patch',
+                 REPO / 'tools/build-support/drivers.py', *files]:
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    return state.hexdigest()
+
+
 def power_version(output):
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['power']
     digest = hashlib.sha256(repr(sorted(board.items())).encode())
@@ -159,13 +171,19 @@ def collection(output, inputs, persistent):
     stamp = objects / 'storage-inputs.sha256'
     gpu = gpu_version()
     gpu_stamp = objects / 'gpu-inputs.sha256'
+    lighting = backlight_version()
+    lighting_stamp = objects / 'backlight-inputs.sha256'
     if not (objects / 'PianoDwc3.json').is_file():
         drivers(output, inputs)
         stamp.write_text(version)
         gpu_stamp.write_text(gpu)
+        lighting_stamp.write_text(lighting)
     elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
         in_container(output, image, 'drivers.py', '--gpu-only')
         gpu_stamp.write_text(gpu)
+    if not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
+        in_container(output, image, 'drivers.py', '--backlight-only')
+        lighting_stamp.write_text(lighting)
     base_current = stamp.is_file() and stamp.read_text() == version
     mode = ['--persistent-data'] if persistent else []
     persisted = output / 'persistent-kexts/storage-inputs.sha256'
@@ -209,12 +227,13 @@ def collection(output, inputs, persistent):
         in_container(output, image, '/project/drivers/soc/power/compile.py')
         power_stamp.write_text(power)
     in_container(output, image, 'collection.py', *mode)
-    if storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power:
+    if storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
     (output / (name + '.wifi-version')).write_text(wifi_version)
     (output / (name + '.gpu-version')).write_text(gpu)
+    (output / (name + '.backlight-version')).write_text(lighting)
     (output / (name + '.audio-version')).write_text(audio_version)
     (output / (name + '.power-version')).write_text(power)
 
@@ -395,6 +414,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += ' piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2'
         args += ' data-persist=2 data-store-flatten=1' if persistent else ' data-persist=0'
         panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['size_mm']
+        args += ' piano-backlight=2 native-gop-display-builtin=1'
         args += f' native-gop-display-mm={panel[0]}x{panel[1]}'
     else:
         args = '-v vm_compression_limit=1572864'
@@ -623,11 +643,13 @@ def main():
         wifi_stamp = (output / name).with_suffix('.wifi-version')
         audio_stamp = (output / name).with_suffix('.audio-version')
         gpu_stamp = (output / name).with_suffix('.gpu-version')
+        lighting_stamp = (output / name).with_suffix('.backlight-version')
         power_stamp = (output / name).with_suffix('.power-version')
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
                 or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
                 or not audio_stamp.is_file() or audio_stamp.read_text() != audio_tools()['version']()
                 or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)
+                or not lighting_stamp.is_file() or lighting_stamp.read_text() != backlight_version()
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp, memory_map=memory_map)

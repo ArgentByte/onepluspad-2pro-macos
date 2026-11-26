@@ -211,3 +211,11 @@ speaker_mix = [
 battery_layout = "oplus"
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
+
+[display.backlight]
+# Erhai DT: i2c_hub_0 and i2c11, both with the primary and secondary lamps at 0x11.
+tlmm = 0x0f100000
+i2c_pins = [[64, 65], [12, 13]]
+address = 0x11
+led_sources = [0, 1, 2, 4, 5]
+default_level = 913

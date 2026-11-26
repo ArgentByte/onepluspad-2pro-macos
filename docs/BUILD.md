@@ -163,3 +163,7 @@ until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1;
 ### 内置扬声器固件
 
 桌面构建会从仓内 C.34 成员重组 PAS 签名的 ADSP 和 DTB，将它们写入 Data 的 `/Library/Firmware/ErhaiAudio`。升级现有持久 Data，可单独执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"`，把生成的 `$OUT/audio/install.tar` 放到 macOS，在该系统上以 root 执行 `tar -xf install.tar -C /`，随后使用带音频驱动的内核集合启动。构建时同时校验六个声道使用的 AW88261 音乐配置。[音频输入清单](../pins/audio.lock.toml)
+
+## 背光标定
+
+Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存器映射。构建自动生成匹配表，默认接入系统亮度调节和显示电源事件，无须从用户设备提取。表内 nits 为厂商标定，使用完整 2048 档范围；绝对出光亮度随面板而异。来源与哈希见 `pins/backlight.lock.toml`。

@@ -183,3 +183,13 @@ Native battery and USB-C contract reporting
   3365412ecd7bfe63fd7a7c83e309a25c8bec6119, provides the IOPMPowerSource
   publication pattern (PianoBattery.cpp) and the ChargeContract.h UCSI codec.
   pins/power.lock.toml records the upstream sources and file digests.
+
+Erhai panel backlight
+  The software I2C transport, the NativeGopDisplay brightness notification and
+  the CoreBrightness property schema are adapted from Leo Zhang's PianoBacklight
+  and NativeGopDisplay (BSD-2-Clause-Patent). pins/backlight.lock.toml records
+  the revisions. The KTZ8868 register protocol follows linux-sm8750 and the
+  OnePlus driver for this panel. The bundled C.34 panel brightness calibration
+  retains its original vendor terms. The OnePlus register table comes from the
+  corresponding GPL-2.0-only display driver. Its source and the unmodified
+  factory XML have per-file license and provenance records.
