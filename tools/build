@@ -126,6 +126,16 @@ def gpu_version():
     return state.hexdigest()
 
 
+def usb_version():
+    tuning = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['usb']['repeater']['tuning']
+    state = hashlib.sha256(json.dumps(tuning).encode())
+    state.update(audio_tools()['compiler_inputs']())
+    for relative in ('tools/build-support/erhai-usb.patch', 'tools/build-support/usb-output-queue.patch',
+                     'pins/usb-network.lock.toml'):
+        state.update((REPO / relative).read_bytes())
+    return state.hexdigest()
+
+
 def backlight_version():
     spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['backlight']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
@@ -171,16 +181,22 @@ def collection(output, inputs, persistent):
     stamp = objects / 'storage-inputs.sha256'
     gpu = gpu_version()
     gpu_stamp = objects / 'gpu-inputs.sha256'
+    usb = usb_version()
+    usb_stamp = objects / 'usb-inputs.sha256'
     lighting = backlight_version()
     lighting_stamp = objects / 'backlight-inputs.sha256'
     if not (objects / 'PianoDwc3.json').is_file():
         drivers(output, inputs)
+        usb_stamp.write_text(usb)
         stamp.write_text(version)
         gpu_stamp.write_text(gpu)
         lighting_stamp.write_text(lighting)
     elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
         in_container(output, image, 'drivers.py', '--gpu-only')
         gpu_stamp.write_text(gpu)
+    if not usb_stamp.is_file() or usb_stamp.read_text() != usb:
+        in_container(output, image, 'drivers.py', '--usb-only')
+        usb_stamp.write_text(usb)
     if not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
         in_container(output, image, 'drivers.py', '--backlight-only')
         lighting_stamp.write_text(lighting)
@@ -227,10 +243,11 @@ def collection(output, inputs, persistent):
         in_container(output, image, '/project/drivers/soc/power/compile.py')
         power_stamp.write_text(power)
     in_container(output, image, 'collection.py', *mode)
-    if storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting:
+    if storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting or usb_version() != usb:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
+    (output / (name + '.usb-version')).write_text(usb)
     (output / (name + '.wifi-version')).write_text(wifi_version)
     (output / (name + '.gpu-version')).write_text(gpu)
     (output / (name + '.backlight-version')).write_text(lighting)
@@ -407,7 +424,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             command += ['--' + name, '/' + name]
         # Boot the desktop with the RAM Data seed. The firmware keeps the panel state.
         args = ('-v sheng-smp=1 vm_compression_limit=1572864 vm_compressor=2 '
-                'piano-usb=2 piano-usb-hid=1 piano-usb-net=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
+                'piano-usb=2 piano-usb-hid=1 piano-usb-net=1 piano-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
                 'rootauth=0 union-hide-lower=1 piano-gpu=2 '
                 'k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/watchdogd,/usr/libexec/PerfPowerServices '
                 'panic_on_crash_disabled=1')
@@ -640,12 +657,14 @@ def main():
     if args.target == 'boot':
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
         stamp = (output / name).with_suffix('.storage-version')
+        usb_stamp = (output / name).with_suffix('.usb-version')
         wifi_stamp = (output / name).with_suffix('.wifi-version')
         audio_stamp = (output / name).with_suffix('.audio-version')
         gpu_stamp = (output / name).with_suffix('.gpu-version')
         lighting_stamp = (output / name).with_suffix('.backlight-version')
         power_stamp = (output / name).with_suffix('.power-version')
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
+                or not usb_stamp.is_file() or usb_stamp.read_text() != usb_version()
                 or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
                 or not audio_stamp.is_file() or audio_stamp.read_text() != audio_tools()['version']()
                 or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)

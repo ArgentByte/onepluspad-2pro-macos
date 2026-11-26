@@ -140,13 +140,31 @@ def storage_driver(persistent=False):
                    destination=Path('/build/persistent-kexts') if persistent else OUTPUT)
 
 
-def main():
-    headers = sdk_headers()
-    display_abi()
-    run('git', '-C', NATIVE, 'apply', PROJECT / 'tools/build-support/erhai-usb.patch')
+def usb_driver():
     board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
     (INCLUDE / 'ErhaiUsbRepeater.inc').write_text(''.join(
         f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in board['usb']['repeater']['tuning']))
+    headers = INPUTS / PIN['mac_sdk']['directory'] / 'System/Library/Frameworks/Kernel.framework/Headers'
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        # Start from the pin even if an older build modified this checkout.
+        archive = stage / 'usb.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/PianoDwc3',
+            'package/PianoUsbHost/SmmuIdentity.h', 'package/common/PianoIrq.h')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        for patch in ('erhai-usb.patch', 'usb-output-queue.patch'):
+            run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+                '-i', PROJECT / 'tools/build-support' / patch)
+        usb = stage / 'package/PianoDwc3'
+        compile_driver('PianoDwc3', [usb / 'PianoDwc3.cpp', usb / 'PianoUsbNet.cpp'],
+                       [usb, *(PACKAGE / d for d in ('PianoKeyboard', 'PianoBacklight', 'PianoBluetooth', 'PianoPower')),
+                        INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+
+
+def main():
+    sdk_headers()
+    display_abi()
     common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
     storage = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
     compile_driver('ARMPlatformStandIn', [PACKAGE / 'ARMPlatformStandIn/ARMPlatformStandIn.cpp',
@@ -161,15 +179,14 @@ def main():
     graphics()
     thermal = DRIVERS / 'soc/thermal'
     compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
-    usb = PACKAGE / 'PianoDwc3'
-    compile_driver('PianoDwc3', [usb / 'PianoDwc3.cpp', usb / 'PianoUsbNet.cpp'],
-                   [usb, *(PACKAGE / d for d in ('PianoKeyboard', 'PianoBacklight', 'PianoBluetooth', 'PianoPower')),
-                    INCLUDE, headers], common)
+    usb_driver()
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--backlight-only']:
         backlight()
+    elif sys.argv[1:] == ['--usb-only']:
+        usb_driver()
     elif sys.argv[1:] == ['--gpu-only']:
         graphics()
     elif sys.argv[1:] == ['--persistent-data']:

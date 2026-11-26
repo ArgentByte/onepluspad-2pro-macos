@@ -193,3 +193,10 @@ Erhai panel backlight
   retains its original vendor terms. The OnePlus register table comes from the
   corresponding GPL-2.0-only display driver. Its source and the unmodified
   factory XML have per-file license and provenance records.
+
+
+USB Ethernet transmit flow control
+  UniXNU-xiaomipad8pro (Leo Zhang), revision 9ee6020c9d1b36b39664c0a4ed61d5bb787f5a3a,
+  BSD-2-Clause-Patent. tools/build-support/usb-output-queue.patch imports the
+  transmit queue, link lifecycle and host model from package/PianoDwc3 at this
+  revision onto the existing USB driver. See pins/usb-network.lock.toml.
