@@ -88,3 +88,4 @@ local/0086-window-outside-memory-adoption.patch
 local/0087-window-outside-range-capacity.patch
 local/0088-window-outside-per-page-adoption.patch
 local/0089-discontiguous-ddr-and-allocation-check.patch
+local/0090-arm64-configurable-rtc-sdam-and-sleep-wake-gpios.patch

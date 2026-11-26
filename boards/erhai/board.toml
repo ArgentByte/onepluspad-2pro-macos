@@ -274,3 +274,22 @@ paths = [[1, 1, 1, 0], [5, 4, 3, 1]]
 supply_names = ["bobb1", "ldob15", "ldoi2"]
 supply_mv = [0, 1800, 1200]
 ldo_ppids = [0x14e, 0x1cf, 0x841, 0x8c2]
+
+[input]
+# Linux sm8750-erhai.dts: PON KPDPWR (power) + RESIN (volume up), PM8550 GPIO6 (volume down).
+pon_ppid = 0x013
+pon_power_bit = 0x80
+pon_vol_up_bit = 0x40
+pon_vol_down_bit = 0x00
+gpio_ppid = 0x18d
+gpio_vol_down_bit = 0x01
+gpio_vol_up_bit = 0x00
+
+[rtc]
+# Linux sm8750-erhai.dts: pmk8550_sdam_2 rtc-offset@bc.
+sdam_offset = 0xbc
+
+[sleep]
+# Linux sm8750-erhai.dts: switch-lid gpio97, pogo_kb_detect gpio96.
+hall_gpio = 97
+kbd_gpio = 96

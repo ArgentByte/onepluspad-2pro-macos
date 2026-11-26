@@ -220,3 +220,8 @@ Erhai built-in microphone
   UCM files, BSD-3-Clause. Register and routing source revisions and hashes
   are recorded in pins/audio-input.lock.toml. The native AudioReach transport
   and input frontend come from the audio source named in pins/audio.lock.toml.
+
+Erhai physical buttons (PianoInput)
+  drivers/board/erhai/input adapts Leo Zhang's PianoInput (package/PianoInput,
+  BSD-2-Clause-Patent) at the pinned native driver revision to read the board's
+  PON (KPDPWR/RESIN) and PM8550 GPIO6 button mapping from boards/erhai/board.toml.

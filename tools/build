@@ -145,14 +145,18 @@ def keyboard_version(output):
     for path in [REPO / 'pins/keyboard.lock.toml', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     pins = tomllib.loads((REPO / 'pins/keyboard.lock.toml').read_text())['native']
-    for member in ('package/PianoWifi/WifiHw.h', 'package/PianoWifi/WifiSmmuWindow.h'):
-        header = output / 'audio/source' / member
-        if not header.is_file():
-            return None
-        data = header.read_bytes()
-        if hashlib.sha256(data).hexdigest() != pins['sha256'][member]:
-            return None
-        state.update(member.encode() + b'\0' + data + b'\0')
+    native = output / 'driver-inputs/native'
+    if native.is_dir():
+        for member, expected in pins['sha256'].items():
+            if not member.startswith('package/PianoWifi/'):
+                continue
+            src = native / member
+            if not src.is_file():
+                return None
+            data = src.read_bytes()
+            if hashlib.sha256(data).hexdigest() != expected:
+                return None
+            state.update(member.encode() + b'\0' + data + b'\0')
     return state.hexdigest()
 
 
@@ -164,6 +168,15 @@ def backlight_version():
     files = sorted(p for p in folder.rglob('*') if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
     for path in [REPO / 'pins/backlight.lock.toml', REPO / 'drivers/soc/display/gop-brightness.patch',
                  REPO / 'tools/build-support/drivers.py', *files]:
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    return state.hexdigest()
+
+
+def input_version():
+    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['input']
+    state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
+    state.update(audio_tools()['compiler_inputs']())
+    for path in [REPO / 'drivers/board/erhai/input/erhai-buttons.patch', REPO / 'tools/build-support/drivers.py']:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -205,12 +218,15 @@ def collection(output, inputs, persistent):
     usb_stamp = objects / 'usb-inputs.sha256'
     lighting = backlight_version()
     lighting_stamp = objects / 'backlight-inputs.sha256'
+    buttons = input_version()
+    buttons_stamp = objects / 'input-inputs.sha256'
     if not (objects / 'PianoDwc3.json').is_file():
         drivers(output, inputs)
         usb_stamp.write_text(usb)
         stamp.write_text(version)
         gpu_stamp.write_text(gpu)
         lighting_stamp.write_text(lighting)
+        buttons_stamp.write_text(buttons)
     elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
         in_container(output, image, 'drivers.py', '--gpu-only')
         gpu_stamp.write_text(gpu)
@@ -220,6 +236,9 @@ def collection(output, inputs, persistent):
     if not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
         in_container(output, image, 'drivers.py', '--backlight-only')
         lighting_stamp.write_text(lighting)
+    if not buttons_stamp.is_file() or buttons_stamp.read_text() != buttons:
+        in_container(output, image, 'drivers.py', '--input-only')
+        buttons_stamp.write_text(buttons)
     base_current = stamp.is_file() and stamp.read_text() == version
     mode = ['--persistent-data'] if persistent else []
     persisted = output / 'persistent-kexts/storage-inputs.sha256'
@@ -247,16 +266,15 @@ def collection(output, inputs, persistent):
     audio_version = audio['version']()
     audio_stamp = objects / 'audio-inputs.sha256'
     build_audio = not audio_stamp.is_file() or audio_stamp.read_text() != audio_version
-    power_stamp = objects / 'power-inputs.sha256'
+    power_stamp = (objects / 'power-inputs.sha256')
     power = power_version(output)
     keyboard = keyboard_version(output)
-    if build_audio or keyboard is None or not power_stamp.is_file() or power_stamp.read_text() != power:
+    if keyboard is None:
+        sys.exit('The pinned native source does not match the keyboard SMMU headers')
+    if build_audio or not power_stamp.is_file() or power_stamp.read_text() != power:
         # Regenerate build-owned files from the pin before deciding which objects can be reused.
         audio['stage'](output, inputs, checkout)
         power = power_version(output)
-        keyboard = keyboard_version(output)
-        if keyboard is None:
-            sys.exit('The pinned audio source does not match the keyboard SMMU headers')
         if power is None:
             sys.exit('The pinned audio source is missing a required power driver header')
     keyboard_stamp = objects / 'keyboard-inputs.sha256'
@@ -271,7 +289,7 @@ def collection(output, inputs, persistent):
         in_container(output, image, '/project/drivers/soc/power/compile.py')
         power_stamp.write_text(power)
     in_container(output, image, 'collection.py', *mode)
-    if keyboard_version(output) != keyboard or storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting or usb_version() != usb:
+    if keyboard_version(output) != keyboard or storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting or input_version() != buttons or usb_version() != usb:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
@@ -279,6 +297,7 @@ def collection(output, inputs, persistent):
     (output / (name + '.wifi-version')).write_text(wifi_version)
     (output / (name + '.gpu-version')).write_text(gpu)
     (output / (name + '.backlight-version')).write_text(lighting)
+    (output / (name + '.input-version')).write_text(buttons)
     (output / (name + '.audio-version')).write_text(audio_version)
     (output / (name + '.power-version')).write_text(power)
     (output / (name + '.keyboard-version')).write_text(keyboard)
@@ -462,7 +481,9 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += ' piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2'
         args += ' data-persist=2 data-store-flatten=1' if persistent else ' data-persist=0'
         panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['size_mm']
-        args += ' piano-backlight=2 native-gop-display-builtin=1'
+        rtc_off = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['rtc']['sdam_offset']
+        args += ' piano-backlight=2 native-gop-display-builtin=1 piano-input=1 piano-cpuidle=2'
+        args += f' piano-rtc=1 piano-rtc-sdam-offset={rtc_off:#x}'
         args += f' native-gop-display-mm={panel[0]}x{panel[1]}'
     else:
         args = '-v vm_compression_limit=1572864'
@@ -693,6 +714,7 @@ def main():
         audio_stamp = (output / name).with_suffix('.audio-version')
         gpu_stamp = (output / name).with_suffix('.gpu-version')
         lighting_stamp = (output / name).with_suffix('.backlight-version')
+        buttons_stamp = (output / name).with_suffix('.input-version')
         power_stamp = (output / name).with_suffix('.power-version')
         keyboard_stamp = (output / name).with_suffix('.keyboard-version')
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
@@ -702,6 +724,7 @@ def main():
                 or not keyboard_stamp.is_file() or keyboard_stamp.read_text() != keyboard_version(output)
                 or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)
                 or not lighting_stamp.is_file() or lighting_stamp.read_text() != backlight_version()
+                or not buttons_stamp.is_file() or buttons_stamp.read_text() != input_version()
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp, memory_map=memory_map)

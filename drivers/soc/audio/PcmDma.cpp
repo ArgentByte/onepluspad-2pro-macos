@@ -4,6 +4,7 @@
 #include "Hardware.h"
 #include "ErhaiAudioBoard.h"
 #include "StreamMap.h"
+#include <Sm8750SmmuLock.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 namespace erhai {
 using namespace pianowifi::iova;
@@ -78,8 +79,8 @@ static void syncCache(void *p, unsigned bytes) {
 void dmaClean(void *p, unsigned bytes) { syncCache<false>(p,bytes); }
 void dmaInvalidate(void *p, unsigned bytes) { syncCache<true>(p,bytes); }
 void *pcmAt(unsigned offset) { return static_cast<uint8_t *>(pcm->getBytesNoCopy())+offset; }
-// This rollback runs only before a DSP graph has received the IOVA.
-static bool rollbackPreparation() {
+// This rollback runs with the Apps SMMU lock held before a DSP graph has received the IOVA.
+static bool rollbackSmmu() {
     if (bankTouched) {
         for (unsigned i=nWritten; i>0; --i) {
             const Match &m=matches[i-1];
@@ -92,22 +93,24 @@ static bool rollbackPreparation() {
         mmu.write(cb+kCbTtbr0Lo,0); mmu.write(cb+kCbTtbr0Hi,0);
         bankTouched = false;
     }
-    nWritten = 0; mmu.close(); drop(tables); drop(pcm);
+    nWritten = 0;
     return true;
 }
 bool preparePcmWindow() {
     if (windowPrepared) return true;
     if (pcm || tables || mmu.map) return false;
     unsigned oas = 0;
-    bool ok = mmu.open(ERHAI_AUDIO_SMMU,ERHAI_AUDIO_SMMU_SIZE) && findAudioBank(mmu,matches,nMatches,bank,cb,oas);
+    bool ok = mmu.open(ERHAI_AUDIO_SMMU, ERHAI_AUDIO_SMMU_SIZE);
     if (ok) {
         tables=allocate(3*page); pcm=allocate(pcmBytes);
         ok = tables && pcm;
     }
+    bool rolledBack = true;
+    uint64_t data = 0;
     if (ok) {
         IOByteCount ptBytes=0, span=0;
         uint64_t pa=tables->getPhysicalSegment(0,&ptBytes,kIOMemoryMapperNone);
-        uint64_t data=pcm->getPhysicalSegment(0,&span,kIOMemoryMapperNone);
+        data=pcm->getPhysicalSegment(0,&span,kIOMemoryMapperNone);
         auto *t=static_cast<uint64_t *>(tables->getBytesNoCopy());
         ok = t && pcm->getBytesNoCopy() && pa && data && !(pa%page) && !(data%page) &&
              ptBytes>=3*page && span>=pcmBytes && (pa+3*page)<=1ULL<<36 && (data+pcmBytes)<=1ULL<<36;
@@ -117,12 +120,20 @@ bool preparePcmWindow() {
             t[512+((pcmIova>>21)&511)]=(pa+2*page)|kDescTable;
             for (unsigned i=0; i<pcmBytes/page; ++i) t[1024+i]=(data+i*page)|kLeafRw|3;
             dmaClean(t,3*page); dmaClean(pcmAt(0),pcmBytes);
-            ok = bind(pa,oas);
+            {
+                Sm8750AppsSmmuGuard smmuGuard(0x41554430u);
+                ok = smmuGuard.held && findAudioBank(mmu,matches,nMatches,bank,cb,oas) && bind(pa,oas);
+                if (!ok) rolledBack = rollbackSmmu();
+            }
             IOLog("ErhaiAudio: PCM SMMU bank %u matches %u IOVA %#x PA %#llx bytes %u ok %d\n",bank,nMatches,pcmIova,data,pcmBytes,ok);
         }
     }
     if (!ok) {
-        if (!rollbackPreparation()) IOLog("ErhaiAudio: SMMU restore failed, keeping PCM and tables pinned\n");
+        if (!rolledBack) {
+            IOLog("ErhaiAudio: SMMU restore failed, keeping PCM and tables pinned\n");
+        } else {
+            mmu.close(); drop(tables); drop(pcm);
+        }
         return false;
     }
     windowPrepared = true;

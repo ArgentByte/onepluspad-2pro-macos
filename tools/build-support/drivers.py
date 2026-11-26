@@ -28,7 +28,22 @@ def run(*args, **kwargs):
     subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 
+def stage_common_headers():
+    INCLUDE.mkdir(parents=True, exist_ok=True)
+    src = DRIVERS / 'common/smmu/Sm8750SmmuLock.h'
+    dst = INCLUDE / 'Sm8750SmmuLock.h'
+    if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+        dst.write_bytes(src.read_bytes())
+
+
+def replace_exact(text, old, new, label):
+    if text.count(old) != 1:
+        raise ValueError(f'Unexpected {label} source (expected 1 match for {old!r})')
+    return text.replace(old, new)
+
+
 def compile_driver(name, sources, includes=(), defines=(), descriptor=None, destination=OUTPUT):
+    stage_common_headers()
     target = destination / name
     run('python3', K27 / 'build-native-kext.py', name, *sources, GLUE, '--obj', 'native-obj',
         '--out', target, *(v for path in includes for v in ('-I', path)),
@@ -38,11 +53,14 @@ def compile_driver(name, sources, includes=(), defines=(), descriptor=None, dest
         run('python3', K27 / 'coalesce-weak.py', objects, target / 'coalesced')
         objects = target / 'coalesced/objects.json'
     spec = json.loads((descriptor or K27 / 'kext' / (name + '.json')).read_text())
+    if name in ('NativeUfs', 'PianoDwc3'):
+        spec.setdefault('libraries', {})['com.unixnu.driver.ARMPlatformStandIn'] = '1.0.0'
     spec['objects'] = str(objects)
     (destination / (name + '.json')).write_text(json.dumps(spec, indent=2) + '\n')
 
 
 def sdk_headers():
+    stage_common_headers()
     sdk = INPUTS / PIN['mac_sdk']['directory']
     headers = sdk / 'System/Library/Frameworks/Kernel.framework/Headers'
     (INCLUDE / 'IOKit').mkdir(parents=True, exist_ok=True)
@@ -59,8 +77,8 @@ def display_abi():
     decompress = NATIVE / 'tooling/k273/decompress-kernelcache.py'
     # Keep its IM4P parser and fat-slice checks, run the pinned Linux LZFSE decoder.
     linux_tool = INPUTS / 'decompress.py'
-    source = decompress.read_text().replace("'/usr/bin/compression_tool', '-decode', '-a', 'lzfse'",
-                                            "str(Path(__file__).parent / 'lzfse/build/bin/lzfse'), '-decode'")
+    source = replace_exact(decompress.read_text(), "'/usr/bin/compression_tool', '-decode', '-a', 'lzfse'",
+                           "str(Path(__file__).parent / 'lzfse/build/bin/lzfse'), '-decode'", 'decompress')
     linux_tool.write_text(source)
     for key in ('display_reference', 'desktop_collection'):
         pin = PIN[key]
@@ -75,8 +93,16 @@ def display_abi():
     header = INCLUDE / 'IOMobileFramebufferABI.h'
     run('python3', WORK / 'scripts/gen-iomfb-abi.py', ref, header)
     lines = header.read_text().splitlines(keepends=True)
-    header.write_text(''.join(line.replace('0x1dd8', '0x23a0') if 'iomfbLegacyState' in line
-                              or 'static_assert' in line else line for line in lines))
+    updated = []
+    hits = 0
+    for line in lines:
+        if ('iomfbLegacyState' in line or 'static_assert' in line) and '0x1dd8' in line:
+            line = line.replace('0x1dd8', '0x23a0')
+            hits += 1
+        updated.append(line)
+    if hits < 1:
+        raise ValueError('Unexpected IOMobileFramebufferABI.h offset layout')
+    header.write_text(''.join(updated))
 
 
 def graphics():
@@ -162,13 +188,47 @@ def usb_driver():
                         INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
 
 
+def input_driver():
+    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['input']
+    (INCLUDE / 'ErhaiInputBoard.h').write_text(
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+        '#pragma once\n'
+        f'#define ERHAI_INPUT_PON_PPID {board["pon_ppid"]:#x}u\n'
+        f'#define ERHAI_INPUT_PON_POWER_BIT {board["pon_power_bit"]:#x}u\n'
+        f'#define ERHAI_INPUT_PON_VOL_UP_BIT {board["pon_vol_up_bit"]:#x}u\n'
+        f'#define ERHAI_INPUT_PON_VOL_DOWN_BIT {board["pon_vol_down_bit"]:#x}u\n'
+        f'#define ERHAI_INPUT_GPIO_PPID {board["gpio_ppid"]:#x}u\n'
+        f'#define ERHAI_INPUT_GPIO_VOL_DOWN_BIT {board["gpio_vol_down_bit"]:#x}u\n'
+        f'#define ERHAI_INPUT_GPIO_VOL_UP_BIT {board["gpio_vol_up_bit"]:#x}u\n')
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        archive = stage / 'input.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/PianoInput',
+            'package/common/PianoIrq.h', 'package/include/PianoPowerContract.h',
+            'package/include/PianoDisplayFollow.h', 'package/include/PianoSpmi.h')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', DRIVERS / 'board/erhai/input/erhai-buttons.patch')
+        inp = stage / 'package/PianoInput'
+        compile_driver('PianoInput', [inp / 'PianoInput.cpp'],
+                       [inp, stage / 'package/include', INCLUDE],
+                       ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', 'ERHAI_INPUT_BOARD=1', 'PIANO_KEXT_NAME="PianoInput"'])
+
+
+def platform_standin():
+    compile_driver('ARMPlatformStandIn', [PACKAGE / 'ARMPlatformStandIn/ARMPlatformStandIn.cpp',
+                   PACKAGE / 'ARMPlatformStandIn/UsbCableKeys.cpp',
+                   PACKAGE / 'PianoUsbHostStandIn/PianoUsbHostStandIn.cpp',
+                   DRIVERS / 'common/smmu/Sm8750SmmuLock.cpp'])
+
+
 def main():
     sdk_headers()
     display_abi()
     common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
     storage = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
-    compile_driver('ARMPlatformStandIn', [PACKAGE / 'ARMPlatformStandIn/ARMPlatformStandIn.cpp',
-                   PACKAGE / 'ARMPlatformStandIn/UsbCableKeys.cpp', PACKAGE / 'PianoUsbHostStandIn/PianoUsbHostStandIn.cpp'])
+    platform_standin()
     storage_driver()
     compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'], storage, common)
     backlight()
@@ -176,6 +236,7 @@ def main():
     compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
     touch = DRIVERS / 'board/erhai/touch'
     compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
+    input_driver()
     graphics()
     thermal = DRIVERS / 'soc/thermal'
     compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
@@ -185,13 +246,17 @@ def main():
 if __name__ == '__main__':
     if sys.argv[1:] == ['--backlight-only']:
         backlight()
+    elif sys.argv[1:] == ['--input-only']:
+        input_driver()
     elif sys.argv[1:] == ['--usb-only']:
         usb_driver()
     elif sys.argv[1:] == ['--gpu-only']:
         graphics()
     elif sys.argv[1:] == ['--persistent-data']:
+        platform_standin()
         storage_driver(persistent=True)
     elif sys.argv[1:] in (['--storage-only'], ['--storage-only', '--persistent-data']):
+        platform_standin()
         storage_driver(persistent='--persistent-data' in sys.argv[1:])
         compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'],
                        [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk'], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
