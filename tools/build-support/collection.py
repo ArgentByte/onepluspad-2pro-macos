@@ -15,8 +15,9 @@ INPUTS = Path('/build/driver-inputs')
 OBJECTS = Path('/build/native-kexts')
 KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
 MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay', 'PianoNullEthernet',
-           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoInput', 'PianoThermal', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet',
-           'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'PianoBacklight', 'ErhaiKeyboard')
+           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoInput', 'PianoThermal', 'PianoPolicy', 'PianoDwc3', 'PianoWifi',
+           'PianoWifiEthernet', 'PianoBluetooth', 'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower',
+           'PianoBacklight', 'ErhaiKeyboard')
 
 
 def readback(path, expected):
@@ -61,8 +62,10 @@ def main():
             for patch in sorted((native / 'patches' / group).glob('*.patch')):
                 subprocess.run(['git', '-C', builder, 'apply', patch], check=True)
         (builder / 'configs/kc-keep.txt').write_text(KEEP.read_text())
+        normalized = staging / 'desktop_collection.normalized.bin'
+        subprocess.run(['python3', native / 'tooling/k27/normalize-bluetooth-codeless.py', base, normalized], check=True)
         layout = staging / 'segments.json'
-        subprocess.run(['python3', builder / 'k27/kc27-layout.py', base, kernel,
+        subprocess.run(['python3', builder / 'k27/kc27-layout.py', normalized, kernel,
                         '--natives', OBJECTS], check=True)
         # The layout checker estimates headroom using the current kernel's size.
         # Link the collection at the addresses actually used to link the Mach-O.
@@ -70,13 +73,17 @@ def main():
         layout.write_text(json.dumps(dict(DATA_CONST_START=segments['__DATA_CONST'], DATA_START=segments['__KLDDATA'])))
         candidate = staging / 'collection.bin'
         env = dict(os.environ, KC_NATIVE_PLACEMENT='best-fit', KC_SEGADDRS_JSON=str(layout))
-        command = ['python3', builder / 'k27/kc-build273-piano.py', base, kernel, candidate, '--keep', *keep,
+        command = ['python3', builder / 'k27/kc-build273-piano.py', normalized, kernel, candidate, '--keep', *keep,
                    '--native', *specs]
         with (Path('/build') / f'collection{suffix}.log').open('w') as report:
             subprocess.run(command, env=env, check=True, stdout=report, stderr=subprocess.STDOUT)
         for line in (Path('/build') / f'collection{suffix}.log').read_text().splitlines():
             if 'problem slots' in line and not line.endswith(': 0 problem slots'):
                 raise ValueError(line)
+        compacted = staging / 'collection.compact.bin'
+        subprocess.run(['python3', native / 'tooling/k273/compact-kc-linkedit.py', candidate, compacted], check=True)
+        compacted.replace(candidate)
+        subprocess.run(['python3', native / 'tooling/k27/check-bluetooth-stack.py', candidate], check=True)
         readback(candidate, {json.loads(spec.read_text())['bundle'] for spec in specs})
         candidate.with_suffix('.natives.json').replace(target.with_suffix('.natives.json'))
         candidate.replace(target)

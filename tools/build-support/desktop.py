@@ -52,13 +52,14 @@ def desktop_recipe(output, recipe, work):
     def add(source, target, volume='Data', mode=0o644):
         files.append(dict(source=str(source), path=target, volume=volume, mode=mode))
 
-    audio = runpy.run_path(str(SUPPORT / 'audio.py'))['artifacts'](output)
-    for src in sorted((audio / 'Library/Firmware/ErhaiAudio').iterdir()):
-        add(src, str(src.relative_to(audio)))
     wifi = output / 'wifi/install'
     entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
     for file, mode in entries:
         add(file, str(file.relative_to(wifi)), mode=mode)
+    bt = output / 'bluetooth/install'
+    bt_entries = runpy.run_path(str(SUPPORT / 'bluetooth.py'))['install_entries'](bt)
+    for file, mode in bt_entries:
+        add(file, str(file.relative_to(bt)), mode=mode)
     for src, target in firmware_entries():
         add(src, target, 'SystemOS')
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
@@ -79,7 +80,10 @@ def desktop_recipe(output, recipe, work):
         lines.append('\n[[file]]')
         lines.extend(f'{json.dumps(k)} = {json.dumps(v, ensure_ascii=False)}' for k, v in item.items())
     combined = work / 'desktop.toml'
-    save_private(combined, '\n'.join(lines) + '\n')
+    tmp = work / 'desktop.toml.tmp'
+    tmp.unlink(missing_ok=True)
+    save_private(tmp, '\n'.join(lines) + '\n')
+    tmp.replace(combined)
     return combined
 
 
@@ -112,17 +116,45 @@ def graphics_modules(output, work):
     combined = wifi['trust'](output, result)
     if modules(combined)[1:] != layers:
         raise ValueError('Wi-Fi trust cache changed an existing desktop module')
-    (work / 'graphics.trustcache').write_bytes(combined)
+    bt = runpy.run_path(str(SUPPORT / 'bluetooth.py'))
+    combined_bt = bt['trust'](output, combined)
+    if modules(combined_bt)[1:] != modules(combined):
+        raise ValueError('Bluetooth trust cache changed an existing desktop module')
+    (work / 'graphics.trustcache').write_bytes(combined_bt)
+
+
+def _recipe_volume_digests(profile_path):
+    cfg = tomllib.loads(profile_path.read_text())
+    hashes = {}
+    for vol in ('Data', 'SystemOS'):
+        h = hashlib.sha256()
+        if vol == 'Data':
+            h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
+        for item in sorted((f for f in cfg.get('file', []) if f['volume'] == vol), key=lambda x: x['path']):
+            h.update(item['path'].encode() + b'\0' + str(item.get('mode', 0o644)).encode() + b'\0')
+            h.update(hashlib.file_digest(Path(item['source']).open('rb'), 'sha256').digest())
+        hashes[vol] = h.hexdigest()
+    return hashes
 
 
 def build(output, inputs, recipe, size):
     directory = output / 'desktop'
     directory.mkdir(exist_ok=True)
-    profile = directory / 'desktop.toml'
-    if not profile.exists():
-        profile = desktop_recipe(output, recipe, directory)
+    profile = desktop_recipe(output, recipe, directory)
+    digests = _recipe_volume_digests(profile)
+    work = directory / 'volumes'
+    data_stamp = directory / 'data-recipe.sha256'
+    sys_stamp = directory / 'systemos-recipe.sha256'
+    if work.is_dir():
+        if not data_stamp.is_file() or data_stamp.read_text() != digests['Data']:
+            for stale in ('data.img', 'scratch-data.img'):
+                (work / stale).unlink(missing_ok=True)
+        if not sys_stamp.is_file() or sys_stamp.read_text() != digests['SystemOS']:
+            for stale in ('systemos.img', 'root.img', 'root.json'):
+                (work / stale).unlink(missing_ok=True)
     volumes = runpy.run_path(str(SUPPORT / 'volumes.py'))
     volumes['build'](directory, inputs, profile, size)
-    work = directory / 'volumes'
+    data_stamp.write_text(digests['Data'])
+    sys_stamp.write_text(digests['SystemOS'])
     graphics_modules(output, work)
     return work

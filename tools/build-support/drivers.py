@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -73,7 +74,7 @@ def sdk_headers():
 
 
 def display_abi():
-    run('make', '-C', INPUTS / 'lzfse', '-j8')
+    run('make', '-C', INPUTS / 'lzfse', '-j' + os.environ.get('JOBS', '8'))
     decompress = NATIVE / 'tooling/k273/decompress-kernelcache.py'
     # Keep its IM4P parser and fat-slice checks, run the pinned Linux LZFSE decoder.
     linux_tool = INPUTS / 'decompress.py'
@@ -223,6 +224,50 @@ def platform_standin():
                    DRIVERS / 'common/smmu/Sm8750SmmuLock.cpp'])
 
 
+def policy_driver():
+    compile_driver('PianoPolicy', [PACKAGE / 'PianoPolicy/PianoPolicy.cpp'],
+                   [PACKAGE / 'PianoPolicy', INCLUDE], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+
+
+def bluetooth_driver():
+    stage = Path('/build/bluetooth/kernel-source')
+    stage.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir='/build/bluetooth') as tmp:
+        root = Path(tmp) / 'source'
+        root.mkdir()
+        archive = root / 'bt.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD',
+            'package/PianoBluetooth', 'package/PianoPower/FatVolume.c', 'package/PianoPower/FatVolume.h',
+            'package/PianoPower/SpmiObserver.h', 'package/PianoKeyboard/CmdDb.h',
+            'package/include/PianoPowerContract.h')
+        with tarfile.open(archive) as files:
+            files.extractall(root, filter='data')
+        archive.unlink()
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', root,
+            '-i', DRIVERS / 'soc/bluetooth/erhai-bluetooth.patch')
+        if stage.exists():
+            for stale in stage.iterdir():
+                if stale.is_dir():
+                    import shutil
+                    shutil.rmtree(stale)
+                else:
+                    stale.unlink()
+        for child in root.iterdir():
+            child.rename(stage / child.name)
+    board_header = Path('/build/bluetooth/ErhaiWifiBoard.h')
+    run(sys.executable, DRIVERS / 'soc/wifi/board-header.py', PROJECT / 'boards/erhai/board.toml', board_header)
+    bt = stage / 'package/PianoBluetooth'
+    wcn_inc = Path('/build/wifi/kernel-source/package/include')
+    if not (wcn_inc / 'PianoWcnRails.h').is_file():
+        raise FileNotFoundError(f'Missing staged PianoWcnRails.h at {wcn_inc}')
+    includes = ['/build/bluetooth', bt, wcn_inc, stage / 'package/PianoPower', stage / 'package/PianoKeyboard',
+                stage / 'package/include', INCLUDE]
+    sources = [bt / 'PianoBluetooth.cpp', bt / 'BtFirmware.c', bt / 'QbtTty.c',
+               stage / 'package/PianoPower/FatVolume.c']
+    compile_driver('PianoBluetooth', sources, includes, ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'],
+                   descriptor=DRIVERS / 'soc/bluetooth/PianoBluetooth.json')
+
+
 def main():
     sdk_headers()
     display_abi()
@@ -240,6 +285,8 @@ def main():
     graphics()
     thermal = DRIVERS / 'soc/thermal'
     compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
+    policy_driver()
+    bluetooth_driver()
     usb_driver()
 
 
@@ -252,6 +299,10 @@ if __name__ == '__main__':
         usb_driver()
     elif sys.argv[1:] == ['--gpu-only']:
         graphics()
+    elif sys.argv[1:] == ['--policy-only']:
+        policy_driver()
+    elif sys.argv[1:] == ['--bluetooth-only']:
+        bluetooth_driver()
     elif sys.argv[1:] == ['--persistent-data']:
         platform_standin()
         storage_driver(persistent=True)
