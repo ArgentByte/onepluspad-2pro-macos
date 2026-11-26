@@ -5,9 +5,9 @@
 #include "CaptureHardware.h"
 #include "Wcd9390.h"
 #include "ErhaiMicBoard.h"
+#include "SpmiObserver.h"
 
-extern "C" int erhai_audio_enable_codec_supplies(unsigned *applied);
-extern "C" unsigned erhai_audio_observe_codec_ldos(uint32_t *levels);
+extern "C" int erhai_adsp_vrm_enable(const char *resource, uint32_t millivolts);
 
 namespace erhai {
 namespace {
@@ -133,6 +133,35 @@ void reportBus(IOService *s,SoundWire &bus,bool tx) {
     s->setProperty(tx?"CaptureTxLinkStatus":"CaptureRxLinkStatus",bus.master.read(0x5064),32);
     s->setProperty(tx?"CaptureTxSlaveStatus":"CaptureRxSlaveStatus",bus.master.read(0x1090),32);
 }
+unsigned observeCodecLdos(uint32_t *levels) {
+    if (!levels) return 0;
+    Mmio maps[3] = {};
+    unsigned valid = 0;
+    if (maps[0].open(pianopower::kSpmiCore, pianopower::kSpmiCoreBytes) &&
+        maps[1].open(pianopower::kSpmiCnfg, pianopower::kSpmiCnfgBytes) &&
+        maps[2].open(pianopower::kSpmiObsv, pianopower::kSpmiObsvBytes)) {
+        pianopower::Io io = {maps,
+            [](void *p, pianopower::Window w, uint32_t off) { return static_cast<Mmio *>(p)[unsigned(w)].read(off); },
+            [](void *p, pianopower::Window w, uint32_t off, uint32_t v) { static_cast<Mmio *>(p)[unsigned(w)].write(off, v); },
+            [](void *, unsigned us) { IODelay(us); }};
+        const auto arb = pianopower::spmiArbiter(io);
+        for (unsigned i = 0; arb.v7 && i < sizeof(micboard::ldo_ppids) / sizeof(*micboard::ldo_ppids); ++i) {
+            const unsigned rail = i / 2;
+            if (valid & (1u << rail)) continue;
+            const auto apid = pianopower::spmiFindApid(io, arb, micboard::ldo_ppids[i]).apid;
+            uint8_t type, mv[2], enable, status;
+            auto read = [&](uint8_t reg, uint8_t *dest, unsigned n) {
+                return pianopower::spmiReadOnce(io, apid, reg, dest, n) == pianopower::ReadResult::ok;
+            };
+            if (!read(4, &type, 1) || type != 4 || !read(0x40, mv, 2) ||
+                !read(0x46, &enable, 1) || !read(0x08, &status, 1)) continue;
+            levels[rail] = (uint32_t(status) << 24) | (uint32_t(enable) << 16) | (uint32_t(mv[1]) << 8) | mv[0];
+            valid |= 1u << rail;
+        }
+    }
+    for (auto &w : maps) w.close();
+    return valid;
+}
 int fail(IOService *s,const char *phase,int error=-5) {
     s->setProperty("CaptureHardwarePhase",phase);
     s->setProperty("CaptureLastRegister",txBus.lastRegister,32);
@@ -147,16 +176,20 @@ int captureHardwareOn(void *owner) {
     if (clocksOn) return -16;
     if (!mapRegisters()) return fail(s,"register mapping failed");
     if (!railsOn) {
-        unsigned votes=0;
-        const int rc=erhai_audio_enable_codec_supplies(&votes);
-        s->setProperty("CaptureSupplyVotes",votes,32);
-        if (rc) return fail(s,"codec supply vote failed",rc);
-        uint32_t observed[2]={};
-        const unsigned valid=erhai_audio_observe_codec_ldos(observed);
-        s->setProperty("CaptureLdoReadMask",valid,32);
-        s->setProperty("CaptureLdo15B",observed[0],32);
-        s->setProperty("CaptureLdo2I",observed[1],32);
-        railsOn=true;
+        unsigned votes = 0;
+        int rc = 0;
+        for (unsigned i = 0; !rc && i < sizeof(micboard::supply_names) / sizeof(*micboard::supply_names); ++i) {
+            rc = erhai_adsp_vrm_enable(micboard::supply_names[i], micboard::supply_mv[i]);
+            if (!rc) votes |= 1u << i;
+        }
+        s->setProperty("CaptureSupplyVotes", votes, 32);
+        if (rc) return fail(s, "codec supply vote failed", rc);
+        uint32_t observed[2] = {};
+        const unsigned valid = observeCodecLdos(observed);
+        s->setProperty("CaptureLdoReadMask", valid, 32);
+        s->setProperty("CaptureLdo15B", observed[0], 32);
+        s->setProperty("CaptureLdo2I", observed[1], 32);
+        railsOn = true;
     }
     if (!resetReleased) {
         bits(resetPin,4,2,0);

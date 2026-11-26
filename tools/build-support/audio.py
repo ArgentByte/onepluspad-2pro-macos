@@ -15,8 +15,7 @@ AUDIO = PROJECT / 'drivers/soc/audio'
 ADSP = PROJECT / 'drivers/soc/adsp'
 CAPTURE = PROJECT / 'drivers/soc/audio-input'
 LOCK = PROJECT / 'pins/audio.lock.toml'
-PATCHES = [ADSP/'erhai-adsp.patch', CAPTURE/'codec-supplies.patch',
-           AUDIO/'erhai-speakers.patch', AUDIO/'erhai-capture.patch']
+PATCHES = [ADSP/'erhai-adsp.patch', AUDIO/'erhai-audioreach.patch']
 
 
 def compiler_inputs():
