@@ -13,10 +13,8 @@ expands LZMA-compressed sections and nested volumes, and writes:
                                                hashes; the DXE APRIORI list
   <out>/uefiplat.cfg                           copied out when present
 
-Board packages pick modules from this tree by UI name, so a different stock
-build of the same device maps onto the same package without hash pins. The
-extracted binaries are vendor firmware: keep them in a local build tree and
-do not redistribute them.
+Board packages select modules by UI name. Keep the full extracted tree local.
+The Erhai build uses the pinned SecParti.cfg member in firmware/vendor/erhai/.
 
 Standard library only; the input is treated as untrusted data.
 """

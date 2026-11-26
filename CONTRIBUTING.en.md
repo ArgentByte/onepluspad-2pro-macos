@@ -21,7 +21,7 @@
 4. **Make claims checkable.** A statement about a feature or a fix matches the final diff; a test statement names the build, the scenario and the result (built only, ran on hardware from a temporary boot, installed and in daily use). Do not report a test you did not see run.
 5. **Imported code** keeps its author, date, message and licence; add an `Origin:` line with the repository and commit, record it in `NOTICE` and `pins/`, and put local changes in separate commits.
 6. **Every file carries an SPDX identifier** (in the file or in a `.license` file beside it).
-7. **No Apple files and no stock firmware binaries** in commits, issues, pull requests or attachments: no restore image members, kernel collections, system volumes, boot images that contain them, or firmware extracted from a device. Scripts that fetch them from the official source or read them from the device are welcome.
+7. **Record firmware provenance.** Model-wide stock firmware can be included under `firmware/vendor/` with the original image and member path, SHA-256, vendor notices and known license terms. Keep Apple restore image members, kernel collections, system volumes, boot images containing them, per-device calibration and identifiers, credentials and private keys out of commits, issues, pull requests and attachments. Scripts for acquiring private inputs locally are welcome.
 8. **No personal device data**: serial numbers, radio addresses, per-unit calibration, credentials, personal paths, session logs.
 9. **Commit under your own identity.** If an AI model wrote the change, add `Co-Authored-By:` naming the model; never add `Signed-off-by:`, `Tested-by:` or `Reviewed-by:` for someone else.
 

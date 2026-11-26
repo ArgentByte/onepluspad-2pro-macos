@@ -49,7 +49,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 ## Inputs
 
-For stock firmware extraction and offline PEM inputs for Apple volume decryption, see [Local input preparation](STOCK-INPUTS.en.md).
+The clone includes the C.34 UEFI configuration, four Adreno files and six WCN7860 files under `firmware/vendor/erhai/`. The build verifies the eleven files against their pins. Their source partitions, original paths and SHA-256 hashes are in the [firmware manifest](../pins/vendor-firmware.lock.toml). For optional extraction from the original OTA or offline Apple decryption inputs, see [input preparation](STOCK-INPUTS.en.md).
 
 Put the local files in the directory passed to `--inputs`. The build downloads the remaining fixed dependencies as needed. Versions, URLs, names and SHA-256 values are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`.
 
@@ -59,9 +59,6 @@ Put the local files in the directory passed to `--inputs`. The build downloads t
 | `MacOSX26.1.sdk/` | The macOS SDK in Xcode 26.1, under `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`. Needed for kernel extensions. Copy the SDK contents and preserve internal symbolic links. |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Matching KDK from Apple Developer Downloads. Supply the file here when the download requires a signed-in account. |
 | `CLTools-052-59890.pkg` | Optional local copy of the pinned Apple Command Line Tools package. The build extracts its kernel runtime archive. |
-| `uefi.img` or `SecParti.cfg` | The UEFI partition image from the matching OnePlus C.34 release, or its extracted and hash-checked `raw/SecParti.cfg`. Required for the board firmware. |
-| `firmware/gen80000_gmu.bin`, `firmware/gen80000_sqe.fw`, `firmware/gen80000_aqe.fw`, `firmware/gen80000_zap.mbn` | Four GPU firmware files from `/firmware` in the C.34 stock vendor filesystem. The desktop recipe verifies their sizes and SHA-256 against the board manifest before placing them in SystemOS. |
-| `firmware/WCN7860/` | Six C.34 Wi-Fi files from the stock modem and ODM partitions. The desktop recipe installs them in `/Library/Firmware/WCN7860` on Data. |
 | `apple/<build>/<filename>` | Optional IPSW members extracted from the exact build in the Apple lock. The collection uses `26A434/kernelcache.release.vma2` and `26C5035r/kernelcache.release.mac17j`. For volumes, supply the three OS images (plain names from the lock) and the static, System and App trust caches from 26C5035r if Apple's URLs expire. |
 | `erhai-kernel-image.deb` | Optional copy of the locked OnePlus Linux kernel package. The packager extracts the ABL device tree from its v4 vendor boot image and checks its SHA-256. |
 

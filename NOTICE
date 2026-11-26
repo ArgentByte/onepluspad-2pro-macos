@@ -134,7 +134,17 @@ WCN7860 Wi-Fi and macOS network services
   WLAN configuration. userland/wifi-services/erhai-interface.patch
   discovers the actual BSD interface and waits for its publication.
   Trust cache assembly calls the pinned stage-soft-metal.py helpers.
-  Stock modem/ODM firmware is extracted locally from the pinned OnePlus OTA.
+  The six WCN7860 firmware files are stock inputs listed below.
+
+OnePlus stock firmware and configuration
+  firmware/vendor/erhai contains unmodified members of the OnePlus Pad 2 Pro
+  C.34 update: SecParti.cfg, four Adreno 830 files and six WCN7860 files.
+  pins/vendor-firmware.lock.toml records each partition, member, size, SHA-256
+  and license provenance. Original vendor terms apply to the stock files.
+  No separate license text was identified for members labeled
+  LicenseRef-OnePlus-C34-Stock. The byte-identical linux-firmware GMU image
+  is also distributed under LICENSE.qcom, accompanied by NOTICE.qcom.
+  Both upstream texts are included in firmware/vendor/erhai/.
 
 Discontiguous physical memory
   UniXNU/UniXNU, 8542980d02b4d2cc5c32ee3542de1760b2562aac, contributed

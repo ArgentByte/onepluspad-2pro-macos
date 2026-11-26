@@ -137,7 +137,6 @@ def artifacts(output, inputs, build):
     sdk = (inputs / sdk_pin['directory']).resolve()
     if not sdk.is_dir() or build['digest'](sdk / 'SDKSettings.json') != sdk_pin['settings_sha256']:
         raise ValueError(f'Supply the pinned macOS SDK at {sdk}')
-    stock = runpy.run_path(str(PROJECT / 'tools/wifi-stock.py'))['extract'](inputs)
     image = build['container_image'](inputs, output / 'wifi')
     subprocess.run(['docker', 'run', '--rm', '--platform', 'linux/amd64', '--network=none',
                     '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '--user', f'{os.getuid()}:{os.getgid()}',
@@ -148,7 +147,11 @@ def artifacts(output, inputs, build):
     fw = root / 'Library/Firmware/WCN7860'
     fw.mkdir(parents=True, exist_ok=True)
     for f in board()['firmware']:
-        shutil.copyfile(stock / f['name'], fw / f['name'])
+        src = PROJECT / 'firmware/vendor/erhai/WCN7860' / f['name']
+        data = src.read_bytes()
+        if len(data) != f['size'] or hashlib.sha256(data).hexdigest() != f['sha256']:
+            raise ValueError(f'Bundled Wi-Fi firmware differs from the board manifest: {src}')
+        (fw / f['name']).write_bytes(data)
     with tarfile.open(work / 'install.tar.tmp', 'w') as tar:
         for path, mode in install_entries(root):
             info = tar.gettarinfo(str(path), arcname=str(path.relative_to(root)))

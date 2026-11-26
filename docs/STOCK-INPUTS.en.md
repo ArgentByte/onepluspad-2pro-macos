@@ -3,9 +3,9 @@
 
 [中文](STOCK-INPUTS.md)
 
-Run either command below from the repository on the build host. The tool writes a verified `SecParti.cfg` and four Adreno firmware files to `--inputs`. With a full OTA it also collects the six WCN7860 files, bringing the total to eleven. Prepare the Apple inputs and build the desktop using the build guide. [Build guide](BUILD.en.md)
+Normal builds read all eleven Erhai C.34 firmware inputs from `firmware/vendor/erhai/`: one UEFI configuration file, four Adreno files and six WCN7860 files. The commands below reproduce those inputs in a separate directory for comparison or maintenance. [Firmware manifest](../pins/vendor-firmware.lock.toml) · [Build guide](BUILD.en.md)
 
-## Read from a tablet running Ubuntu
+## Recover the UEFI and GPU files from Ubuntu
 
 ```sh
 python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
@@ -13,9 +13,9 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 
 The tablet needs Python 3, `lsblk` and SSH access. The tablet's `zstd` decompresses any compressed firmware candidates. The SSH account needs read access to the active UEFI partition. The tool tries `sudo -n cat` if direct access is denied, and uses read-only `sudo -n blkid -p` if partition attributes require it. All output stays on the build host while the tablet continues running Ubuntu.
 
-The collector checks slot information from the kernel command line, bootconfig and device tree. When the bootloader omits the slot, the collector uses the active and unbootable GPT attributes on the two boot partitions to identify a unique active slot. It extracts `SecParti.cfg` from the corresponding `uefi_a` or `uefi_b` partition. It reads GPU firmware under `/usr/lib/firmware/qcom`, including the device-signed ZAP under `sm8750/erhai`. Generic Linux firmware may have the same filename with different contents. The tool lists any inputs still missing and preserves the files that passed verification.
+The collector checks slot information from the kernel command line, bootconfig and device tree. When the bootloader omits the slot, the collector uses the active and unbootable GPT attributes on the two boot partitions to identify a unique active slot. It extracts `SecParti.cfg` from the corresponding `uefi_a` or `uefi_b` partition. It reads GPU firmware under `/usr/lib/firmware/qcom`, including the model-signed ZAP under `sm8750/erhai`. Generic Linux firmware may have the same filename with different contents. The tool lists any inputs still missing and preserves the files that passed verification.
 
-## Fill missing inputs from a local full OTA
+## Reproduce all eleven files from the pinned full OTA
 
 Use the official `OPD2413_11.C.34_1340_202607031844` full update. The tool checks the entire archive against the lock file. Vendor CDN links may require a fresh signature. A previously downloaded full ZIP of the pinned release works directly. [Release and digest](../pins/firmware.lock.toml)
 

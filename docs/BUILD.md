@@ -49,7 +49,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 ## 输入
 
-原厂输入的取得方法及 Apple 卷解密所需的离线 PEM，见[本地输入准备](STOCK-INPUTS.md)。
+克隆包含 C.34 的 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件，位于 `firmware/vendor/erhai/`。构建直接读取并核对这十一项。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。需要从原 OTA 复原这些文件或准备离线 Apple 解密输入时，见[输入准备](STOCK-INPUTS.md)。
 
 本地输入放在 `--inputs` 指定的目录。构建按需下载其余固定依赖。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`。
 
@@ -59,9 +59,6 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 | `MacOSX26.1.sdk/` | Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展使用。复制 SDK 目录内容并保留内部符号链接。 |
 | `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Apple Developer Downloads 的同版 KDK。下载需要登录时，将文件放在此处。 |
 | `CLTools-052-59890.pkg` | 可选，固定版 Apple Command Line Tools 软件包。构建从中提取内核运行库。 |
-| `uefi.img` 或 `SecParti.cfg` | 匹配的一加 C.34 固件 UEFI 分区镜像，或从中提取、哈希匹配的 `raw/SecParti.cfg`。板级固件必需。 |
-| `firmware/gen80000_gmu.bin`、`firmware/gen80000_sqe.fw`、`firmware/gen80000_aqe.fw`、`firmware/gen80000_zap.mbn` | C.34 原厂 vendor 文件系统 `/firmware` 下的四个 GPU 固件。桌面配方与板级清单核对大小和 SHA-256 后将它们放入 SystemOS。 |
-| `firmware/WCN7860/` | C.34 原厂 modem 和 ODM 分区中的六个无线固件。桌面配方将它们安装到 Data 上的 `/Library/Firmware/WCN7860`。 |
 | `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `erhai-kernel-image.deb` | 可选，锁定的一加 Linux 内核包。打包器从其中的 v4 vendor boot 镜像提取 ABL 设备树并核对 SHA-256。 |
 

@@ -239,14 +239,9 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
         print(fd)
         return
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
-    secpart = inputs / 'SecParti.cfg'
-    if not secpart.is_file() and (inputs / 'uefi.img').is_file():
-        secpart = src / 'stock/raw/SecParti.cfg'
-        if not secpart.is_file():
-            run(sys.executable, REPO / 'tools/fw-extract-stock-uefi.py', '--stock-uefi', inputs / 'uefi.img',
-                '--output', src / 'stock')
-    if not secpart.is_file() or digest(secpart) != lock['erhai']['secpart_sha256']:
-        sys.exit(f'Supply {inputs / "uefi.img"} from the pinned stock firmware or its matching {inputs / "SecParti.cfg"}')
+    secpart = REPO / 'firmware/vendor/erhai/SecParti.cfg'
+    if digest(secpart) != lock['erhai']['secpart_sha256']:
+        sys.exit(f'Bundled UEFI configuration differs from the firmware lock: {secpart}')
     uefi = inputs / 'git/uefi'
     if not uefi.is_dir():
         uefi = src / 'uefi'

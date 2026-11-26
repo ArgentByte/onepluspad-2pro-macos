@@ -23,22 +23,20 @@ def save_private(path, text):
         stream.write(text)
 
 
-def firmware_entries(inputs):
+def firmware_entries():
     specs = PROJECT / 'drivers/soc/gpu/erhai/StockFirmware.h'
     records = re.findall(r'\{"([^"]+)",\s*(\d+),\s*\{([^}]*)\}\}', specs.read_text())
     if not records:
         raise ValueError(f'No GPU firmware entries in {specs}')
     for name, length, values in records:
-        src = inputs / 'firmware' / name
-        if not src.is_file():
-            raise ValueError(f'Copy the matching C.34 vendor firmware /firmware/{name} to {src}')
+        src = PROJECT / 'firmware/vendor/erhai/Adreno830' / name
         digest = bytes(int(v, 0) for v in values.split(','))
         if src.stat().st_size != int(length) or hashlib.sha256(src.read_bytes()).digest() != digest:
             raise ValueError(f'GPU firmware differs from the board pin: {src}')
         yield src, 'System/Library/Firmware/Adreno830/' + name
 
 
-def desktop_recipe(output, inputs, recipe, work):
+def desktop_recipe(output, recipe, work):
     graphics = output / 'graphics'
     bundle = graphics / BUNDLE
     options = tomllib.loads(recipe.read_text()) if recipe else {}
@@ -58,7 +56,7 @@ def desktop_recipe(output, inputs, recipe, work):
     entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
     for file, mode in entries:
         add(file, str(file.relative_to(wifi)), mode=mode)
-    for src, target in firmware_entries(inputs):
+    for src, target in firmware_entries():
         add(src, target, 'SystemOS')
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
         target = Path('private/var/ngpu/install') / BUNDLE / src.relative_to(bundle)
@@ -122,7 +120,7 @@ def build(output, inputs, recipe, size):
     directory.mkdir(exist_ok=True)
     profile = directory / 'desktop.toml'
     if not profile.exists():
-        profile = desktop_recipe(output, inputs, recipe, directory)
+        profile = desktop_recipe(output, recipe, directory)
     volumes = runpy.run_path(str(SUPPORT / 'volumes.py'))
     volumes['build'](directory, inputs, profile, size)
     work = directory / 'volumes'

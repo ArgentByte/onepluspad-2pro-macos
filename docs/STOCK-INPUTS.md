@@ -3,9 +3,9 @@
 
 [English](STOCK-INPUTS.en.md)
 
-在构建主机的仓库目录运行下列任一命令。工具把通过 SHA-256 校验的 `SecParti.cfg` 和四个 Adreno 固件写到 `--inputs` 目录。使用完整 OTA 时还会取得六个 WCN7860 文件，共十一件。之后按构建说明准备 Apple 输入并构建桌面。[构建说明](BUILD.md)
+常规构建直接读取仓内 `firmware/vendor/erhai/` 的十一项 C.34 通用固件：一份 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件。以下命令用于在单独目录从原厂输入复原这些文件，供比对或维护。[固件清单](../pins/vendor-firmware.lock.toml) · [构建说明](BUILD.md)
 
-## 从正在运行 Ubuntu 的平板读取
+## 从 Ubuntu 复原 UEFI 配置与 GPU 固件
 
 ```sh
 python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
@@ -13,9 +13,9 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 
 平板需要 Python 3、`lsblk` 和 SSH 访问。压缩的固件使用平板上的 `zstd` 解包。SSH 账户须能读取活动 UEFI 分区，直接读取权限不足时工具尝试 `sudo -n cat`，分区属性查询必要时使用只读的 `sudo -n blkid -p`。所有输出留在构建主机，平板可继续运行 Ubuntu。
 
-采集器从内核命令行、bootconfig 和设备树核对活动槽。这台设备的引导器有时省略槽号，此时按两个 boot 分区的 GPT 活动位和不可启动位识别唯一活动槽。工具从对应的 `uefi_a` 或 `uefi_b` 中提取 `SecParti.cfg`。GPU 固件从 `/usr/lib/firmware/qcom` 读取，包括 `sm8750/erhai` 下本机签名的 ZAP。通用 Linux 固件即使同名也可能与 C.34 内容不同。工具列出仍缺的文件，已核对成功的输入可继续使用。
+采集器从内核命令行、bootconfig 和设备树核对活动槽。这台设备的引导器有时省略槽号，此时按两个 boot 分区的 GPT 活动位和不可启动位识别唯一活动槽。工具从对应的 `uefi_a` 或 `uefi_b` 中提取 `SecParti.cfg`。GPU 固件从 `/usr/lib/firmware/qcom` 读取，包括 `sm8750/erhai` 下该型号签名的 ZAP。通用 Linux 固件即使同名也可能与 C.34 内容不同。工具列出仍缺的文件，已核对成功的输入可继续使用。
 
-## 从本地完整 OTA 补齐
+## 从固定版完整 OTA 复原十一项文件
 
 准备官方完整更新包 `OPD2413_11.C.34_1340_202607031844`。工具按锁文件校验整个归档。厂商 CDN 链接可能需要重新签发，已下载的同版完整 ZIP 可直接使用。[版本和摘要](../pins/firmware.lock.toml)
 
