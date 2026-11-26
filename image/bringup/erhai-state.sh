@@ -15,7 +15,13 @@ use JSON::PP;
 use POSIX qw(setsid strftime);
 use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC sleep);
 
-my $watch = (@ARGV && $ARGV[0] eq '--watch');
+my $watch = grep { $_ eq '--watch' } @ARGV;
+my $forever = grep { $_ eq '--forever' } @ARGV;
+if (!$forever && open(my $ba, '-|', '/usr/sbin/sysctl', '-n', 'kern.bootargs')) {
+    my $line = <$ba>;
+    close $ba;
+    $forever = 1 if defined $line && $line =~ /\berhai-watch-forever=1\b/;
+}
 if ($watch) {
     # Release rc.server only after its child has left the boot task's process group.
     pipe(my $reader, my $writer) or die "pipe: $!";
@@ -34,9 +40,9 @@ open(STDOUT, '>', '/dev/console') or die "console: $!";
 $| = 1;
 
 my $firmware_child;
-if ($watch && grep { $_ eq '--start-gpu' } @ARGV) {
-    # The firmware helper waits on the driver's matching notification. Start it as
-    # soon as SystemOS and Data are available, outside the boot task's process group.
+my $gpu_plist = '/Library/LaunchDaemons/org.unixnu.adreno-firmware.plist';
+if ($watch && grep { $_ eq '--start-gpu' } @ARGV && !-e $gpu_plist) {
+    # Fallback for older Data volumes without the LaunchDaemon plist.
     my $loader = '/Library/PrivilegedHelperTools/adreno-firmware';
     if (-x $loader) {
         $firmware_child = fork();
@@ -186,6 +192,7 @@ if ($watch && open(my $limits, '-|', '/usr/sbin/sysctl', 'kern.maxvnodes', 'kern
 }
 my $next = clock_gettime(CLOCK_MONOTONIC);
 my $last_sample = $next;
+my $healthy_passes = 0;
 while (1) {
     undef $firmware_child if $firmware_child && waitpid($firmware_child, 1) == $firmware_child;
     my %running;
@@ -217,9 +224,19 @@ while (1) {
     }
     new_reports();
     last unless $watch;
+    if ($sampled && $running{WindowServer} && $running{Dock} && $running{Finder} && $running{SystemUIServer}) {
+        ++$healthy_passes;
+        if (!$forever && $healthy_passes >= 2 && $budget == 6144 && !$window_exits) {
+            print "ERHAI-STATE settled\n";
+            last;
+        }
+    } else {
+        $healthy_passes = 0;
+    }
     $next += 15;
     my $now = clock_gettime(CLOCK_MONOTONIC);
     $next += 15 while $next <= $now;
     sleep($next - $now);
 }
+waitpid($firmware_child, 0) if $firmware_child;
 PERL

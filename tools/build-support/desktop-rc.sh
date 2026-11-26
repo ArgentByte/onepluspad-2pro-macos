@@ -3,5 +3,7 @@
 set -eu
 src=/private/var/ngpu/install/NativeAdrenoMetal.bundle
 dst=/Library/GPUBundles/NativeAdrenoMetal.bundle
-/usr/bin/ditto "$src" "$dst"
+if [ -d "$src" ] && [ ! -f "$dst/Contents/MacOS/NativeAdrenoMetal" ]; then
+    /usr/bin/ditto "$src" "$dst"
+fi
 exec /bin/sh /Library/Scripts/erhai-state.sh --watch --start-gpu </dev/null >/dev/console 2>&1

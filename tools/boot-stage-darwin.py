@@ -35,10 +35,16 @@ def part(a, b):
 readers = (part("#define WINDOW_SIZE", "STATIC EFI_HANDLE") + part("STATIC UINT32 U32", "STATIC\nEFI_STATUS\nReadBootVideo") +
            part("STATIC\nEFI_STATUS\nParseKernelHeader", "STATIC\nBOOLEAN\nValidTrustCaches") +
            part("STATIC\nEFI_STATUS\nGetMap", "// End of the run"))
+def replace_exact(text, old, new, label):
+    if text.count(old) != 1:
+        raise ValueError(f'Unexpected {label} source (expected 1 match for {old!r})')
+    return text.replace(old, new)
+
+
 # Capability bits of the collection and its kernel member can differ.
-readers = readers.replace("(U32 (Data + Header + 8) != U32 (Data + 8))",
-                          "(((U32 (Data + Header + 8) ^ U32 (Data + 8)) & 0x00ffffff) != 0)")
-readers = readers.replace('!DarwinWindowSizeValid (*WindowSize)', '*WindowSize != MAIN_SPAN')
+readers = replace_exact(readers, "(U32 (Data + Header + 8) != U32 (Data + 8))",
+                        "(((U32 (Data + Header + 8) ^ U32 (Data + 8)) & 0x00ffffff) != 0)", 'DarwinBoot header')
+readers = replace_exact(readers, '!DarwinWindowSizeValid (*WindowSize)', '*WindowSize != MAIN_SPAN', 'DarwinBoot window')
 (driver / "DarwinReaders.inc").write_text("// SPDX-License-Identifier: BSD-2-Clause-Patent\n" + readers)
 for name in ("DarwinRam.c", "DarwinRam.inf", "Handoff.h"):
     shutil.copyfile(repo / "boot/darwin" / name, driver / name)
@@ -48,15 +54,16 @@ mods = ["MdeModulePkg/Universal/PCD/Dxe/Pcd.inf", "MdeModulePkg/Core/RuntimeDxe/
         "ArmPkg/Drivers/TimerDxe/TimerDxe.inf", "erhaiPkg/DarwinRam/DarwinRam.inf"]
 old = "erhaiPkg/Diagnostic/Banner.inf"
 dsc = board / "erhai.dsc"
-dsc.write_text(dsc.read_text().replace(old, "\n  ".join(mods)))
+dsc.write_text(replace_exact(dsc.read_text(), old, "\n  ".join(mods), 'erhai.dsc'))
 fdf = board / "erhai.fdf"
-s = fdf.read_text().replace("  APRIORI DXE {\n    INF " + old + "\n  }", "  APRIORI DXE {\n" +
-                             "".join("    INF " + m + "\n" for m in mods[:-1]) + "  }")
-fdf.write_text(s.replace("  INF " + old, "\n".join("  INF " + m for m in mods)))
+s = replace_exact(fdf.read_text(), "  APRIORI DXE {\n    INF " + old + "\n  }", "  APRIORI DXE {\n" +
+                  "".join("    INF " + m + "\n" for m in mods[:-1]) + "  }", 'erhai.fdf APRIORI')
+fdf.write_text(replace_exact(s, "  INF " + old, "\n".join("  INF " + m for m in mods), 'erhai.fdf INF'))
 memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
 mapped, eligible = mem['fd_map'](layout, memory.read_text())
 memory.write_text(mapped)
 (driver / 'ErhaiMemory.h').write_text(mem['c_header'](layout, eligible))
 shutil.copyfile(repo / 'boot/darwin/MemoryHandoff.inc', driver / 'MemoryHandoff.inc')
 sec = firmware / "Silicon/Qualcomm/PakalaPkg/Library/PlatformSecLib/PlatformSec.c"
-sec.write_text(sec.read_text().replace("  if (!MapDiagnosticMailbox", '  checkpoint(box, "SEC enter\\n");\n  if (!MapDiagnosticMailbox'))
+sec.write_text(replace_exact(sec.read_text(), "  if (!MapDiagnosticMailbox",
+                             '  checkpoint(box, "SEC enter\\n");\n  if (!MapDiagnosticMailbox', 'PlatformSec.c'))

@@ -41,26 +41,29 @@ def stage(tree, source, esp_name, mode):
                "FatPkg/EnhancedFatDxe/Fat.inf"]
     probe = "erhaiPkg/UfsLoader/Probe.inf"
     original = "erhaiPkg/DarwinRam/DarwinRam.inf"
+    def replace_exact(text, old, new, label):
+        if text.count(old) != 1:
+            raise ValueError(f'Unexpected {label} source (expected 1 match for {old!r})')
+        return text.replace(old, new)
+
     if mode == "boot":
         # Compile the storage frontend into the normal DarwinRam DXE. The
         # existing image loader remains the only KC parser and XNU entry.
         probe = original
         info = dest / "DarwinRam.inf"
         text = info.read_text()
-        text = text.replace("  DarwinRam.c", "  DarwinRam.c\n  EspBundle.c\n  EspVolume.c\n  Transport.c\n  Stream.cpp\n  PianoGpt.c\n  PianoUfsDmaLayout.c")
-        text = text.replace("[LibraryClasses]", "[LibraryClasses]\n  ArmSmcLib\n  PrintLib\n  CacheMaintenanceLib\n  IoLib")
+        text = replace_exact(text, "  DarwinRam.c", "  DarwinRam.c\n  EspBundle.c\n  EspVolume.c\n  Transport.c\n  Stream.cpp\n  PianoGpt.c\n  PianoUfsDmaLayout.c", 'DarwinRam.inf sources')
+        text = replace_exact(text, "[LibraryClasses]", "[LibraryClasses]\n  ArmSmcLib\n  PrintLib\n  CacheMaintenanceLib\n  IoLib", 'DarwinRam.inf libraries')
         text += "\n[Protocols]\n  gEfiBlockIoProtocolGuid\n  gEfiDevicePathProtocolGuid\n  gEfiSimpleFileSystemProtocolGuid\n"
         text += "\n[BuildOptions]\n  *_*_*_CC_FLAGS = -DDARWIN_ESP\n"
         info.write_text(text)
     for name, prefix in [("erhai.dsc", "  "), ("erhai.fdf", "  INF ")]:
         path = board / name
         text = path.read_text()
-        if text.count(prefix + original) != 1:
-            raise ValueError("Expected a staged Darwin firmware tree")
-        text = text.replace(prefix + original, "\n".join(prefix + d for d in [*drivers, probe]))
+        text = replace_exact(text, prefix + original, "\n".join(prefix + d for d in [*drivers, probe]), name)
         if name.endswith(".fdf"):
             timer = "    INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf\n"
-            text = text.replace(timer, timer + "".join("    INF " + d + "\n" for d in drivers))
+            text = replace_exact(text, timer, timer + "".join("    INF " + d + "\n" for d in drivers), 'erhai.fdf APRIORI')
         path.write_text(text)
     memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
     def number(name):

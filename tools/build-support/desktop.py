@@ -62,17 +62,14 @@ def desktop_recipe(output, recipe, work):
     for src, target in firmware_entries():
         add(src, target, 'SystemOS')
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
-        target = Path('private/var/ngpu/install') / BUNDLE / src.relative_to(bundle)
+        target = Path('Library/GPUBundles') / BUNDLE / src.relative_to(bundle)
         add(src, str(target), mode=src.stat().st_mode & 0o777)
     for name in ('adreno-firmware', 'erhai-metal-probe'):
         add(graphics / name, 'Library/PrivilegedHelperTools/' + name, mode=0o755)
+    add(PROJECT / 'userland/firmware-loader/org.unixnu.adreno-firmware.plist',
+        'Library/LaunchDaemons/org.unixnu.adreno-firmware.plist')
     add(SUPPORT / 'desktop-rc.sh', 'private/etc/rc.server', mode=0o755)
     add(PROJECT / 'image/bringup/erhai-state.sh', 'Library/Scripts/erhai-state.sh', mode=0o755)
-    if user := settings.get('user'):
-        agent = work / 'org.erhai.desktop.plist'
-        agent.write_bytes(plistlib.dumps(dict(Label='org.erhai.desktop', RunAtLoad=True,
-              LimitLoadToSessionType='Aqua', ProgramArguments=['/usr/bin/open', '/Users/' + user])))
-        add(agent, 'Library/LaunchAgents/' + agent.name)
 
     for item in options.get('file', []):
         files.append(dict(item, source=str((recipe.parent / item['source']).resolve())))
