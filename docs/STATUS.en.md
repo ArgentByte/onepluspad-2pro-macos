@@ -20,7 +20,10 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 | USB debug and networking | ✅ Live kernel logs, userspace serial console, keyboard and pointer input, and CDC-NCM file transfer |
 | Saved data and persistent installation | ✅ Persistent dedicated Data; Ubuntu can select macOS once, with Ubuntu as the default after reset |
 | Wi-Fi networking | ✅ 5 GHz WPA2, association through the system interface, DHCP, DNS, and HTTPS access |
-| Audio, battery and backlight controls, keyboard cover | 🟡 Not integrated |
+| Speaker output | ✅ Native system audio output, six amplifiers, and repeated playback/stop |
+| Battery status | ✅ System battery level, external power connection, and net charging/discharging state |
+| Sustained charging while in use | 🟡 Input from the current computer USB connection does not cover system load |
+| Microphones, backlight controls and keyboard cover | 🟡 Not integrated |
 | Suspend, Bluetooth, external displays, video decoding, cameras and pen | 🟡 Not integrated |
 
 The default development configuration returns to Ubuntu after five minutes. The continuing configuration uses a boot guard without a fixed session timeout. System files and boot images are generated locally; this repository does not distribute Apple binaries.

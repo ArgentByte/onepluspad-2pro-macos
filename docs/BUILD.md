@@ -70,7 +70,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 tools/build boot --inputs /path/to/inputs --output /path/to/build
 ```
 
-入口构建打过补丁的 arm64e XNU，链接 ArmCpu、ArmDTPlatform，编译十个原生驱动，链接 mac17j 内核集合，再编入带 DarwinBoot 的板级 UEFI。产物 `boot.img` 为临时启动用的 Android v2 镜像。不提供 Data 种子时执行诊断内核启动。仅构建一个组件可将目标改为 `kernel`、`collection` 或 `firmware`，对应产物为 `builder/out/k27/kernel.macho`、`kernelcollection.bin` 和 `erhai.fd`。
+入口构建打过补丁的 arm64e XNU，链接 ArmCpu、ArmDTPlatform，编译原生驱动，链接 mac17j 内核集合，再编入带 DarwinBoot 的板级 UEFI。产物 `boot.img` 为临时启动用的 Android v2 镜像。不提供 Data 种子时执行诊断内核启动。仅构建一个组件可将目标改为 `kernel`、`collection` 或 `firmware`，对应产物为 `builder/out/k27/kernel.macho`、`kernelcollection.bin` 和 `erhai.fd`。
 
 打包已配好的桌面时，加 `--data-seed /path/to/scratch-data.img --trust-cache /path/to/graphics.trustcache`。种子、原生图形程序和信任缓存须与准备好的系统卷匹配。这份启动配方使用易失 Data，UFS 驱动的写入路径在编译时关闭。`desktop` 会自动生成相互匹配的输入。`boot` 提供种子和信任缓存时也可加 `--persistent-data`。
 
@@ -159,3 +159,7 @@ test -n "$ncm" || exit 1
 until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1; done
 /usr/bin/curl --noproxy '*' --interface 192.0.2.2 -fS http://192.0.2.1:8765/install.tar -o /private/tmp/wifi-install.tar
 ```
+
+### 内置扬声器固件
+
+桌面构建会从仓内 C.34 成员重组 PAS 签名的 ADSP 和 DTB，将它们写入 Data 的 `/Library/Firmware/ErhaiAudio`。升级现有持久 Data，可单独执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"`，把生成的 `$OUT/audio/install.tar` 放到 macOS，在该系统上以 root 执行 `tar -xf install.tar -C /`，随后使用带音频驱动的内核集合启动。构建时同时校验六个声道使用的 AW88261 音乐配置。[音频输入清单](../pins/audio.lock.toml)

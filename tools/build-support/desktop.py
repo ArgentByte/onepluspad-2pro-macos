@@ -52,6 +52,9 @@ def desktop_recipe(output, recipe, work):
     def add(source, target, volume='Data', mode=0o644):
         files.append(dict(source=str(source), path=target, volume=volume, mode=mode))
 
+    audio = runpy.run_path(str(SUPPORT / 'audio.py'))['artifacts'](output)
+    for src in sorted((audio / 'Library/Firmware/ErhaiAudio').iterdir()):
+        add(src, str(src.relative_to(audio)))
     wifi = output / 'wifi/install'
     entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
     for file, mode in entries:

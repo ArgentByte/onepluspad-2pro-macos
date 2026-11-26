@@ -71,7 +71,7 @@ def in_container(output, image, script, *args):
         '--user', f'{os.getuid()}:{os.getgid()}', '--memory', '14g', '--memory-swap', '20g', '--cpus', '8',
         '-v', f'{output}:/build', '-v', f'{REPO}:/project:ro', '-w', '/build/builder',
         '-e', 'HOME=/build', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'SOURCE_DATE_EPOCH=1794009600',
-        '-e', 'ZERO_AR_DATE=1', '-e', 'JOBS=8', image, 'python3', '/project/tools/build-support/' + script, *args)
+        '-e', 'ZERO_AR_DATE=1', '-e', 'JOBS=8', image, 'python3', str(Path('/project/tools/build-support') / script), *args)
 
 
 def drivers(output, inputs):
@@ -126,6 +126,28 @@ def gpu_version():
     return state.hexdigest()
 
 
+def power_version(output):
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['power']
+    digest = hashlib.sha256(repr(sorted(board.items())).encode())
+    power = REPO / 'drivers/soc/power'
+    files = sorted(p for p in power.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.c', '.h', '.json', '.py'))
+    digest.update(audio_tools()['compiler_inputs']())
+    for path in [REPO / 'pins/power.lock.toml', *files]:
+        digest.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    # The battery publisher and GLINK client compile against the audio provider's staged headers.
+    staged = output / 'audio/source/package'
+    for member in ('PianoPower/ChargeContract.h', 'include/PianoAdspContract.h'):
+        header = staged / member
+        if not header.is_file():
+            return None
+        digest.update(member.encode() + b'\0' + header.read_bytes() + b'\0')
+    return digest.hexdigest()
+
+
+def audio_tools():
+    return runpy.run_path(str(REPO / 'tools/build-support/audio.py'))
+
+
 def wifi_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
 
@@ -167,13 +189,34 @@ def collection(output, inputs, persistent):
         wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
         in_container(output, image, 'wifi-kexts.py')
         wifi_stamp.write_text(wifi_version)
+    audio = audio_tools()
+    audio_version = audio['version']()
+    audio_stamp = objects / 'audio-inputs.sha256'
+    build_audio = not audio_stamp.is_file() or audio_stamp.read_text() != audio_version
+    power_stamp = objects / 'power-inputs.sha256'
+    power = power_version(output)
+    if build_audio or not power_stamp.is_file() or power_stamp.read_text() != power:
+        # Regenerate build-owned files from the pin before deciding which objects can be reused.
+        audio['stage'](output, inputs, checkout)
+        power = power_version(output)
+        if power is None:
+            sys.exit('The pinned audio source is missing a required power driver header')
+    if build_audio:
+        in_container(output, image, '/project/drivers/soc/audio/compile.py')
+        in_container(output, image, '/project/drivers/soc/audio-output/compile.py')
+        audio_stamp.write_text(audio_version)
+    if not power_stamp.is_file() or power_stamp.read_text() != power:
+        in_container(output, image, '/project/drivers/soc/power/compile.py')
+        power_stamp.write_text(power)
     in_container(output, image, 'collection.py', *mode)
-    if storage_version() != version or wifi['kext_version']() != wifi_version or gpu_version() != gpu:
+    if storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
     (output / (name + '.wifi-version')).write_text(wifi_version)
     (output / (name + '.gpu-version')).write_text(gpu)
+    (output / (name + '.audio-version')).write_text(audio_version)
+    (output / (name + '.power-version')).write_text(power)
 
 
 def update_kernel(output, inputs):
@@ -459,7 +502,7 @@ def graphics_compile(output, inputs, script):
             '-w', '/build/turnip', '-e', 'HOME=/build', '-e', 'TMPDIR=/build/graphics-tmp',
             '-e', 'MACOS_SDK=/build/' + str(sdk.relative_to(output)), '-e', 'PYTHONDONTWRITEBYTECODE=1',
             '-e', 'PYTHONHASHSEED=1', '-e', 'ZERO_AR_DATE=1', image,
-            'python3', '/project/tools/build-support/' + script)
+            'python3', str(Path('/project/tools/build-support') / script))
 
 
 def turnip(output, inputs):
@@ -488,7 +531,7 @@ def graphics(output, inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'kernel-update'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'audio', 'kernel-update'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -527,6 +570,10 @@ def main():
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':
         update_kernel(output, inputs)
+        return
+    if args.target == 'audio':
+        audio_tools()['artifacts'](output)
+        print(output / 'audio/install.tar')
         return
     if args.target in ('wifi', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
@@ -574,9 +621,13 @@ def main():
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
         stamp = (output / name).with_suffix('.storage-version')
         wifi_stamp = (output / name).with_suffix('.wifi-version')
+        audio_stamp = (output / name).with_suffix('.audio-version')
         gpu_stamp = (output / name).with_suffix('.gpu-version')
+        power_stamp = (output / name).with_suffix('.power-version')
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
                 or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
+                or not audio_stamp.is_file() or audio_stamp.read_text() != audio_tools()['version']()
+                or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp, memory_map=memory_map)

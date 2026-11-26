@@ -30,3 +30,5 @@ python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inp
 ## 复用 Apple 加密镜像
 
 将锁文件指定的 `.dmg.aea` 放在 `inputs/apple/<构建号>/`。若已有对应的 Apple FCS PEM，放入 `inputs/apple/<构建号>/keys/<完整 .aea 文件名>.fcs.pem`。构建器核对密文及密钥摘要，在输出目录解密；没有本地密钥时从 Apple 获取。已解密的镜像也可按锁文件的明文名放在同一构建号目录。[Apple 成员及摘要](../pins/apple.lock.toml)
+
+仓内 `firmware/vendor/erhai/audio/` 包含 C.34 modem 的 ADSP 和 DTB 分段，以及 odm 的 AW88261 型号配置。桌面构建逐件校验 SHA-256、核对 MDT 的签名元数据并按 ELF 偏移重组固件。板上功放的电压和电流校准值在启动时分别读取各芯片的 efuse。[成员与来源](../pins/audio.lock.toml)

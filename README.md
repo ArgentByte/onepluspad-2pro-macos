@@ -11,7 +11,7 @@
 
 ## 构建
 
-完整桌面构建入口是 `tools/build desktop --esp --persistent-data`。依赖获取、原厂文件提取和各组件产物见 [构建说明](docs/BUILD.md)；只需本项目与说明中列出的外部输入。
+完整桌面构建入口是 `tools/build desktop --esp --persistent-data`。依赖获取、随仓通用固件和各组件产物见 [构建说明](docs/BUILD.md)；只需本项目与说明中列出的外部输入。
 
 ## 思路
 

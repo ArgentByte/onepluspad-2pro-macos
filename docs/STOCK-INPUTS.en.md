@@ -30,3 +30,5 @@ You can supply `--ssh user@tablet` and `--ota /path/to/C.34-full.zip` together. 
 ## Reuse encrypted Apple images
 
 Place each pinned `.dmg.aea` under `inputs/apple/<build>/`. If you already have its Apple FCS PEM, place it at `inputs/apple/<build>/keys/<full .aea filename>.fcs.pem`. The builder verifies the ciphertext and key digests and decrypts in the output directory. When a local key is absent, it retrieves the key from Apple. Alternatively, place decrypted images under their locked plaintext names in the same build directory. [Apple members and digests](../pins/apple.lock.toml)
+
+The repository includes the C.34 modem ADSP and device-tree segments and the ODM AW88261 model profile in `firmware/vendor/erhai/audio/`. The desktop build checks each SHA-256 digest, verifies the MDT metadata against the original hash segment and assembles the images at their ELF offsets. The driver reads voltage and current calibration from each amplifier's own efuses. [Members and provenance](../pins/audio.lock.toml)

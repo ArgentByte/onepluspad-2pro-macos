@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SM8750 apps SMMU stage-1 bank programming follows PianoWifi/WifiSmmuWindow.h.
+// Stream identity comes from the audio IOMMU groups in the board device tree.
+#include "Hardware.h"
+#include "ErhaiAudioBoard.h"
+#include "StreamMap.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+namespace erhai {
+using namespace pianowifi::iova;
+namespace {
+Mmio mmu;
+IOBufferMemoryDescriptor *pcm, *tables;
+constexpr unsigned page = 4096;
+Match matches[count];
+unsigned nMatches, nWritten, bank, cb;
+bool bankTouched;
+bool hardwarePrepared;
+bool sync() {
+    mmu.write(kTlbiAllNsNh, ~0u);
+    mmu.write(kTlbGSync, ~0u);
+    const uint64_t deadline = nowMs() + 100;
+    while (mmu.read(kTlbGStatus) & 1) if (nowMs() >= deadline) return false;
+    return true;
+}
+IOBufferMemoryDescriptor *allocate(unsigned bytes) {
+    auto *b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+        IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), bytes, 0x0000000ffffff000ULL);
+    if (b && b->prepare() != kIOReturnSuccess) { b->release(); return nullptr; }
+    return b;
+}
+void drop(IOBufferMemoryDescriptor *&buffer) {
+    if (buffer) { buffer->complete(); buffer->release(); buffer = nullptr; }
+}
+bool bind(uint64_t tablePa, unsigned oas) {
+    Match verify[count];
+    unsigned found=0, b=0, context=0, size=0;
+    if(!findAudioBank(mmu,verify,found,b,context,size) || b!=bank || context!=cb || size!=oas || found!=nMatches ||
+       memcmp(verify,matches,found*sizeof(Match))) return false;
+    bankTouched = true;
+    mmu.write(cba2rOffset(bank), 1);
+    mmu.write(cbarOffset(bank), kCbarStage1);
+    mmu.write(cb+kCbTcr2, tcr2Window(oas));
+    mmu.write(cb+kCbTcr, kTcrWindow);
+    mmu.write(cb+kCbTtbr0Lo, uint32_t(tablePa));
+    mmu.write(cb+kCbTtbr0Hi, ttbr0Hi(tablePa,bank));
+    mmu.write(cb+kCbTtbr1Lo, 0); mmu.write(cb+kCbTtbr1Lo+4, 0);
+    mmu.write(cb+kCbContextIdr, 0); mmu.write(cb+kCbMair0, kMair0Nc); mmu.write(cb+kCbMair1, 0);
+    mmu.write(cb+kCbTlbiAll, ~0u); mmu.write(cb+kCbTlbSync, ~0u);
+    const uint64_t deadline = nowMs()+100;
+    while (mmu.read(cb+kCbTlbStatus) & 1) if (nowMs() >= deadline) return false;
+    if (unsigned fsr = mmu.read(cb+kCbFsr) & kFsrFaults) mmu.write(cb+kCbFsr,fsr);
+    mmu.write(cb+kCbSctlr,kSctlrWindow);
+    if ((mmu.read(cb+kCbSctlr)&kSctlrRequired)!=kSctlrRequired || mmu.read(cba2rOffset(bank))!=1 ||
+        mmu.read(cbarOffset(bank))!=kCbarStage1 || mmu.read(cb+kCbTtbr0Lo)!=uint32_t(tablePa) ||
+        mmu.read(cb+kCbTtbr0Hi)!=ttbr0Hi(tablePa,bank) || mmu.read(cb+kCbTcr)!=kTcrWindow) return false;
+    for (unsigned i=0; i<nMatches; ++i) {
+        const Match &m = matches[i];
+        if (mmu.read(smrOffset(m.slot))!=m.oldSmr || mmu.read(s2crOffset(m.slot))!=m.oldS2cr) return false;
+        ++nWritten;
+        mmu.write(s2crOffset(m.slot), bank);
+        if (m.oldSmr!=m.desired) mmu.write(smrOffset(m.slot), m.desired);
+        if ((mmu.read(s2crOffset(m.slot))&0x300ffu)!=bank || mmu.read(smrOffset(m.slot))!=m.desired) return false;
+    }
+    return sync();
+}
+}
+void dmaClean(void *p, unsigned bytes) {
+    uint64_t ctr; asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr_t line = 4ULL << ((ctr >> 16) & 15);
+    for (uintptr_t at=uintptr_t(p)&~(line-1); at<uintptr_t(p)+bytes; at+=line)
+        asm volatile("dc cvac, %0" :: "r"(at) : "memory");
+    asm volatile("dsb sy" ::: "memory");
+}
+void *pcmAt(unsigned offset) { return static_cast<uint8_t *>(pcm->getBytesNoCopy())+offset; }
+// This rollback runs only before a DSP graph has received the IOVA.
+static bool rollbackPreparation() {
+    if (bankTouched) {
+        for (unsigned i=nWritten; i>0; --i) {
+            const Match &m=matches[i-1];
+            mmu.write(smrOffset(m.slot),m.oldSmr); mmu.write(s2crOffset(m.slot),m.oldS2cr);
+            if (mmu.read(smrOffset(m.slot))!=m.oldSmr || mmu.read(s2crOffset(m.slot))!=m.oldS2cr) return false;
+        }
+        if (!sync()) return false;
+        mmu.write(cb+kCbSctlr,0);
+        if (mmu.read(cb+kCbSctlr)&kSctlrM) return false;
+        mmu.write(cb+kCbTtbr0Lo,0); mmu.write(cb+kCbTtbr0Hi,0);
+        bankTouched = false;
+    }
+    nWritten = 0; mmu.close(); drop(tables); drop(pcm);
+    return true;
+}
+bool preparePlaybackHardware() {
+    if (hardwarePrepared) return true;
+    if (pcm || tables || mmu.map) return false;
+    unsigned oas = 0;
+    bool ok = mmu.open(ERHAI_AUDIO_SMMU,ERHAI_AUDIO_SMMU_SIZE) && findAudioBank(mmu,matches,nMatches,bank,cb,oas);
+    if (ok) {
+        tables=allocate(3*page); pcm=allocate(pcmBytes);
+        ok = tables && pcm;
+    }
+    if (ok) {
+        IOByteCount ptBytes=0, span=0;
+        uint64_t pa=tables->getPhysicalSegment(0,&ptBytes,kIOMemoryMapperNone);
+        uint64_t data=pcm->getPhysicalSegment(0,&span,kIOMemoryMapperNone);
+        auto *t=static_cast<uint64_t *>(tables->getBytesNoCopy());
+        ok = t && pcm->getBytesNoCopy() && pa && data && !(pa%page) && !(data%page) &&
+             ptBytes>=3*page && span>=pcmBytes && (pa+3*page)<=1ULL<<36 && (data+pcmBytes)<=1ULL<<36;
+        if (ok) {
+            bzero(t,3*page); bzero(pcmAt(0),pcmBytes);
+            t[pcmIova>>30]=(pa+page)|kDescTable;
+            t[512+((pcmIova>>21)&511)]=(pa+2*page)|kDescTable;
+            for (unsigned i=0; i<pcmBytes/page; ++i) t[1024+i]=(data+i*page)|kLeafRw|3;
+            dmaClean(t,3*page); dmaClean(pcmAt(0),pcmBytes);
+            ok = bind(pa,oas);
+            IOLog("ErhaiAudio: PCM SMMU bank %u matches %u IOVA %#x PA %#llx bytes %u ok %d\n",bank,nMatches,pcmIova,data,pcmBytes,ok);
+        }
+    }
+    if (ok) {
+        // The TDM mux and SMMU domain belong to the built-in device, across PCM opens.
+        // tdmPins unwinds its partially claimed pins if setup fails.
+        ok = tdmPins(true);
+        if (!ok) IOLog("ErhaiAudio: TDM pin setup failed\n");
+    }
+    if (!ok) {
+        if (!rollbackPreparation()) IOLog("ErhaiAudio: SMMU restore failed, keeping PCM and tables pinned\n");
+        return false;
+    }
+    hardwarePrepared = true;
+    return true;
+}
+}

@@ -159,3 +159,7 @@ test -n "$ncm" || exit 1
 until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1; done
 /usr/bin/curl --noproxy '*' --interface 192.0.2.2 -fS http://192.0.2.1:8765/install.tar -o /private/tmp/wifi-install.tar
 ```
+
+### Internal speaker firmware
+
+The desktop build assembles the PAS-signed ADSP and its device tree from the included C.34 members and places them in `/Library/Firmware/ErhaiAudio` on Data. To update an existing persistent Data volume, run `tools/build audio --output "$OUT" --inputs "$INPUTS"`, transfer `$OUT/audio/install.tar` to macOS, run `tar -xf install.tar -C /` as root there, then boot the kernel collection containing the audio drivers. The build also checks the AW88261 Music profiles for the six speaker channels. [Audio input manifest](../pins/audio.lock.toml)

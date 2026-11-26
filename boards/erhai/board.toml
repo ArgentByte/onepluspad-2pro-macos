@@ -168,3 +168,46 @@ sha256 = "3e6136068496e6ea03bb1fec4cf84c418fd72687104aeda2f5930d5407e815be"
 name = "qdss_trace_config_v2.cfg"
 size = 6241
 sha256 = "17a855ff76656f3f8ea2571e2523a52a20d0ce036f42bd5728dcae49425ad889"
+
+# Linux sm8750-erhai.dts and the ABL reserved-memory and audio endpoints.
+[adsp]
+image_base = 0x9ee00000
+image_size = 0x05080000
+dtb_base = 0x9ed80000
+dtb_size = 0x80000
+smem = 0x81d00000
+smem_size = 0x200000
+mutex = 0x01f43000
+ipcc = 0x00406000
+aoss = 0x0c300000
+rsc_drv = 0x16520000
+rsc_tcs_offset = 0xd00
+cmd_db = 0x81c60000
+cmd_db_size = 0x20000
+
+[audio]
+tlmm = 0x0f100000
+smmu = 0x15000000
+smmu_size = 0x100000
+pcm_stream_groups = [[0x1001, 0x80], [0x1041, 0x20]]
+i2c_pins = [[72, 73], [80, 81]]
+# Each bus has amplifiers at 0x34, 0x35, 0x36 in ascending address order.
+amp_channels = [[3, 1, 5], [0, 2, 6]]
+tdm_pins = [121, 122, 123, 124]
+tdm_slots = 8
+slot_width = 32
+sample_rate = 48000
+# AudioReach MFC Q14 mixing table from the board speaker topology.
+speaker_mix = [
+    0x00000001, 0x00040008, 0x00020001, 0x00030006,
+    0x00050004, 0x00090008, 0x00020001, 0x00050004,
+    0x00004000, 0x00000000, 0x00000000, 0x40000000,
+    0x00000000, 0x00004000, 0x40000000, 0x00000000,
+    0x00000000, 0x00000000, 0x20000000, 0x20000000,
+    0x00002000, 0x00002000, 0x00000000, 0x00000000,
+]
+
+[power]
+battery_layout = "oplus"
+glink_channel = "PMIC_RTR_ADSP_APPS"
+ucsi_connector = 1

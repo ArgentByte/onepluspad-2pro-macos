@@ -156,3 +156,30 @@ Discontiguous physical memory
   changes implement DDR-bank classification, aperture bounds, exact
   fault recovery and a VM allocation write/read diagnostic. The staged
   ADT generator accepts multiple physical DDR banks.
+
+UniXNU-xiaomipad8pro (Leo Zhang), revision 3365412ecd7bfe63fd7a7c83e309a25c8bec6119, BSD-2-Clause-Patent
+  The build stages the PianoPower remote processor, metadata, GLINK and QRTR
+  code and PianoAudio's GPR, AudioReach, sequencer and I2C implementation.
+  Erhai supplies the ADSP carveouts, firmware transport, six-amp graph,
+  local register configuration and an audio-specific runtime IOVA mapping.
+
+Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
+  drivers/soc/audio/AwRegisters.h retains Awinic's register definitions
+  from sound/soc/codecs/aw88261.h. Aw88261.cpp adapts its calibration
+  and amplifier power sequencing to the board's stock ACF profiles.
+  Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
+
+OnePlus Pad 2 Pro stock C.34 model audio firmware
+  The ADSP image and device tree are Qualcomm PAS-signed. The ACF
+  contains Awinic's model-wide Music register profiles. Member paths,
+  hashes and license provenance are recorded in pins/audio.lock.toml.
+
+Native battery and USB-C contract reporting
+  IssacL04/UniXNU-Pagani-Drivers, c888efd3ce1b817d13f28783a77cf689cb2255c9,
+  provides drivers/PaganiBattery/BatteryBattmgr, BatteryText and their host
+  tests. The original BSD-2-Clause-Patent files and license are included
+  under drivers/soc/power/protocol. The codec credits UniXNU-sheng.
+  lenzhang/UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent,
+  3365412ecd7bfe63fd7a7c83e309a25c8bec6119, provides the IOPMPowerSource
+  publication pattern (PianoBattery.cpp) and the ChargeContract.h UCSI codec.
+  pins/power.lock.toml records the upstream sources and file digests.
