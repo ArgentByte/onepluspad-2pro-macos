@@ -19,7 +19,7 @@ subprocess.run([sys.executable, local/'audio-input/board-header.py', repo/'board
 deps = [work, upstream/'include', drivers['INCLUDE']]
 targets = sys.argv[1:] or ['ErhaiAdsp', 'ErhaiAudio']
 if 'ErhaiAdsp' in targets:
-    sources = ['PianoAdsp.cpp', 'PianoAdspFirmware.c', 'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c',
+    sources = ['PianoAdsp.cpp', 'PianoAdspFirmware.c', 'FatVolume.c', 'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c',
                'QcomRpmh.c', 'QcomSmem.c', 'QcomSmp2p.c', 'Sm8750Scm.c', 'PianoQrtr.c', 'QcomQrtr.c', 'QrtrPorts.c']
     drivers['compile_driver']('ErhaiAdsp', [local/'adsp/ErhaiAdsp.cpp', *(adsp/n for n in sources)],
                               [adsp, *deps], descriptor=local/'adsp/ErhaiAdsp.json')
