@@ -13,8 +13,10 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[2]
 AUDIO = PROJECT / 'drivers/soc/audio'
 ADSP = PROJECT / 'drivers/soc/adsp'
+CAPTURE = PROJECT / 'drivers/soc/audio-input'
 LOCK = PROJECT / 'pins/audio.lock.toml'
-PATCHES = [ADSP/'erhai-adsp.patch', AUDIO/'erhai-speakers.patch']
+PATCHES = [ADSP/'erhai-adsp.patch', CAPTURE/'codec-supplies.patch',
+           AUDIO/'erhai-speakers.patch', AUDIO/'erhai-capture.patch']
 
 
 def compiler_inputs():
@@ -31,9 +33,9 @@ def version():
     board = tomllib.loads((PROJECT/'boards/erhai/board.toml').read_text())
     digest = hashlib.sha256(repr((board['audio'], board['adsp'])).encode())
     digest.update(compiler_inputs())
-    files = [LOCK, Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin']
-    for folder in (AUDIO, ADSP, PROJECT/'drivers/soc/audio-output'):
-        files.extend(sorted(p for p in folder.iterdir() if p.is_file() and p.suffix != '.license'))
+    files = [LOCK, PROJECT/'pins/audio-input.lock.toml', Path(__file__), PROJECT/'firmware/vendor/erhai/audio/aw88261_acf.bin']
+    for folder in (AUDIO, ADSP, CAPTURE, PROJECT/'drivers/soc/audio-output'):
+        files.extend(sorted(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.c', '.h', '.py', '.json', '.patch', '.toml')))
     for path in files:
         digest.update(path.read_bytes())
     return digest.hexdigest()

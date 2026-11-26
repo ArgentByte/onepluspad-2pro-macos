@@ -169,7 +169,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ### 内置扬声器固件
 
-桌面构建会从仓内 C.34 成员重组 PAS 签名的 ADSP 和 DTB，将它们写入 Data 的 `/Library/Firmware/ErhaiAudio`。升级现有持久 Data，可单独执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"`，把生成的 `$OUT/audio/install.tar` 放到 macOS，在该系统上以 root 执行 `tar -xf install.tar -C /`，随后使用带音频驱动的内核集合启动。构建时同时校验六个声道使用的 AW88261 音乐配置。[音频输入清单](../pins/audio.lock.toml)
+桌面构建会从仓内 C.34 成员重组 PAS 签名的 ADSP 和 DTB，将它们写入 Data 的 `/Library/Firmware/ErhaiAudio`。升级现有持久 Data，可单独执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"`，把生成的 `$OUT/audio/install.tar` 放到 macOS，在该系统上以 root 执行 `tar -xf install.tar -C /`，随后使用带音频驱动的内核集合启动。构建时同时校验六个声道使用的 AW88261 音乐配置。WCD9390 双麦通过标准系统音频接口提供 48 kHz 双声道输入，板级路由来自 `board.toml`，不需要额外提取固件。[音频输入清单](../pins/audio.lock.toml)、[双麦来源清单](../pins/audio-input.lock.toml)
 
 ## 背光标定
 

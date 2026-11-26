@@ -21,7 +21,6 @@
       "IOClass": "ErhaiAudioOutput",
       "IOProviderClass": "ErhaiAudio",
       "IOMatchCategory": "ErhaiAudioOutput",
-      "IOPropertyMatch": { "PlaybackTransportReady": true },
       "IOProbeScore": 100
     }
   }

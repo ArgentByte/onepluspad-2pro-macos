@@ -1,0 +1,114 @@
+--- a/PianoAudioDevice.cpp
++++ b/PianoAudioDevice.cpp
+@@ -45,6 +45,7 @@
+ #include <kern/thread.h>
+ #include <sys/sysctl.h>
+ #include "AudioPcm.h"
++#include "ErhaiAudioFrontend.h"
+ #include "AudioControl.h"
+ #include "AudioControlNotification.h"
+ #include "AudioCapture.h"
+@@ -108,7 +109,7 @@
+ 
+ enum : uint32_t {
+     Rate = PIANO_AUDIO_RATE,
+-    OutputChannels = 2, InputChannels = 1, StreamID = 1,
++    OutputChannels = 2, InputChannels = erhai_frontend::inputChannels, StreamID = 1,
+     TransportBuiltIn = 0x626c746e,                        // 'bltn'
+     FormatLinearPCM = 0x6c70636d,                         // 'lpcm'
+     FlagsS16 = 0x4 | 0x8,                                 // signed integer, packed (little endian)
+@@ -352,7 +353,7 @@
+ void PianoAudioDevice::publish(IORegistryEntry *e) {
+     e->setProperty("device UID", uid);
+     e->setProperty("device name", uid);
+-    e->setProperty("device manufacturer", "Apple Inc.");
++    e->setProperty("device manufacturer", "OnePlus");
+     e->setProperty("model UID", uid);
+     setNumber(e, "transport type", TransportBuiltIn);
+     setNumber(e, "clock domain", 1);   // the HAL warns that a built-in device in clock domain 0 is unusual
+@@ -391,7 +392,7 @@
+     setNumber(e, piano_audio_level_key(isInput), volumePercent);
+     e->setProperty(piano_audio_mute_key(isInput), masterMute ? kOSBooleanTrue : kOSBooleanFalse);
+     if (isInput) {
+-        e->setProperty("piano-audio-input-contract", "mic-delivery1:inpt/main:mono:db-linear:pre-HAL");
++        e->setProperty("piano-audio-input-contract", "mic-delivery1:inpt/main:stereo:db-linear:pre-HAL");
+         setNumber(e, "piano-audio-input-gain-q15", masterMute ? 0 : piano_audio_input_q15(volumePercent));
+         e->setProperty("piano-audio-input-zero", "raw0=silence;finite-db-floor=-36;raw1-100=db-linear");
+     }
+@@ -514,7 +515,7 @@
+     int16_t *buffer = static_cast<int16_t *>(ring->getBytesNoCopy());
+     const uint32_t ch = channels();
+     const TimingProfile &tp = timingProfile(timingMode);
+-    int16_t period[PIANO_AUDIO_PERIOD_FRAMES * OutputChannels];
++    int16_t period[PIANO_AUDIO_PERIOD_FRAMES * (InputChannels > OutputChannels ? InputChannels : OutputChannels)];
+     uint64_t done = 0, soundPeriods = 0, latePeriods = 0, maxLate = 0;
+     uint64_t inputDelivered = 0, firstInput = 0;
+     for (;;) {
+@@ -566,7 +567,7 @@
+         }
+         if (!isInput) {
+             uint64_t ns; absolutetime_to_nanoseconds(late,&ns);
+-            piano_audio_producer_trace(tp.periodFrames,uint32_t(ns/1000u),status()->sampleTime,status()->hostTime,status()->writeEnd);
++            // ErhaiAudio records DSP completion and producer queue occupancy.
+         }
+         piano_audio_dev_periods = piano_audio_dev_periods + 1;
+         IOLockUnlock(lock);
+@@ -768,28 +769,34 @@
+     return piano_audio_dev_stage >= 3 && reparent(meta, IOUserClient::metaClass, "IOAudio2DeviceUserClient") ? 0 : -1;
+ }
+ 
+-// Links the two classes under the family's (a native kext's classes are registered as it loads) and publishes a speaker and a
+-// microphone device on the transport.
++// The adapter serializes calls and adds each direction when its transport is ready.
++static unsigned gPublishedDirections;
++extern "C" int erhai_audio_devices_attach_mask(const PianoPcmTransport *transport, unsigned mask) {
++    IOService *resources = IOService::getResourceService();
++    if (!resources || !transport || !mask || piano_audio_dev_stage < 0) return -1;
++    if (!piano_audio_dev_stage) {
++        registerPianoAudioTimingSysctl();
++        gTransportLock = IOLockAlloc();
++        if (!gTransportLock) { piano_audio_dev_stage = -1; return -1; }
++        gTransport = transport;
++        piano_audio_dev_stage = 1;
++        piano_audio_dev_family_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOAudio2Family");
++        piano_audio_dev_stage = 2;
++        if (!reparent(PianoAudioDevice::metaClass, IOService::metaClass, "IOAudio2Device") ||
++            !reparent(PianoAudioUserClient::metaClass, IOUserClient::metaClass, "IOAudio2DeviceUserClient")) {
++            piano_audio_dev_stage = -2;
++            return -1;
++        }
++        piano_audio_dev_stage = 3;
++    }
++    if (gTransport != transport) return -1;
++    if ((mask & 1) && !(gPublishedDirections & 1) &&
++        publishDevice(resources, false, "Speaker", "piano-audio-out")) gPublishedDirections |= 1;
++    if ((mask & 2) && !(gPublishedDirections & 2) &&
++        publishDevice(resources, true, "Mic", "piano-audio-in")) gPublishedDirections |= 2;
++    if (gPublishedDirections) piano_audio_dev_stage = 4;
++    return int(gPublishedDirections);
++}
+ extern "C" int piano_audio_devices_attach(const PianoPcmTransport *transport) {
+-    IOService *resources = IOService::getResourceService();
+-    if (!resources || !transport || piano_audio_dev_stage) return -1;
+-    registerPianoAudioTimingSysctl();
+-    gTransportLock = IOLockAlloc();
+-    if (!gTransportLock) { piano_audio_dev_stage = -1; return -1; }
+-    gTransport = transport;
+-    piano_audio_dev_stage = 1;
+-    // Normally loaded already, for IOAVFamily; a no-op then.
+-    piano_audio_dev_family_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOAudio2Family");
+-    piano_audio_dev_stage = 2;
+-    if (!reparent(PianoAudioDevice::metaClass, IOService::metaClass, "IOAudio2Device") ||
+-        !reparent(PianoAudioUserClient::metaClass, IOUserClient::metaClass, "IOAudio2DeviceUserClient")) {
+-        piano_audio_dev_stage = -2;
+-        return -1;
+-    }
+-    piano_audio_dev_stage = 3;
+-    const bool speaker = publishDevice(resources, false, "Speaker", "piano-audio-out");
+-    const bool mic = publishDevice(resources, true, "Mic", "piano-audio-in");
+-    if (!speaker && !mic) { piano_audio_dev_stage = -3; return -1; }
+-    piano_audio_dev_stage = 4;
+-    return (speaker ? 1 : 0) | (mic ? 2 : 0);
+-}
++    return erhai_audio_devices_attach_mask(transport, 3);
++}

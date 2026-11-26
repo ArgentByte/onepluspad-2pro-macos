@@ -15,6 +15,7 @@ audio = upstream / 'PianoAudio'
 local = repo / 'drivers/soc'
 drivers = runpy.run_path(str(repo / 'tools/build-support/drivers.py'))
 subprocess.run([sys.executable, local/'audio/board-header.py', repo/'boards/erhai/board.toml', work/'ErhaiAudioBoard.h'], check=True)
+subprocess.run([sys.executable, local/'audio-input/board-header.py', repo/'boards/erhai/board.toml', work/'ErhaiMicBoard.h'], check=True)
 deps = [work, upstream/'include', drivers['INCLUDE']]
 targets = sys.argv[1:] or ['ErhaiAdsp', 'ErhaiAudio']
 if 'ErhaiAdsp' in targets:
@@ -24,6 +25,6 @@ if 'ErhaiAdsp' in targets:
                               [adsp, *deps], descriptor=local/'adsp/ErhaiAdsp.json')
 if 'ErhaiAudio' in targets:
     subprocess.run([sys.executable, local/'audio/aw-profile.py', work/'AwProfile.h'], check=True)
-    drivers['compile_driver']('ErhaiAudio', [*sorted((local/'audio').glob('*.cpp')),
+    drivers['compile_driver']('ErhaiAudio', [*sorted((local/'audio').glob('*.cpp')), *sorted((local/'audio-input').glob('*.cpp')),
                               *(audio/n for n in ('PianoGpr.c','PianoAudioReach.c','AudioSequence.c'))],
-                              [local/'audio', audio, upstream/'PianoWifi', *deps], descriptor=local/'audio/ErhaiAudio.json')
+                              [local/'audio', local/'audio-input', audio, upstream/'PianoWifi', *deps], descriptor=local/'audio/ErhaiAudio.json')

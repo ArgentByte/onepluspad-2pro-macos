@@ -14,7 +14,8 @@ constexpr unsigned page = 4096;
 Match matches[count];
 unsigned nMatches, nWritten, bank, cb;
 bool bankTouched;
-bool hardwarePrepared;
+bool windowPrepared;
+bool speakerPinsPrepared;
 bool sync() {
     mmu.write(kTlbiAllNsNh, ~0u);
     mmu.write(kTlbGSync, ~0u);
@@ -64,13 +65,18 @@ bool bind(uint64_t tablePa, unsigned oas) {
     return sync();
 }
 }
-void dmaClean(void *p, unsigned bytes) {
+template<bool invalidate>
+static void syncCache(void *p, unsigned bytes) {
     uint64_t ctr; asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
     uintptr_t line = 4ULL << ((ctr >> 16) & 15);
-    for (uintptr_t at=uintptr_t(p)&~(line-1); at<uintptr_t(p)+bytes; at+=line)
-        asm volatile("dc cvac, %0" :: "r"(at) : "memory");
+    for (uintptr_t at=uintptr_t(p)&~(line-1); at<uintptr_t(p)+bytes; at+=line) {
+        if (invalidate) asm volatile("dc ivac, %0" :: "r"(at) : "memory");
+        else asm volatile("dc cvac, %0" :: "r"(at) : "memory");
+    }
     asm volatile("dsb sy" ::: "memory");
 }
+void dmaClean(void *p, unsigned bytes) { syncCache<false>(p,bytes); }
+void dmaInvalidate(void *p, unsigned bytes) { syncCache<true>(p,bytes); }
 void *pcmAt(unsigned offset) { return static_cast<uint8_t *>(pcm->getBytesNoCopy())+offset; }
 // This rollback runs only before a DSP graph has received the IOVA.
 static bool rollbackPreparation() {
@@ -89,8 +95,8 @@ static bool rollbackPreparation() {
     nWritten = 0; mmu.close(); drop(tables); drop(pcm);
     return true;
 }
-bool preparePlaybackHardware() {
-    if (hardwarePrepared) return true;
+bool preparePcmWindow() {
+    if (windowPrepared) return true;
     if (pcm || tables || mmu.map) return false;
     unsigned oas = 0;
     bool ok = mmu.open(ERHAI_AUDIO_SMMU,ERHAI_AUDIO_SMMU_SIZE) && findAudioBank(mmu,matches,nMatches,bank,cb,oas);
@@ -115,17 +121,17 @@ bool preparePlaybackHardware() {
             IOLog("ErhaiAudio: PCM SMMU bank %u matches %u IOVA %#x PA %#llx bytes %u ok %d\n",bank,nMatches,pcmIova,data,pcmBytes,ok);
         }
     }
-    if (ok) {
-        // The TDM mux and SMMU domain belong to the built-in device, across PCM opens.
-        // tdmPins unwinds its partially claimed pins if setup fails.
-        ok = tdmPins(true);
-        if (!ok) IOLog("ErhaiAudio: TDM pin setup failed\n");
-    }
     if (!ok) {
         if (!rollbackPreparation()) IOLog("ErhaiAudio: SMMU restore failed, keeping PCM and tables pinned\n");
         return false;
     }
-    hardwarePrepared = true;
+    windowPrepared = true;
     return true;
+}
+bool preparePlaybackHardware() {
+    if (!preparePcmWindow()) return false;
+    if (!speakerPinsPrepared) speakerPinsPrepared = tdmPins(true);
+    if (!speakerPinsPrepared) IOLog("ErhaiAudio: TDM pin setup failed\n");
+    return speakerPinsPrepared;
 }
 }

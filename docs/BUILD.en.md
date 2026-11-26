@@ -169,7 +169,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ### Internal speaker firmware
 
-The desktop build assembles the PAS-signed ADSP and its device tree from the included C.34 members and places them in `/Library/Firmware/ErhaiAudio` on Data. To update an existing persistent Data volume, run `tools/build audio --output "$OUT" --inputs "$INPUTS"`, transfer `$OUT/audio/install.tar` to macOS, run `tar -xf install.tar -C /` as root there, then boot the kernel collection containing the audio drivers. The build also checks the AW88261 Music profiles for the six speaker channels. [Audio input manifest](../pins/audio.lock.toml)
+The desktop build assembles the PAS-signed ADSP and its device tree from the included C.34 members and places them in `/Library/Firmware/ErhaiAudio` on Data. To update an existing persistent Data volume, run `tools/build audio --output "$OUT" --inputs "$INPUTS"`, transfer `$OUT/audio/install.tar` to macOS, run `tar -xf install.tar -C /` as root there, then boot the kernel collection containing the audio drivers. The build also checks the AW88261 Music profiles for the six speaker channels. The WCD9390 microphones expose 48 kHz stereo input through the standard system audio interface, with board routing from `board.toml` and no additional firmware extraction. [Audio input manifest](../pins/audio.lock.toml), [microphone source manifest](../pins/audio-input.lock.toml)
 
 ## Backlight calibration
 

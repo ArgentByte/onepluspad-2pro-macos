@@ -209,3 +209,14 @@ Erhai keyboard cover
   programmer and HID interface reuse Leo Zhang's PianoBluetooth, PianoWifi and
   PianoKeyboard (BSD-2-Clause-Patent). pins/keyboard.lock.toml lists all source
   revisions, original paths and digests.
+
+Erhai built-in microphone
+  The Qualcomm SoundWire command packing, readback and enumeration in
+  drivers/soc/audio-input adapt UniXNU/UniXNU-sheng, BSD-2-Clause-Patent,
+  revision c8f92b208068eeaa4cd2b0f592671f04ee70076e. Wcd9390.cpp adapts the
+  analog capture events of Linux sound/soc/codecs/wcd939x.c and wcd939x.h
+  (The Linux Foundation, Qualcomm Innovation Center and Linaro), GPL-2.0-only.
+  The board routes and gains follow the OnePlus Pad 2 Pro Linux topology and
+  UCM files, BSD-3-Clause. Register and routing source revisions and hashes
+  are recorded in pins/audio-input.lock.toml. The native AudioReach transport
+  and input frontend come from the audio source named in pins/audio.lock.toml.

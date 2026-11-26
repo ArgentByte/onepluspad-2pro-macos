@@ -32,10 +32,13 @@ inline uint64_t nowMs() {
     return ns / 1000000;
 }
 constexpr unsigned pcmBytes = 128 * 1024, pcmIova = 0x40000000;
-// Prepared once by the playback worker and held for the lifetime of the on-board device.
+constexpr unsigned pcmDirectionBytes = pcmBytes / 2;
+// Both halves share one device-lifetime physical allocation and SMMU domain.
+bool preparePcmWindow();
 bool preparePlaybackHardware();
 void *pcmAt(unsigned offset);
 void dmaClean(void *address, unsigned bytes);
+void dmaInvalidate(void *address, unsigned bytes);
 bool ampsProbe();
 int ampsOn(void *);
 int ampsOff(void *);

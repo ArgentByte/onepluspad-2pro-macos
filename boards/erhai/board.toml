@@ -240,3 +240,37 @@ engine_rcg = 0x1e014
 smmu = 0x15000000
 smmu_size = 0x100000
 wrapper_sid = 0x423
+
+[audio.capture]
+channels = 2
+# SM8750 TX and RX SoundWire control links of the WCD9390 aggregate.
+tx_master = 0x07630000
+rx_master = 0x06ad0000
+tx_macro = 0x06ae0000
+rx_macro = 0x06ac0000
+va_macro = 0x07660000
+lpi = 0x07760000
+tx_clock_pin = 0
+tx_data_pins = [1, 2, 14]
+rx_clock_pin = 3
+rx_data_pins = [4, 5]
+reset_pin = 101
+tx_uid = 3
+rx_uid = 4
+manufacturer = 0x0217
+part = 0x010e
+tx_dout_ports = 1
+tx_port_mapping = [2, 2, 3, 4]
+tx_sample_interval = [0, 1, 1, 3, 3]
+tx_offset1 = [0, 0, 0, 1, 1]
+tx_offset2 = [0, 0, 0, 0, 0]
+tx_lane = [255, 1, 2, 0, 0]
+micbias_mv = 2700
+adc_gain = 13
+decimator_gain_db = 28
+# Fixed analog paths: AMIC, ADC, micbias, TX decimator (zero-based).
+paths = [[1, 1, 1, 0], [5, 4, 3, 1]]
+# Linux leaves the BOB buck-boost output at the existing system set point.
+supply_names = ["bobb1", "ldob15", "ldoi2"]
+supply_mv = [0, 1800, 1200]
+ldo_ppids = [0x14e, 0x1cf, 0x841, 0x8c2]
