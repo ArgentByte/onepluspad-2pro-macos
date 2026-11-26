@@ -118,6 +118,14 @@ def storage_version():
     return digest.hexdigest()
 
 
+def gpu_version():
+    root = REPO / 'drivers/soc/gpu'
+    state = hashlib.sha256()
+    for path in sorted(p for p in root.rglob('*') if p.suffix in ('.patch', '.cpp', '.h')):
+        state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    return state.hexdigest()
+
+
 def wifi_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
 
@@ -127,9 +135,15 @@ def collection(output, inputs, persistent):
     image = PIN['container']['image']
     objects = output / 'native-kexts'
     stamp = objects / 'storage-inputs.sha256'
+    gpu = gpu_version()
+    gpu_stamp = objects / 'gpu-inputs.sha256'
     if not (objects / 'PianoDwc3.json').is_file():
         drivers(output, inputs)
         stamp.write_text(version)
+        gpu_stamp.write_text(gpu)
+    elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
+        in_container(output, image, 'drivers.py', '--gpu-only')
+        gpu_stamp.write_text(gpu)
     base_current = stamp.is_file() and stamp.read_text() == version
     mode = ['--persistent-data'] if persistent else []
     persisted = output / 'persistent-kexts/storage-inputs.sha256'
@@ -154,11 +168,12 @@ def collection(output, inputs, persistent):
         in_container(output, image, 'wifi-kexts.py')
         wifi_stamp.write_text(wifi_version)
     in_container(output, image, 'collection.py', *mode)
-    if storage_version() != version or wifi['kext_version']() != wifi_version:
+    if storage_version() != version or wifi['kext_version']() != wifi_version or gpu_version() != gpu:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
     (output / (name + '.wifi-version')).write_text(wifi_version)
+    (output / (name + '.gpu-version')).write_text(gpu)
 
 
 def update_kernel(output, inputs):
@@ -559,8 +574,10 @@ def main():
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
         stamp = (output / name).with_suffix('.storage-version')
         wifi_stamp = (output / name).with_suffix('.wifi-version')
+        gpu_stamp = (output / name).with_suffix('.gpu-version')
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
-                or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()):
+                or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
+                or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp, memory_map=memory_map)
         pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map)

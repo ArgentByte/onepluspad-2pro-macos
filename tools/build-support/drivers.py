@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 
 PROJECT = Path('/project')
@@ -78,12 +80,23 @@ def display_abi():
 
 
 def graphics():
-    root = PACKAGE / 'PianoA830'
+    # Build from the pinned donor even when an older build patched its checkout in place.
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        archive = stage / 'gpu.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/PianoA830')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', PROJECT / 'drivers/soc/gpu/a830-board.patch')
+        compile_graphics(stage / 'package/PianoA830')
+
+
+def compile_graphics(root):
     a = root / 'adreno830'
     soc = a / 'platform/sm8750'
     kits = root / 'kits'
     board = root / 'board'
-    run('git', '-C', NATIVE, 'apply', PROJECT / 'drivers/soc/gpu/a830-board.patch')
     units = ('UserClient Submit Ring Vm Memory Cpu SmmuMemory SmmuContext GmuContext GpuContext GmuMemory '
              'Timer Pwrup Firmware FirmwareDefaults Sha256 KernelTime').split()
     sources = [a / ('NativeAdreno' + n + '.cpp') for n in units]
@@ -137,7 +150,9 @@ def main():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--persistent-data']:
+    if sys.argv[1:] == ['--gpu-only']:
+        graphics()
+    elif sys.argv[1:] == ['--persistent-data']:
         storage_driver(persistent=True)
     elif sys.argv[1:] in (['--storage-only'], ['--storage-only', '--persistent-data']):
         storage_driver(persistent='--persistent-data' in sys.argv[1:])
