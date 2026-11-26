@@ -58,6 +58,13 @@ public:
         setAmperage((int)(net / 1000));
         number("InstantAmperage", net / 1000);
         number("Temperature", v[PbmTemperature]);
+        if (OSDictionary *batteryData = OSDictionary::withCapacity(3)) {
+            adapterNumber(batteryData, "Temperature", (uint32_t)v[PbmTemperature]);
+            adapterNumber(batteryData, "Voltage", (uint32_t)(v[PbmVoltage] / 1000));
+            adapterNumber(batteryData, "StateOfCharge", (uint32_t)((v[PbmCapacity] + 50) / 100));
+            property("BatteryData", batteryData);
+            batteryData->release();
+        }
         number("DesignCapacity", v[PbmDesign] / 1000);
         number("AppleRawCurrentCapacity", v[PbmChargeCounter] / 1000);
         number("AppleRawMaxCapacity", v[PbmFull] / 1000);
