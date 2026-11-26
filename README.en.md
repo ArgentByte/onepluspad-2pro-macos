@@ -11,7 +11,7 @@ Native means the macOS kernel runs directly on the tablet's hardware, as one of 
 
 ## Build
 
-Use `tools/build desktop --esp --persistent-data` to build the desktop. The [build guide](docs/BUILD.en.md) covers dependency acquisition, stock input extraction and component outputs. Only this project and the documented external inputs are required.
+Use `tools/build desktop --esp --persistent-data` to build the desktop. The [build guide](docs/BUILD.en.md) covers dependency acquisition, bundled model firmware and component outputs. Only this project and the documented external inputs are required.
 
 ## Approach
 
@@ -26,7 +26,7 @@ Use `tools/build desktop --esp --persistent-data` to build the desktop. The [bui
 | --- | --- |
 | [pins/](pins/) | URL, revision and SHA-256 of every external input |
 | [kernel/](kernel/) | XNU patch series and configuration |
-| [firmware/](firmware/) | Board UEFI |
+| [firmware/](firmware/) | Board UEFI and bundled model firmware |
 | [boot/](boot/) | Device tree generation and boot image packaging |
 | [boards/](boards/) | Board parameters |
 | [drivers/](drivers/) | Kernel extensions |

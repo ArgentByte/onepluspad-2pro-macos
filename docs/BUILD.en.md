@@ -141,23 +141,30 @@ For rollback, restore the previous boot payload and remove the Wi-Fi files liste
 
 ## Transfer the install tar over USB NCM
 
-The desktop boot arguments enable USB Ethernet with `piano-usb-net=1`. On the Linux build host, connect the tablet, assign the host address and serve the installation directory:
+The desktop boot argument `piano-usb-net=1` enables USB Ethernet. Connect the tablet to the Linux build host, add a temporary IPv6 link-local address to its NCM interface and serve the install tar on that interface.
 
 ```sh
 ncm=$(ip -o link | awk '/link\/ether 02:50:49:41:4e:03 / {gsub(/:$/, "", $2); print $2; exit}')
 test -n "$ncm" || exit 1
-sudo ip link set "$ncm" up && sudo ip address replace 192.0.2.1/24 dev "$ncm" || exit 1
-python3 -m http.server 8765 --bind 192.0.2.1 --directory /path/to/build/wifi
+managed=$(LC_ALL=C nmcli -g GENERAL.NM-MANAGED device show "$ncm" 2>/dev/null) || managed=no
+if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed no || exit 1; fi
+sudo ip link set "$ncm" up && sudo ip -6 addr add fe80::1/64 dev "$ncm" nodad || exit 1
+python3 -m http.server 8765 --bind "fe80::1%$ncm" --directory /path/to/build/wifi
 ```
 
-On macOS, the system assigns and records the new interface name. Once the interface appears, run these commands as root to select it by its device MAC, wait for IPv4 configuration and download the file:
+macOS configures its link-local address automatically. Find the NCM interface by its device MAC and download the file through that interface.
 
 ```sh
 ncm=$(/sbin/ifconfig -a | awk '/^[^[:space:]]/ {n=$1; sub(/:$/, "", n)} /ether 02:50:49:41:4e:02/ {print n; exit}')
 test -n "$ncm" || exit 1
-/usr/sbin/ipconfig set "$ncm" MANUAL 192.0.2.2 255.255.255.0 || exit 1
-until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1; done
-/usr/bin/curl --noproxy '*' --interface 192.0.2.2 -fS http://192.0.2.1:8765/install.tar -o /private/tmp/wifi-install.tar
+/usr/bin/curl --noproxy '*' --interface "$ncm" -fS "http://[fe80::1%25${ncm}]:8765/install.tar" -o /private/tmp/wifi-install.tar
+```
+
+After the transfer, press Ctrl-C on the Linux host to stop the server. In the same terminal, remove the temporary address and restore the previous NetworkManager setting.
+
+```sh
+sudo ip -6 addr del fe80::1/64 dev "$ncm"
+if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 ```
 
 ### Internal speaker firmware
@@ -167,3 +174,7 @@ The desktop build assembles the PAS-signed ADSP and its device tree from the inc
 ## Backlight calibration
 
 The paired Erhai KTZ8868 controllers use the bundled C.34 model luminance table and matching factory register map. The build generates their mapping and enables system brightness and display power control without extracting files from the user's device. Nits are factory calibration values across all 2048 levels; absolute luminance varies between panels. Sources and digests are in `pins/backlight.lock.toml`.
+
+## Keyboard cover
+
+Desktop builds include the keyboard cover driver and its shared ADSP dependency. The cover retains its own MCU firmware; users do not need to extract or flash it. Common ADSP firmware is bundled with the project. When upgrading an existing Data volume, install the same ADSP files described under internal speaker firmware above. The driver handles firmware service startup, cover attachment and control responses, exposing the keyboard, media keys, Caps state and basic touchpad to the system.

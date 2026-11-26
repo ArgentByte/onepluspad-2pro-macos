@@ -219,3 +219,24 @@ i2c_pins = [[64, 65], [12, 13]]
 address = 0x11
 led_sources = [0, 1, 2, 4, 5]
 default_level = 913
+
+[keyboard]
+uart = 0x00880000
+wrapper = 0x008c0000
+gcc = 0x00100000
+tlmm = 0x0f100000
+uart_spi = 373
+tx_pin = 2
+rx_pin = 3
+direction_pin = 83
+supply_pin = 85
+detect_pin = 96
+baud = 921600
+vote_register = 0x52010
+engine_cbcr = 0x1e004
+engine_vote_bit = 4
+engine_rcg = 0x1e014
+# QUPv3_2 wrapper, exact stream in the apps SMMU.
+smmu = 0x15000000
+smmu_size = 0x100000
+wrapper_sid = 0x423

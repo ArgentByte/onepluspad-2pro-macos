@@ -141,23 +141,30 @@ done
 
 ## 通过 USB NCM 传输安装包
 
-桌面启动参数默认以 `piano-usb-net=1` 打开 USB 以太网。在 Linux 构建主机上连接平板，为主机端配置地址并提供安装包所在目录。
+桌面启动参数 `piano-usb-net=1` 启用 USB 以太网。在 Linux 构建主机上连接平板，为 NCM 接口添加临时 IPv6 链路本地地址，并在该接口提供安装包。
 
 ```sh
 ncm=$(ip -o link | awk '/link\/ether 02:50:49:41:4e:03 / {gsub(/:$/, "", $2); print $2; exit}')
 test -n "$ncm" || exit 1
-sudo ip link set "$ncm" up && sudo ip address replace 192.0.2.1/24 dev "$ncm" || exit 1
-python3 -m http.server 8765 --bind 192.0.2.1 --directory /path/to/build/wifi
+managed=$(LC_ALL=C nmcli -g GENERAL.NM-MANAGED device show "$ncm" 2>/dev/null) || managed=no
+if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed no || exit 1; fi
+sudo ip link set "$ncm" up && sudo ip -6 addr add fe80::1/64 dev "$ncm" nodad || exit 1
+python3 -m http.server 8765 --bind "fe80::1%$ncm" --directory /path/to/build/wifi
 ```
 
-macOS 会为新接口分配名称并保存。待接口出现后，在 macOS 中以 root 执行以下命令，按设备端 MAC 选择接口，等 IPv4 地址生效后下载文件。
+macOS 会自动配置链路本地地址。按设备端 MAC 找到 NCM 接口，用该接口下载文件。
 
 ```sh
 ncm=$(/sbin/ifconfig -a | awk '/^[^[:space:]]/ {n=$1; sub(/:$/, "", n)} /ether 02:50:49:41:4e:02/ {print n; exit}')
 test -n "$ncm" || exit 1
-/usr/sbin/ipconfig set "$ncm" MANUAL 192.0.2.2 255.255.255.0 || exit 1
-until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1; done
-/usr/bin/curl --noproxy '*' --interface 192.0.2.2 -fS http://192.0.2.1:8765/install.tar -o /private/tmp/wifi-install.tar
+/usr/bin/curl --noproxy '*' --interface "$ncm" -fS "http://[fe80::1%25${ncm}]:8765/install.tar" -o /private/tmp/wifi-install.tar
+```
+
+传输结束后，在 Linux 主机按 Ctrl-C 停止服务，在同一终端删除临时地址并恢复原有的 NetworkManager 管理状态。
+
+```sh
+sudo ip -6 addr del fe80::1/64 dev "$ncm"
+if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 ```
 
 ### 内置扬声器固件
@@ -167,3 +174,7 @@ until /sbin/ifconfig "$ncm" | /usr/bin/grep -q 'inet 192\.0\.2\.2 '; do sleep 1;
 ## 背光标定
 
 Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存器映射。构建自动生成匹配表，默认接入系统亮度调节和显示电源事件，无须从用户设备提取。表内 nits 为厂商标定，使用完整 2048 档范围；绝对出光亮度随面板而异。来源与哈希见 `pins/backlight.lock.toml`。
+
+## 键盘盖
+
+桌面构建自动包含键盘盖驱动及其共享 ADSP 依赖。键盘盖自身的 MCU 固件保留在外设中，无须用户提取或另外刷写；ADSP 通用固件已随仓提供。升级已有 Data 时，按上面的内置扬声器固件说明安装同一组 ADSP 文件即可。驱动处理固件服务启动、键盘连接与控制应答，系统可直接使用键盘、媒体键、Caps 状态及基础触控板。

@@ -136,6 +136,26 @@ def usb_version():
     return state.hexdigest()
 
 
+def keyboard_version(output):
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['keyboard']
+    state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
+    state.update(audio_tools()['compiler_inputs']())
+    directory = REPO / 'drivers/board/erhai/keyboard'
+    files = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json'))
+    for path in [REPO / 'pins/keyboard.lock.toml', *files]:
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    pins = tomllib.loads((REPO / 'pins/keyboard.lock.toml').read_text())['native']
+    for member in ('package/PianoWifi/WifiHw.h', 'package/PianoWifi/WifiSmmuWindow.h'):
+        header = output / 'audio/source' / member
+        if not header.is_file():
+            return None
+        data = header.read_bytes()
+        if hashlib.sha256(data).hexdigest() != pins['sha256'][member]:
+            return None
+        state.update(member.encode() + b'\0' + data + b'\0')
+    return state.hexdigest()
+
+
 def backlight_version():
     spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['backlight']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
@@ -229,12 +249,20 @@ def collection(output, inputs, persistent):
     build_audio = not audio_stamp.is_file() or audio_stamp.read_text() != audio_version
     power_stamp = objects / 'power-inputs.sha256'
     power = power_version(output)
-    if build_audio or not power_stamp.is_file() or power_stamp.read_text() != power:
+    keyboard = keyboard_version(output)
+    if build_audio or keyboard is None or not power_stamp.is_file() or power_stamp.read_text() != power:
         # Regenerate build-owned files from the pin before deciding which objects can be reused.
         audio['stage'](output, inputs, checkout)
         power = power_version(output)
+        keyboard = keyboard_version(output)
+        if keyboard is None:
+            sys.exit('The pinned audio source does not match the keyboard SMMU headers')
         if power is None:
             sys.exit('The pinned audio source is missing a required power driver header')
+    keyboard_stamp = objects / 'keyboard-inputs.sha256'
+    if not keyboard_stamp.is_file() or keyboard_stamp.read_text() != keyboard:
+        in_container(output, image, '/project/drivers/board/erhai/keyboard/compile.py')
+        keyboard_stamp.write_text(keyboard)
     if build_audio:
         in_container(output, image, '/project/drivers/soc/audio/compile.py')
         in_container(output, image, '/project/drivers/soc/audio-output/compile.py')
@@ -243,7 +271,7 @@ def collection(output, inputs, persistent):
         in_container(output, image, '/project/drivers/soc/power/compile.py')
         power_stamp.write_text(power)
     in_container(output, image, 'collection.py', *mode)
-    if storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting or usb_version() != usb:
+    if keyboard_version(output) != keyboard or storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting or usb_version() != usb:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
@@ -253,6 +281,7 @@ def collection(output, inputs, persistent):
     (output / (name + '.backlight-version')).write_text(lighting)
     (output / (name + '.audio-version')).write_text(audio_version)
     (output / (name + '.power-version')).write_text(power)
+    (output / (name + '.keyboard-version')).write_text(keyboard)
 
 
 def update_kernel(output, inputs):
@@ -663,10 +692,12 @@ def main():
         gpu_stamp = (output / name).with_suffix('.gpu-version')
         lighting_stamp = (output / name).with_suffix('.backlight-version')
         power_stamp = (output / name).with_suffix('.power-version')
+        keyboard_stamp = (output / name).with_suffix('.keyboard-version')
         if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
                 or not usb_stamp.is_file() or usb_stamp.read_text() != usb_version()
                 or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
                 or not audio_stamp.is_file() or audio_stamp.read_text() != audio_tools()['version']()
+                or not keyboard_stamp.is_file() or keyboard_stamp.read_text() != keyboard_version(output)
                 or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)
                 or not lighting_stamp.is_file() or lighting_stamp.read_text() != backlight_version()
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):

@@ -200,3 +200,12 @@ USB Ethernet transmit flow control
   BSD-2-Clause-Patent. tools/build-support/usb-output-queue.patch imports the
   transmit queue, link lifecycle and host model from package/PianoDwc3 at this
   revision onto the existing USB driver. See pins/usb-network.lock.toml.
+
+Erhai keyboard cover
+  The frame codec, GPIO power and half-duplex direction, attach and heartbeat
+  handling, key mappings and touch contact formats follow the GPL-2.0-only
+  oneplus-pogo-keyboard.c in linux-sm8750. The GENI SE-DMA UART follows qcom_geni_serial.c and
+  qcom-geni-se.c in the same Linux tree. The clock/line setup, stage-1 context
+  programmer and HID interface reuse Leo Zhang's PianoBluetooth, PianoWifi and
+  PianoKeyboard (BSD-2-Clause-Patent). pins/keyboard.lock.toml lists all source
+  revisions, original paths and digests.

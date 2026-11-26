@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pogo attach, echo/reply, version, LEDs and report formats follow the Erhai
+// Linux keyboard driver at 658c139dd9f3f51acd019545febb65f7a7956be2.
+// The standard IOHIDDevice publication/report pattern follows PianoKeyboard
+// (UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119).
+#include "PogoProtocol.h"
+#include "HidReports.h"
+#include "KeyboardUart.h"
+#include "ChargerService.h"
+#include <IOKit/IOService.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/hid/IOHIDDevice.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+
+namespace {
+using erhaiwire::little16;
+struct Pending {
+    uint8_t command,sub,payload[255]; unsigned length; uint16_t crc;
+    bool echo,reply;
+    uint8_t wire[32],failure[32];
+    unsigned size,matched,longest;
+    void observe(uint8_t byte) {
+        if(!size)return;
+        while(matched && wire[matched]!=byte)matched=failure[matched-1];
+        if(wire[matched]==byte)++matched;
+        if(matched>longest)longest=matched;
+        if(matched==size)matched=failure[matched-1];
+    }
+};
+struct ControlReceipt {
+    unsigned powerCycle, powerMs, txId, txMs;
+    unsigned command, length, lastCommand, waiting, matched;
+    int sub, state, result;
+};
+struct CapsTransfer {
+    unsigned tx;
+    uint64_t generation;
+    unsigned heartbeat;
+    bool target,output;
+    int previous;
+};
+struct CapsReceipt {
+    unsigned tx;
+    uint64_t generation;
+    unsigned heartbeat;
+    bool value;
+};
+struct Session {
+    IOService *owner;
+    erhaiwire::Parser parser;
+    erhaiwire::KeyState keys;
+    erhaiwire::PointerState pointer;
+    uint8_t lastKeys[9],lastMedia[5];
+    Pending pending;
+    bool synced,heartbeat,restarted,online,capsSeen;
+    unsigned frames,syncs,heartbeats,keyPackets,touchPackets,reports,echoes,replies,attachments;
+    unsigned rxBytes,failedReports,ledEchoes,ledFailures,powerCycles;
+    unsigned hostFrames,unmatchedHost,passthroughFrames,versionFrames,generalFrames,awakeFrames,otherFrames,txAttempts,txCompleted;
+    ControlReceipt control[6];
+    unsigned receipts, publishedReceipts, lastCommand;
+    uint64_t powerOn, txStarted;
+    bool traceTransfers,versionObserved,ledObserved;
+    bool knownVersion,knownAwake,businessEcho;
+    unsigned controlTxFailures,controlEchoTimeouts,controlReplyTimeouts;
+    erhaicharger::State charger;
+    CapsTransfer sent,echoed;
+    CapsReceipt fresh,changed;
+    bool awaitHeartbeat,awaitChange;
+    uint64_t lastRx;
+};
+Session session;
+// Publish the output generation and its bit together, including concurrent HID callers.
+uint64_t requestedCaps;
+uint64_t capsRequest(){return __atomic_load_n(&requestedCaps,__ATOMIC_ACQUIRE);}
+void ledOutput(unsigned value) {
+    uint64_t old=capsRequest(),next;
+    do {next=((old>>1)+1)*2+((value>>1)&1);}
+    while(!__atomic_compare_exchange_n(&requestedCaps,&old,next,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED));
+    erhaiuart::notify();
+}
+}
+class ErhaiCoverHID : public IOHIDDevice {
+    OSDeclareDefaultStructors(ErhaiCoverHID);
+public:
+    bool pointer;
+    IOReturn newReportDescriptor(IOMemoryDescriptor **desc) const override {
+        using namespace erhaikbd;
+        const uint8_t *data=pointer?pointerReportDescriptor.bytes:kKeyboardDescriptor;
+        *desc=IOBufferMemoryDescriptor::withBytes(data,pointer?pointerReportDescriptor.length:sizeof(kKeyboardDescriptor),kIODirectionNone);
+        return *desc?kIOReturnSuccess:kIOReturnNoMemory;
+    }
+    OSString *newTransportString() const override {return OSString::withCString("Serial");}
+    OSString *newManufacturerString() const override {return OSString::withCString("OnePlus");}
+    OSString *newProductString() const override {return OSString::withCString(pointer?"OnePlus Pad 2 Pro Keyboard Touchpad":"OnePlus Pad 2 Pro Keyboard");}
+    OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0x22d9,32);}
+    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(0x3869,32);}
+    OSNumber *newLocationIDNumber() const override {return OSNumber::withNumber(0x880000u+unsigned(pointer),32);}
+    OSNumber *newPrimaryUsagePageNumber() const override {return OSNumber::withNumber(1,32);}
+    OSNumber *newPrimaryUsageNumber() const override {return OSNumber::withNumber(pointer?2:6,32);}
+    IOReturn setReport(IOMemoryDescriptor *report,IOHIDReportType type,IOOptionBits options) override {
+        if(pointer || type!=kIOHIDReportTypeOutput || !report) return kIOReturnUnsupported;
+        uint8_t data[2]={};
+        const auto n=report->readBytes(0,data,sizeof(data));
+        if(n==2 && data[0]==5) ledOutput(data[1]);
+        else if(n==1 && (options&255)==5) ledOutput(data[0]);
+        else return kIOReturnUnsupported;
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(ErhaiCoverHID,IOHIDDevice)
+namespace {
+ErhaiCoverHID *devices[2];
+void phase(const char *name) {
+    session.owner->setProperty("CoverPhase",name);
+}
+void count(const char *name,uint64_t v){session.owner->setProperty(name,v,64);}
+void counts() {
+    erhaiuart::publishDma(session.owner);
+    count("CoverPowerCycles",session.powerCycles);count("RxBytes",session.rxBytes);count("ValidFrames",session.frames);count("CrcErrors",session.parser.crcErrors);
+    count("TXAttempts",session.txAttempts);count("TXCompleted",session.txCompleted);
+    count("HostAddressFrames",session.hostFrames);count("UnmatchedHostFrames",session.unmatchedHost);
+    count("RemoteVersionFrames",session.versionFrames);count("RemoteAwakeFrames",session.awakeFrames);
+    count("RemoteGeneralFrames",session.generalFrames);count("RemotePassthroughFrames",session.passthroughFrames);
+    count("RemoteOtherFrames",session.otherFrames);
+    count("BadTrailers",session.parser.badTail);count("SyncPackets",session.syncs);count("Heartbeats",session.heartbeats);
+    count("ControlTXFailures",session.controlTxFailures);count("ControlEchoTimeouts",session.controlEchoTimeouts);
+    count("ControlReplyTimeouts",session.controlReplyTimeouts);
+    count("CommandEchoes",session.echoes);count("CommandReplies",session.replies);count("KeyboardReports",session.keyPackets);
+    count("TouchpadReports",session.touchPackets);count("DeliveredHIDReports",session.reports);
+    count("CapsLedEchoes",session.ledEchoes);count("CapsLedFailures",session.ledFailures);
+    count("FailedHIDReports",session.failedReports);count("UARTInterrupts",erhaiuart::irqCount());
+    const uint64_t request=capsRequest();
+    count("CapsRequestGeneration",request>>1);count("CapsRequested",request&1);
+    char caps[144];
+    auto publishTransfer=[&](const char *name,const CapsTransfer &c){
+        snprintf(caps,sizeof(caps),"tx=%u gen=%llu target=%u source=%s prior-heartbeat=%u prior-bit=%d",
+                 c.tx,(unsigned long long)c.generation,c.target,c.output?"HID":"heartbeat",c.heartbeat,c.previous);
+        if(c.tx)session.owner->setProperty(name,caps);else session.owner->removeProperty(name);
+    };
+    auto publishReceipt=[&](const char *name,const CapsReceipt &r){
+        snprintf(caps,sizeof(caps),"tx=%u gen=%llu heartbeat=%u bit=%u",r.tx,(unsigned long long)r.generation,r.heartbeat,r.value);
+        if(r.tx)session.owner->setProperty(name,caps);else session.owner->removeProperty(name);
+    };
+    publishTransfer("CapsSent",session.sent);publishTransfer("CapsEcho",session.echoed);
+    publishReceipt("CapsHeartbeatAfterTX",session.fresh);publishReceipt("CapsHeartbeatChange",session.changed);
+    if(session.heartbeat)count("CapsHeartbeatBit",session.capsSeen);
+    else session.owner->removeProperty("CapsHeartbeatBit");
+    const auto irq=erhaiuart::rxIrqs();
+    count("RxIRQStatusBits",irq.statusBits);count("RxIRQErrorBits",irq.errorBits);
+    count("RxIRQErrorReads",irq.errorReads);count("RxFIFOOverrunReads",irq.overrunReads);
+    while(session.publishedReceipts<session.receipts) {
+        const auto &r=session.control[session.publishedReceipts++];
+        char key[32], line[224];
+        snprintf(key,sizeof(key),"ControlRX%u",session.publishedReceipts);
+        snprintf(line,sizeof(line),"power=%u +%ums cmd=%#x sub=%d len=%u state=%d result=%d last-tx=%u/%#x +%ums pending=%#x matched=%u",
+                 r.powerCycle,r.powerMs,r.command,r.sub,r.length,r.state,r.result,
+                 r.txId,r.lastCommand,r.txMs,r.waiting,r.matched);
+        session.owner->setProperty(key,line);
+    }
+}
+void deliver(unsigned which,const uint8_t *data,unsigned length) {
+    if(!devices[which])return;
+    auto *r=IOBufferMemoryDescriptor::withBytes(data,length,kIODirectionNone);
+    if(r && devices[which]->handleReport(r)==kIOReturnSuccess)++session.reports;
+    else ++session.failedReports;
+    if(r)r->release();
+}
+void sendKeys() {
+    uint8_t k[9],m[5];session.keys.reports(k,m);
+    if(memcmp(k,session.lastKeys,sizeof(k))){deliver(0,k,sizeof(k));memcpy(session.lastKeys,k,sizeof(k));}
+    if(memcmp(m,session.lastMedia,sizeof(m))){deliver(0,m,sizeof(m));memcpy(session.lastMedia,m,sizeof(m));}
+}
+void releaseInput() {
+    session.keys={};sendKeys();
+    if(session.pointer.buttons){uint8_t out[7]={};deliver(1,out,sizeof(out));}
+    session.pointer.release();
+}
+void removeHids() {
+    releaseInput();
+    for(auto &h:devices) if(h){h->terminate(kIOServiceSynchronous);h->release();h=nullptr;}
+    session.online=false;
+}
+bool publishHids() {
+    for(unsigned i=0;i<2;++i){
+        ErhaiCoverHID *h=new ErhaiCoverHID;
+        if(!h || !h->init()){if(h)h->release();removeHids();return false;}
+        h->pointer=i!=0;
+        h->setProperty("Built-In",kOSBooleanTrue);
+        if(!h->attach(session.owner)){h->release();removeHids();return false;}
+        if(!h->start(session.owner)){h->detach(session.owner);h->release();removeHids();return false;}
+        devices[i]=h;
+    }
+    session.online=true;++session.attachments;
+    count("CoverAttachments",session.attachments);
+    phase("HID published");return true;
+}
+void frame(const uint8_t *f) {
+    const unsigned cmd=f[3],n=f[4];const uint8_t *d=f+5;
+    Pending &p=session.pending;
+    if(f[1]==erhaiwire::host && f[2]==erhaiwire::cover) {
+        ++session.hostFrames;
+        if(p.command==cmd && p.crc==(unsigned(d[n])<<8|d[n+1])) {
+            if(!p.echo)++session.echoes;
+            p.echo=true;
+        } else ++session.unmatchedHost;
+        return;
+    }
+    if(f[1]!=erhaiwire::cover || f[2]!=erhaiwire::host)return;
+    ++session.frames; session.lastRx=erhaiuart::milliseconds();
+    const bool matches=p.command && cmd==unsigned(p.command)+1 && n && d[0]==p.sub;
+    if(cmd==0x39 || cmd==0x3b) {
+        if(cmd==0x39) {
+            ++session.passthroughFrames;
+            if(n && d[0]==8)++session.versionFrames;
+        } else ++session.generalFrames;
+        const bool lcdState=cmd==0x3b && n==4 && d[0]==2 && d[1]==2;
+        if(lcdState && d[2]==0 && d[3]==1)++session.awakeFrames;
+        // Record only the control header and the documented LCD result.
+        // The worker publishes the snapshots after releasing the serial bus.
+        if(session.traceTransfers && session.receipts<sizeof(session.control)/sizeof(session.control[0])) {
+            auto &r=session.control[session.receipts++];
+            r.powerCycle=session.powerCycles;r.powerMs=unsigned(session.lastRx-session.powerOn);
+            r.command=cmd;r.sub=n?int(d[0]):-1;r.length=n;
+            r.state=lcdState?int(d[2]):-1;r.result=lcdState?int(d[3]):-1;
+            r.lastCommand=session.lastCommand;r.txId=r.lastCommand?session.txAttempts:0;
+            r.txMs=r.lastCommand?unsigned(session.lastRx-session.txStarted):0;
+            r.waiting=p.command;r.matched=matches;
+        }
+    } else if(cmd!=0x2f && cmd!=1 && cmd!=2 && cmd!=3)++session.otherFrames;
+    if(matches){
+        if(!p.reply)++session.replies;
+        p.reply=true;p.length=n;memcpy(p.payload,d,n);
+    }
+    if(cmd==0x2f && n>=3 && d[1]==2 && (d[0]==1 || d[0]==5)) {
+        ++session.syncs;
+        if(!session.synced) {
+            session.synced=true;session.owner->setProperty("CoverConnected",kOSBooleanTrue);
+            count("CoverSyncUptimeMS",session.lastRx);
+            if(!session.charger.ready)session.owner->setProperty("CoverControlPhase","waiting for ADSP charger domain");
+            // Publish before processing the next frame in the same RX completion.
+            if(!publishHids())phase("HID publication failed");
+        }
+        if(d[0]==1 && session.heartbeat){
+            session.restarted=true;session.heartbeat=false;
+            session.awaitHeartbeat=session.awaitChange=false;releaseInput();
+        }
+        if(d[0]==5){
+            session.heartbeat=true;++session.heartbeats;session.capsSeen=d[2]&1;
+            if(session.awaitHeartbeat || (session.awaitChange && session.capsSeen==session.sent.target)) {
+                const CapsReceipt r={session.sent.tx,session.sent.generation,session.heartbeats,session.capsSeen};
+                if(session.awaitHeartbeat){session.fresh=r;session.awaitHeartbeat=false;}
+                if(session.awaitChange && session.capsSeen==session.sent.target){
+                    session.changed=r;session.awaitChange=false;
+                }
+            }
+            if(session.pointer.active || session.pointer.buttons) {
+                if(session.pointer.buttons){uint8_t out[7]={};deliver(1,out,sizeof(out));}
+                session.pointer.release();
+            }
+        }
+        return;
+    }
+    if(!session.online)return;
+    if(cmd==1 && n>=8){++session.keyPackets;session.keys.keyboard(d);sendKeys();}
+    else if(cmd==2 && n>=4){++session.keyPackets;session.keys.consumer(d);sendKeys();}
+    else if(cmd==3 && n>=2){
+        ++session.touchPackets;uint8_t out[7]={};
+        if(session.pointer.update(d,n,out))deliver(1,out,sizeof(out));
+    }
+}
+void drain() {
+    uint8_t scratch[256];unsigned n;
+    while((n=erhaiuart::read(scratch,sizeof(scratch)))!=0){
+        session.rxBytes+=n;
+        for(unsigned i=0;i<n;++i) {
+            if(session.traceTransfers && session.pending.command)session.pending.observe(scratch[i]);
+            if(session.parser.push(scratch[i]))frame(session.parser.frame);
+        }
+    }
+}
+enum class Result { okay, tx, echo, reply, unavailable };
+Result transfer(uint8_t cmd,const uint8_t *data,unsigned n,bool reply,const CapsTransfer *caps=nullptr) {
+    if(session.restarted || !session.synced || !erhaicharger::stillReady(session.charger))return Result::unavailable;
+    if(caps){
+        session.sent=*caps;
+        session.awaitHeartbeat=session.awaitChange=false;
+    }
+    Pending &p=session.pending;
+    p={};p.command=cmd;p.sub=data[0];
+    const unsigned bytes=erhaiwire::emit(p.wire,cmd,data,n,p.crc);
+    const bool firstVersion=session.traceTransfers && cmd==0x38 && !session.versionObserved;
+    const bool led=cmd==0x20 && data[0]==0x0d;
+    const bool sampleLed=session.traceTransfers && led && !session.ledObserved;
+    const bool observe=firstVersion || sampleLed;
+    if(observe) {
+        if(firstVersion)session.versionObserved=true;
+        p.size=bytes;
+        for(unsigned i=1, prefix=0;i<bytes;++i) {
+            while(prefix && p.wire[i]!=p.wire[prefix])prefix=p.failure[prefix-1];
+            if(p.wire[i]==p.wire[prefix])++prefix;
+            p.failure[i]=uint8_t(prefix);
+        }
+    }
+    const unsigned before=session.rxBytes;
+    erhaiuart::TxObservation snapshot={};
+    const auto rxIrqBefore=observe?erhaiuart::rxIrqs():erhaiuart::RxIrqObservation{};
+    session.lastCommand=cmd;session.txStarted=erhaiuart::milliseconds();
+    if(cmd==0x38 && !session.owner->getProperty("FirstControlUptimeMS"))count("FirstControlUptimeMS",session.txStarted);
+    ++session.txAttempts;
+    const uint64_t request=session.traceTransfers?capsRequest():0;
+    const unsigned startHeartbeat=session.heartbeats;
+    const int startBit=session.heartbeat?int(session.capsSeen):-1;
+    bool txDone=bytes && erhaiuart::send(p.wire,bytes,drain,observe?&snapshot:nullptr);
+    if(txDone)++session.txCompleted;
+    if(led && txDone && !session.restarted) {
+        session.awaitHeartbeat=true;
+        session.awaitChange=session.sent.previous>=0 && session.sent.previous!=int(session.sent.target);
+    }
+    const unsigned during=session.rxBytes-before;
+    auto finish=[&](Result result) {
+        p.command=0;
+        if(!led) {
+            if(result==Result::tx)++session.controlTxFailures;
+            if(result==Result::echo)++session.controlEchoTimeouts;
+            if(result==Result::reply)++session.controlReplyTimeouts;
+        }
+        if(!session.traceTransfers)return result;
+        char line[256],key[48];
+        if(session.txAttempts<=8) {
+            snprintf(key,sizeof(key),"CoverTX%u",session.txAttempts);
+            snprintf(line,sizeof(line),"power=%u +%ums cmd=%#x sub=%#x rc=%u rx=%u echo=%u reply=%u led-gen=%llu target=%u source=%s heartbeat=%u/%d",
+                     session.powerCycles,unsigned(session.txStarted-session.powerOn),cmd,data[0],unsigned(result),
+                     session.rxBytes-before,p.echo,p.reply,(unsigned long long)(led?session.sent.generation:request>>1),
+                     led?unsigned(session.sent.target):unsigned(request&1),led?(session.sent.output?"HID":"heartbeat"):"none",
+                     startHeartbeat,startBit);
+            session.owner->setProperty(key,line);
+        }
+        if(firstVersion || (sampleLed && result==Result::okay)) {
+            if(sampleLed)session.ledObserved=true;
+            auto store=[&](const char *field){
+                snprintf(key,sizeof(key),"%s%s",firstVersion?"FirstVersion":"FirstLedEcho",field);
+                session.owner->setProperty(key,line);
+            };
+            snprintf(line,sizeof(line),"rc=%u requested=%u wrote=%u done=%u us=%u irq-before=%#x irq-done=%#x status=%#x cmd=%#x gp=%u fifo=%#x ios=%#x",
+                     unsigned(result),bytes,snapshot.bytes,snapshot.done,snapshot.elapsedUs,snapshot.irqAfterClear,snapshot.irqAtEnd,
+                     snapshot.geniStatus,snapshot.command,snapshot.gpLength,snapshot.fifo,snapshot.ios);
+            store("TX");
+            snprintf(line,sizeof(line),"TX2=%#x RX3=%#x DIR83=%#x SUP85=%#x dir-io=%x/%x/%x macro=%#x out=%#x cfg=%#x word=%u pack=%#x/%#x",
+                     snapshot.txCtl,snapshot.rxCtl,snapshot.directionCtl,snapshot.supplyCtl,snapshot.directionBefore,
+                     snapshot.directionHigh,snapshot.directionLow,snapshot.ioMacro,snapshot.outputControl,snapshot.txCfg,
+                     snapshot.wordLength,snapshot.pack0,snapshot.pack1);
+            store("Pins");
+            snprintf(line,sizeof(line),"dma-status=%#x dma-done=%u len-in=%u line-done=%u gp=%u",snapshot.dmaStatus,
+                     snapshot.dmaDone,snapshot.dmaLenIn,snapshot.done,snapshot.gpLength);
+            store("DMA");
+            snprintf(line,sizeof(line),"high-to-cmd=%u high-to-dma=%u done-to-low=%u first=%u last=%u max-gap=%u us TX2-low/high/edges=%u/%u/%u RX3-low/high/edges=%u/%u/%u",
+                     snapshot.highToCmdUs,snapshot.highToDmaUs,snapshot.doneToLowUs,snapshot.padFirstUs,
+                     snapshot.padLastUs,snapshot.padMaxGapUs,snapshot.txPad.low,snapshot.txPad.high,
+                     snapshot.txPad.changes,snapshot.rxPad.low,snapshot.rxPad.high,snapshot.rxPad.changes);
+            store("PadActivity");
+            snprintf(line,sizeof(line),"DIR83-input-low/high/edges=%u/%u/%u output-latch-low=%u ctl-first/last/changes=%#x/%#x/%u",
+                     snapshot.directionPad.low,snapshot.directionPad.high,snapshot.directionPad.changes,
+                     snapshot.directionLatchLow,snapshot.dirConfigs.first,snapshot.dirConfigs.last,snapshot.dirConfigs.changes);
+            store("Direction");
+            snprintf(line,sizeof(line),"SUP85-input-low/high/edges=%u/%u/%u output-latch-low=%u ctl-first/last/changes=%#x/%#x/%u",
+                     snapshot.supplyPad.low,snapshot.supplyPad.high,snapshot.supplyPad.changes,
+                     snapshot.supplyLatchLow,snapshot.supplyConfigs.first,snapshot.supplyConfigs.last,snapshot.supplyConfigs.changes);
+            store("Supply");
+            const auto irq=erhaiuart::rxIrqs();
+            snprintf(line,sizeof(line),"force-default=%#x clk-ctrl-ro=%#x cgc=%#x loopback=%#x manual-rfr=%#x s-irq-en=%#x errors-before/after=%#x/%#x new-error-reads=%u new-overrun-reads=%u",
+                     snapshot.forceDefault,snapshot.clkCtrlRo,snapshot.cgc,snapshot.loopback,snapshot.manualRfr,
+                     snapshot.sIrqEnable,rxIrqBefore.errorBits,irq.errorBits,irq.errorReads-rxIrqBefore.errorReads,
+                     irq.overrunReads-rxIrqBefore.overrunReads);
+            store("Engine");
+            snprintf(line,sizeof(line),"rx-during-tx=%u rx-through-completion=%u expected-wire-prefix=%u/%u echo=%u reply=%u",
+                     during,session.rxBytes-before,p.longest,bytes,p.echo,p.reply);
+            store("RX");
+        }
+        return result;
+    };
+    if(!txDone)return finish(Result::tx);
+    const uint64_t echoEnd=erhaiuart::milliseconds()+50;
+    uint64_t replyEnd=0;
+    for(;;){
+        unsigned seen=erhaiuart::generation();drain();
+        const uint64_t now=erhaiuart::milliseconds();
+        if(p.echo){
+            if(!reply || p.reply)return finish(Result::okay);
+            if(!replyEnd)replyEnd=now+100;
+            if(now>=replyEnd)return finish(Result::reply);
+            erhaiuart::wait(seen,unsigned(replyEnd-now));
+        } else {
+            if(now>=echoEnd)return finish(Result::echo);
+            erhaiuart::wait(seen,unsigned(echoEnd-now));
+        }
+    }
+}
+bool version(char (&text)[65]) {
+    const uint8_t query[]={8,1,1};
+    Result res=transfer(0x38,query,sizeof(query),true);
+    const auto &p=session.pending;
+    if(res!=Result::okay || p.length<3 || p.payload[1]<2 || p.payload[1]-1u>p.length-2) {
+        return false;
+    }
+    const unsigned chars=p.payload[1]-1;
+    if(chars>64)return false;
+    for(unsigned i=0;i<chars;++i) {
+        const char c=char(p.payload[i+2]);if(c<32 || c>126)return false;text[i]=c;
+    }
+    text[chars]=0;return true;
+}
+bool awake(unsigned attempts=3) {
+    const uint8_t payload[]={2,1,0};
+    for(unsigned i=0;i<attempts;++i) {
+        Result r=transfer(0x3a,payload,sizeof(payload),true);
+        if(r==Result::reply && i+1<attempts)continue;
+        const auto &p=session.pending;
+        return r==Result::okay && p.length>=4 && p.payload[2]==0 && p.payload[3]==1;
+    }
+    return false;
+}
+void clearControls(const char *state) {
+    session.knownVersion=session.knownAwake=session.businessEcho=false;
+    session.awaitHeartbeat=session.awaitChange=false;
+    session.sent={};session.echoed={};session.fresh={};session.changed={};
+    session.owner->setProperty("CoverControlReady",kOSBooleanFalse);
+    session.owner->setProperty("CoverAwakeConfirmed",kOSBooleanFalse);
+    session.owner->removeProperty("CoverFirmware");
+    session.owner->removeProperty("FirstControlUptimeMS");
+    session.owner->removeProperty("BusinessTransportReadyUptimeMS");
+    session.owner->removeProperty("BusinessTransportReadyTX");
+    session.owner->removeProperty("ControlReadyUptimeMS");
+    session.owner->removeProperty("InitialVersionConfirmed");
+    session.owner->removeProperty("InitialAwakeConfirmed");
+    session.owner->setProperty("CoverControlPhase",state);
+}
+void queryControls(bool afterBusinessEcho=false) {
+    char fw[65]={};
+    bool identified=session.knownVersion || version(fw);
+    const bool awakeConfirmed=session.knownAwake || awake(afterBusinessEcho?1:3);
+    // Preserve the initial handshake on a newly confirmed awake transition.
+    if(!afterBusinessEcho && !identified && awakeConfirmed)identified=version(fw);
+    if(session.restarted || !erhaicharger::stillReady(session.charger))return;
+    if(identified && !session.knownVersion)session.owner->setProperty("CoverFirmware",fw);
+    session.knownVersion=identified;session.knownAwake=awakeConfirmed;
+    if(!afterBusinessEcho) {
+        session.owner->setProperty("InitialVersionConfirmed",identified?kOSBooleanTrue:kOSBooleanFalse);
+        session.owner->setProperty("InitialAwakeConfirmed",awakeConfirmed?kOSBooleanTrue:kOSBooleanFalse);
+    }
+    if(identified && awakeConfirmed)count("ControlReadyUptimeMS",erhaiuart::milliseconds());
+    session.owner->setProperty("CoverAwakeConfirmed",awakeConfirmed?kOSBooleanTrue:kOSBooleanFalse);
+    session.owner->setProperty("CoverControlReady",(identified && awakeConfirmed)?kOSBooleanTrue:kOSBooleanFalse);
+    const char *control=identified?(awakeConfirmed?"ready":"awake acknowledgment missing"):
+        (awakeConfirmed?"version response missing":"version and awake responses missing");
+    session.owner->setProperty("CoverControlPhase",control);
+}
+bool leds(uint64_t generation,bool target,bool output) {
+    const CapsTransfer caps={session.txAttempts+1,generation,session.heartbeats,target,output,session.heartbeat?int(session.capsSeen):-1};
+    const uint8_t command[]={0x0d,4,uint8_t(target),0,0,0};
+    Result result=transfer(0x20,command,sizeof(command),false,&caps);
+    if(result==Result::unavailable)return false;
+    if(result==Result::okay){
+        ++session.ledEchoes;session.echoed=session.sent;
+        // The charger domain admits requests. This independent business echo
+        // establishes that the shared data line is returning host frames.
+        if(!session.businessEcho && !session.restarted && erhaicharger::stillReady(session.charger)){
+            session.businessEcho=true;
+            count("BusinessTransportReadyUptimeMS",erhaiuart::milliseconds());
+            count("BusinessTransportReadyTX",session.sent.tx);
+            if(!session.knownVersion || !session.knownAwake)queryControls(true);
+        }
+    } else ++session.ledFailures;
+    return true;
+}
+void worker(void *,wait_result_t) {
+    if(!erhaiuart::setupPins()){phase("connector registers unavailable");return;}
+    session.owner->setProperty("CoverConnected",kOSBooleanFalse);
+    session.owner->setProperty("ChargerReady",kOSBooleanFalse);
+    bool watching=erhaicharger::subscribe();
+    session.owner->setProperty("ChargerSubscription",watching?kOSBooleanTrue:kOSBooleanFalse);
+    clearControls("disconnected");
+    session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
+    unsigned lows=0,highs=0;
+    uint64_t seenLeds=0;
+    bool recheck=false,lastSense=false,senseKnown=false;
+    bool powered=false,handshakeAttempted=false;
+    uint64_t poweredAt=0,lastStats=0,lastLed=0,rxBefore=0,nextSample=0;
+    phase("waiting for unpowered attach sense");
+    for(;;) {
+        unsigned seen=erhaiuart::generation();uint64_t now=erhaiuart::milliseconds();
+        if(erhaicharger::refresh(session.charger)){
+            handshakeAttempted=false;
+            clearControls(session.charger.ready?"waiting for cover sync":"waiting for ADSP charger domain");
+            session.owner->setProperty("ChargerReady",session.charger.ready?kOSBooleanTrue:kOSBooleanFalse);
+            count("ChargerStateSequence",session.charger.sequence);count("ChargerGeneration",session.charger.generation);
+            count("ChargerStateUptimeMS",session.charger.uptimeMs);
+        }
+        if(!powered){
+            if(now<nextSample){erhaiuart::wait(seen,unsigned(nextSample-now));continue;}
+            const bool low=erhaiuart::detected();
+            if(!senseKnown || low!=lastSense) {
+                session.owner->setProperty("UnpoweredDetectLow",low?kOSBooleanTrue:kOSBooleanFalse);
+                lastSense=low;senseKnown=true;
+            }
+            nextSample=now+(recheck?50:20);
+            if(low){highs=0;if(lows<12)++lows;}
+            else {
+                lows=0;if(highs<20)++highs;
+                if(highs>=(recheck?20u:3u))recheck=false;
+            }
+            if(lows>=(recheck?12u:6u)){
+                ++session.powerCycles;phase("configuring SE0");
+                if(!erhaiuart::start(session.owner)){erhaiuart::stop();phase("UART setup failed");counts();return;}
+                session.parser.reset();session.synced=session.heartbeat=session.restarted=false;
+                session.pending={};session.lastRx=poweredAt=erhaiuart::milliseconds();rxBefore=session.rxBytes;
+                session.powerOn=poweredAt;session.lastCommand=0;
+                handshakeAttempted=false;powered=true;
+                erhaiuart::power(true);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanTrue);phase("powered, receiving sync");
+                continue;
+            }
+            erhaiuart::wait(seen,unsigned(nextSample-now));continue;
+        }
+        drain();now=erhaiuart::milliseconds();
+        if(session.restarted){
+            session.restarted=false;handshakeAttempted=false;clearControls("waiting for ADSP charger domain");
+        }
+        if(session.synced && !handshakeAttempted && session.charger.ready){
+            handshakeAttempted=true;
+            clearControls("querying cover");queryControls();
+            lastLed=0;
+            counts();now=erhaiuart::milliseconds();
+        }
+        if(session.online && session.charger.ready && !session.restarted){
+            const uint64_t request=capsRequest();
+            const uint64_t generation=request>>1;
+            const bool caps=request&1;
+            if(generation!=seenLeds || (session.heartbeat && session.capsSeen!=caps && now-lastLed>=1000)){
+                if(leds(generation,caps,generation!=seenLeds)){seenLeds=generation;lastLed=now;}
+            }
+        }
+        now=erhaiuart::milliseconds();
+        if(now-poweredAt>=2000 && now-session.lastRx>=500){
+            if(session.online)removeHids();
+            session.owner->setProperty("CoverConnected",kOSBooleanFalse);clearControls("disconnected");
+            erhaiuart::power(false);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
+            if(!erhaiuart::stop()){phase("DMA quiescence unconfirmed");counts();return;}
+            powered=false;recheck=true;senseKnown=false;highs=lows=0;
+            count("RXBytesLastPowerCycle",session.rxBytes-rxBefore);counts();
+            phase("waiting for unpowered attach sense");continue;
+        }
+        if(now-lastStats>=1000){counts();lastStats=now;}
+        erhaiuart::wait(seen,50);
+    }
+}
+}
+class ErhaiKeyboard : public IOService {
+    OSDeclareDefaultStructors(ErhaiKeyboard);
+public:
+    bool start(IOService *provider) override {
+        if(!IOService::start(provider) || session.owner)return false;
+        uint32_t trace=0;
+        session.traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;
+        session.owner=this;thread_t t=THREAD_NULL;
+        if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS){session.owner=nullptr;return false;}
+        thread_deallocate(t);retain();registerService();return true;
+    }
+};
+OSDefineMetaClassAndStructors(ErhaiKeyboard,IOService)

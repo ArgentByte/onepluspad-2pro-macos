@@ -26,7 +26,7 @@
 | --- | --- |
 | [pins/](pins/) | 所有外部输入的地址、版本和 SHA-256 |
 | [kernel/](kernel/) | XNU 补丁序列和配置 |
-| [firmware/](firmware/) | 板级 UEFI |
+| [firmware/](firmware/) | 板级 UEFI 与随仓型号通用固件 |
 | [boot/](boot/) | 设备树生成和启动镜像打包 |
 | [boards/](boards/) | 板级参数 |
 | [drivers/](drivers/) | 内核扩展 |
