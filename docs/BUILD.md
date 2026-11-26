@@ -167,9 +167,20 @@ sudo ip -6 addr del fe80::1/64 dev "$ncm"
 if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 ```
 
-### 内置扬声器固件
+### 内置扬声器与 ADSP 固件
 
-桌面构建会从仓内 C.34 成员重组 PAS 签名的 ADSP 和 DTB，将它们写入 Data 的 `/Library/Firmware/ErhaiAudio`。升级现有持久 Data，可单独执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"`，把生成的 `$OUT/audio/install.tar` 放到 macOS，在该系统上以 root 执行 `tar -xf install.tar -C /`，随后使用带音频驱动的内核集合启动。构建时同时校验六个声道使用的 AW88261 音乐配置。WCD9390 双麦通过标准系统音频接口提供 48 kHz 双声道输入，板级路由来自 `board.toml`，不需要额外提取固件。[音频输入清单](../pins/audio.lock.toml)、[双麦来源清单](../pins/audio-input.lock.toml)
+`ErhaiAdsp` 运行时直接通过 `NativeUfs` 跨 LUN 只读加载原厂 `modem_a` 分区中的分段 ADSP/DTB 镜像（零拷贝，不再需要向 Data 卷复制 39 MiB `adsp.mbn`/`adsp_dtb.mbn`）。构建仅打包并校验六个声道的 AW88261 音乐配置；升级现有持久 Data 若只需刷新功放配置，可执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"` 并以 root 解包 `$OUT/audio/install.tar` 到 `/`（旧 `/Library/Firmware/ErhaiAudio/{adsp.mbn,adsp_dtb.mbn}` 可直接删除）。WCD9390 双麦通过标准系统音频接口提供 48 kHz 双声道输入，板级路由来自 `board.toml`，不需要额外提取固件。[音频输入清单](../pins/audio.lock.toml)、[双麦来源清单](../pins/audio-input.lock.toml)
+
+## 蓝牙与待机（WCN7860 / `s2idle`）
+
+桌面构建默认包含 `PianoBluetooth`（直接从原厂 `bluetooth_a` 分区加载 WCN7860 固件）、`PianoPolicy` 及 `s2idle` 系统待机支持（`piano-sleep=1 piano-policy=2 piano-bt=5`）。为已有持久 Data 单独构建内核集合与蓝牙用户态安装包时，传入当前信任缓存：
+
+```sh
+tools/build bluetooth --persistent-data --inputs /path/to/inputs --output /path/to/build \
+  --trust-cache /path/to/current.trustcache
+```
+
+产物为 `kernelcollection-persistent.bin`、`bluetooth/install.tar` 和合并 5 个蓝牙 Mach-O CDHash 的 `bluetooth/bluetooth.trustcache`。在 macOS 上以 root 执行 `/usr/bin/tar -xpf /path/to/install.tar -C /`，下次使用匹配的内核集合与信任缓存启动时由 launchd 自动挂载蓝牙运行视图。并行度默认按 `ERHAI_BUILD_JOBS` 或宿主全部 CPU 核数设置。
 
 ## 背光标定
 

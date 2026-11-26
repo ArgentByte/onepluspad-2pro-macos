@@ -167,9 +167,20 @@ sudo ip -6 addr del fe80::1/64 dev "$ncm"
 if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 ```
 
-### Internal speaker firmware
+### Internal speaker and ADSP firmware
 
-The desktop build assembles the PAS-signed ADSP and its device tree from the included C.34 members and places them in `/Library/Firmware/ErhaiAudio` on Data. To update an existing persistent Data volume, run `tools/build audio --output "$OUT" --inputs "$INPUTS"`, transfer `$OUT/audio/install.tar` to macOS, run `tar -xf install.tar -C /` as root there, then boot the kernel collection containing the audio drivers. The build also checks the AW88261 Music profiles for the six speaker channels. The WCD9390 microphones expose 48 kHz stereo input through the standard system audio interface, with board routing from `board.toml` and no additional firmware extraction. [Audio input manifest](../pins/audio.lock.toml), [microphone source manifest](../pins/audio-input.lock.toml)
+`ErhaiAdsp` loads the split PAS-signed ADSP and DTB images directly from the stock `modem_a` UFS partition at boot through `NativeUfs` (zero copy — the 39 MiB `adsp.mbn`/`adsp_dtb.mbn` files are no longer copied into Data). The audio package only stages and verifies the AW88261 Music profiles for the six speaker channels; to refresh speaker profiles on an existing Data volume, run `tools/build audio --output "$OUT" --inputs "$INPUTS"` and unpack `$OUT/audio/install.tar` as root at `/` (any stale `/Library/Firmware/ErhaiAudio/{adsp.mbn,adsp_dtb.mbn}` may be deleted). The WCD9390 microphones expose 48 kHz stereo input through the standard system audio interface, with board routing from `board.toml` and no additional firmware extraction. [Audio input manifest](../pins/audio.lock.toml), [microphone source manifest](../pins/audio-input.lock.toml)
+
+## Bluetooth and suspend-to-idle (WCN7860 / `s2idle`)
+
+Desktop builds include `PianoBluetooth` (loading WCN7860 firmware directly from the stock `bluetooth_a` partition), `PianoPolicy` and `s2idle` system suspend (`piano-sleep=1 piano-policy=2 piano-bt=5`). To build just the kernel collection and Bluetooth userspace package for an existing persistent Data volume, pass its current trust cache:
+
+```sh
+tools/build bluetooth --persistent-data --inputs /path/to/inputs --output /path/to/build \
+  --trust-cache /path/to/current.trustcache
+```
+
+This produces `kernelcollection-persistent.bin`, `bluetooth/install.tar` and `bluetooth/bluetooth.trustcache` with the five Bluetooth Mach-O CDHashes merged. Unpack on macOS as root with `/usr/bin/tar -xpf /path/to/install.tar -C /`; launchd mounts the verified runtime view automatically on the next boot with the matching kernel collection and trust cache. Build parallelism defaults to `ERHAI_BUILD_JOBS` or all host CPU cores.
 
 ## Backlight calibration
 

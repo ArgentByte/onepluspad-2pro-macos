@@ -32,7 +32,7 @@ def main():
     lock = json.loads((BUILDER / 'configs/env.lock.json').read_text())
     rust = lock['host']['rust']['toolchain']
     os.environ.update(CARGO_HOME=str(GFX / 'cargo'), RUSTUP_HOME=str(GFX / 'rustup'),
-                      MACOS_RUST_TOOLCHAIN=rust, CARGO_BUILD_JOBS='8')
+                      MACOS_RUST_TOOLCHAIN=rust, CARGO_BUILD_JOBS=os.environ.get('JOBS', '8'))
     os.environ['PATH'] = str(GFX / 'cargo/bin') + ':' + os.environ['PATH']
     if not (GFX / 'cargo/bin/rustup').is_file():
         run('/usr/local/bin/rustup-init', '-y', '--no-modify-path', '--profile', 'minimal',

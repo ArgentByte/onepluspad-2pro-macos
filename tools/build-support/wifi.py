@@ -138,10 +138,12 @@ def artifacts(output, inputs, build):
     if not sdk.is_dir() or build['digest'](sdk / 'SDKSettings.json') != sdk_pin['settings_sha256']:
         raise ValueError(f'Supply the pinned macOS SDK at {sdk}')
     image = build['container_image'](inputs, output / 'wifi')
+    jobs = str(max(1, int(os.environ.get('ERHAI_BUILD_JOBS') or os.cpu_count() or 8)))
     subprocess.run(['docker', 'run', '--rm', '--platform', 'linux/amd64', '--network=none',
-                    '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '--user', f'{os.getuid()}:{os.getgid()}',
+                    '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{output}:/build', '-v', f'{PROJECT}:/project:ro', '-v', f'{sdk}:/sdk:ro',
-                    '-e', 'PYTHONDONTWRITEBYTECODE=1', image, 'python3', '/project/tools/build-support/wifi.py'], check=True)
+                    '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', f'JOBS={jobs}', image,
+                    'python3', '/project/tools/build-support/wifi.py'], check=True)
     work = output / 'wifi'
     root = work / 'install'
     fw = root / 'Library/Firmware/WCN7860'
