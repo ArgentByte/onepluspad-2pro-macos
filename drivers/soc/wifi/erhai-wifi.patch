@@ -1740,10 +1740,46 @@ diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/te
  #include "WifiUserControl.h"
  #include "WifiApple80211.h"
  #include <cstdio>
-@@ -7,8 +8,52 @@
+@@ -7,8 +8,89 @@
  using namespace pianowifi::a80211;
  static unsigned failures;
  #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
++
++static void radioCycles()
++{
++  WifiUserControl owner;
++  uint32_t previousOff = owner.read();
++  for (unsigned cycle = 1; cycle <= 4; ++cycle) {
++    const uint32_t off = owner.setPower(false);
++    CHECK(owner.serial(off) == owner.serial(previousOff) + 1);
++    CHECK(owner.setPower(false) == off && owner.radioStop() && !owner.join());
++    CHECK(!owner.radioOffConfirmed(off));
++    if (cycle > 1) {
++      owner.radioOff(previousOff);
++      CHECK(!owner.radioOffConfirmed(previousOff) && !owner.radioOffConfirmed(off));
++      CHECK(owner.pending(off) && owner.radioStop());
++    }
++
++    // The worker captures OFF before checking the physical pins. ON can
++    // arrive before the readback completes without changing this serial.
++    const bool quickOn = cycle % 2 != 0;
++    if (quickOn) {
++      const uint32_t on = owner.setPower(true);
++      CHECK(owner.serial(on) == owner.serial(off) && owner.setPower(true) == on);
++      CHECK(owner.radioStop() && !owner.allowed(on) && !owner.radioOffConfirmed(off));
++    }
++    owner.radioOff(off);
++    CHECK(owner.radioOffConfirmed(off) && !owner.pending(owner.read()));
++    CHECK(owner.power(owner.read()) == quickOn && owner.radioStop() == !quickOn);
++    if (cycle > 1) {
++      owner.radioOff(previousOff);
++      CHECK(owner.radioOffConfirmed(off) && !owner.radioOffConfirmed(previousOff));
++    }
++    CHECK(owner.serial(owner.setPower(true)) == owner.serial(off));
++    CHECK(owner.allowed(owner.read()) && !owner.radioStop());
++    previousOff = off;
++  }
++}
 +
 +static void joinReceipt()
 +{
@@ -1789,11 +1825,12 @@ diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/te
 +
  int main()
  {
++  radioCycles();
 +  joinReceipt();
    WifiUserControl u;
    CHECK(u.allowed(u.read()));
    // Sleep preparation can disconnect without changing logical radio power.
-@@ -52,29 +97,29 @@
+@@ -52,29 +134,29 @@
    u.stopped(idleLeave);
    CHECK(u.allowed(u.read()));
    // SET20 is one attempt per generation. Neither ON, retained profiles, nor
@@ -3167,6 +3204,23 @@ diff -ruN a/package/PianoWifi/WifiUserControl.h b/package/PianoWifi/WifiUserCont
  };
  
  struct WifiUserControl;
+@@ -91,10 +116,13 @@
+   }
+   void stopped(uint32_t w) { __atomic_store_n(&applied, serial(w), __ATOMIC_RELEASE); }
+   // Called after WLAN_EN is low and DMA is disabled. A concurrent new off
+-  // remains pending if it arrived after this snapshot.
++  // remains pending. ON can change the flags of the same cycle.
+   void radioOff(uint32_t w) {
+-    uint32_t old = w;
+-    (void)__atomic_compare_exchange_n(&word, &old, w & ~kCycle, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++    uint32_t current = read();
++    do {
++      if (serial(current) != serial(w)) return;
++    } while (!__atomic_compare_exchange_n(&word, &current, current & ~kCycle, false,
++                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+     stopped(w);
+   }
+ };
 diff -ruN a/package/PianoWifi/WifiWlfw.h b/package/PianoWifi/WifiWlfw.h
 --- a/package/PianoWifi/WifiWlfw.h
 +++ b/package/PianoWifi/WifiWlfw.h
