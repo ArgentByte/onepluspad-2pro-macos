@@ -3,10 +3,14 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
 
 --- a/src/freedreno/vulkan/tu_knl_darwin.cc
 +++ b/src/freedreno/vulkan/tu_knl_darwin.cc
-@@ -19,7 +19,7 @@
+@@ -19,7 +19,11 @@
  #include <notify.h>
  
  #include "NativeAdrenoABI.h"
++static_assert(NativeAdrenoAbiVersion == 2, "Native Adreno wire ABI v2 required");
++static_assert(sizeof(NativeAdrenoAbiParams) == 24, "Native Adreno params layout");
++static_assert(sizeof(NativeAdrenoAbiWaitFence) == 16, "Native Adreno fence layout");
++static_assert(NativeAdrenoAbiMaxBuffers == 128, "Native Adreno submit limit");
 -#include "tu_knl_darwin_virtgpu.h"
 +
  

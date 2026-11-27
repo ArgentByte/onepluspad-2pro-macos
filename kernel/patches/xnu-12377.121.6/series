@@ -91,3 +91,5 @@ local/0089-discontiguous-ddr-and-allocation-check.patch
 local/0090-arm64-configurable-rtc-sdam-and-sleep-wake-gpios.patch
 local/0091-libkern-resolve-virtual-thunks-in-ptmf2ptf.patch
 local/0092-arm64-bound-s2idle-when-piano-reset-after-is-set.patch
+sm8750/k27/0075-k27-user-va-47-bit.patch
+sm8750/k27/0076-k27-export-merged-piano-boot-args.patch

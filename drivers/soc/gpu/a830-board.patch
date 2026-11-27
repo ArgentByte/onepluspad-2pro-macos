@@ -1,6 +1,883 @@
 SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
-Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af
+Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb; adapted to 2438556c77c90c22c7b76e57eb8b40c44b35f1af
 
+--- a/package/PianoA830/adreno830/A830Cp.cpp
++++ b/package/PianoA830/adreno830/A830Cp.cpp
+@@ -439,7 +439,7 @@
+     if(!s)s=read(A830CpStepMeInit,A8XX_RBBM_INT_0_STATUS,&irq);
+     if(s)return s;
+     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+-    const uint32_t shadow=ring_->memptrs()[A830_MEMPTRS_RPTR/4];
++    const uint32_t shadow=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
+     stall_.rptr=rptr;stall_.shadow_rptr=shadow;stall_.rbbm_status=status;stall_.int0_status=irq;
+     *idle=rptr==target && shadow==target && !(status&A8XX_RBBM_STATUS_BUSY_MASK) && !(irq&A8XX_RBBM_INT_0_HANG_DETECT);
+     return kIOReturnSuccess;
+@@ -465,7 +465,8 @@
+         if(s)return s;
+         __atomic_thread_fence(__ATOMIC_ACQUIRE);
+         const volatile uint32_t *memptrs=ring_->memptrs();
+-        const uint32_t shadow=memptrs[A830_MEMPTRS_RPTR/4],bvShadow=memptrs[A830_MEMPTRS_BV_RPTR/4];
++        const uint32_t shadow=__atomic_load_n(&memptrs[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
++        const uint32_t bvShadow=__atomic_load_n(&memptrs[A830_MEMPTRS_BV_RPTR/4],__ATOMIC_RELAXED);
+         stall_.rptr=rptr;stall_.bv_rptr=bv;stall_.shadow_rptr=shadow;stall_.shadow_bv_rptr=bvShadow;
+         if(rptr>=words || shadow>=words)
+             return fail(step,A830ReasonUnexpectedState,A8XX_CP_RB_RPTR,rptr|uint64_t(shadow)<<32,words,kIOReturnIOError);
+@@ -602,7 +603,8 @@
+     }
+     if(ring_->attached()) {
+         __atomic_thread_fence(__ATOMIC_ACQUIRE);
+-        d.shadow_rptr=ring_->memptrs()[A830_MEMPTRS_RPTR/4];d.shadow_bv_rptr=ring_->memptrs()[A830_MEMPTRS_BV_RPTR/4];
++        d.shadow_rptr=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
++        d.shadow_bv_rptr=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_BV_RPTR/4],__ATOMIC_RELAXED);
+     }
+     const uint32_t pipes[2]={A8XX_PIPE_BR,A8XX_PIPE_BV};
+     for(unsigned p=0;p<2;++p) {
+@@ -792,7 +794,7 @@
+     *progress={};
+     if(!attached_ || !ring_->attached())return kIOReturnNotReady;
+     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+-    progress->fence=ring_->memptrs()[A830_MEMPTRS_FENCE/4];
++    progress->fence=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_FENCE/4],__ATOMIC_ACQUIRE);
+     IOReturn s=read(A830CpStepNonctxt,A8XX_CP_RB_RPTR,&progress->rptr);
+     if(!s)s=read(A830CpStepNonctxt,A8XX_CP_RB_RPTR_BV,&progress->bv_rptr);
+     if(s)return s;
+--- a/package/PianoA830/adreno830/Adreno830Start.cpp
++++ b/package/PianoA830/adreno830/Adreno830Start.cpp
+@@ -332,9 +332,6 @@
+      * (NativeAdrenoSandboxGrantList, NativeAdrenoPublish.h, the poster extensions among them). No Apple device identity is claimed. */
+     accelerator->setProperty("MetalPluginName","NativeAdrenoMetal");
+     accelerator->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice");
+-    accelerator->setProperty("NativeSandboxGrantProcess",NativeAdrenoSandboxGrantList);
+-    /* Every process's open, with the optional zzwc-native-adreno-sandbox-grant-all.patch (inert without it; NativeAdrenoPublish.h). */
+-    if(NativeAdrenoSandboxGrantAll)accelerator->setProperty("NativeSandboxGrantAll",kOSBooleanTrue);
+     metalAccelerator=accelerator;
+     report->step=4;
+     return kIOReturnSuccess;
+@@ -1027,7 +1024,7 @@
+         board->irq_smmu_global,board->irq_smmu_cb[0],board->irq_smmu_cb[1],board->irq_smmu_cb[2],board->irq_smmu_cb[3],
+         board->irq_scm_waitq};
+     for(unsigned i=0;i<Adreno830BoardIrqCount;++i)
+-        if(!spi(irqs[i]))return refuse(failure,uint16_t(A830S0StepIrq+i),A830ReasonArgument,i,irqs[i]);
++        if(!(i == Adreno830BoardIrqCount - 1 && irqs[i] == 0) && !spi(irqs[i]))return refuse(failure,uint16_t(A830S0StepIrq+i),A830ReasonArgument,i,irqs[i]);
+     /* Three distinct streams on three distinct stream-match slots; the GPU and GMU contexts on different banks. */
+     const bool streams=board->sid_gpu!=board->sid_lpac && board->sid_gpu!=board->sid_gmu && board->sid_lpac!=board->sid_gmu &&
+         board->slot_gpu!=board->slot_lpac && board->slot_gpu!=board->slot_gmu && board->slot_lpac!=board->slot_gmu &&
+@@ -1312,7 +1309,7 @@
+     Sm8750SmcResult info={};
+     if(Sm8750ScmWaitqInfo(&d->scm,&queues,&intid,&info)!=Sm8750ScmOk || intid<32 || intid>=1020)intid=b->irq_scm_waitq;
+     uint32_t readback=0;uint64_t router=0;
+-    const IOReturn attached=spiAttach(intid,true,Sm8750ScmWaitqIrq,&d->scm,&readback,&router);
++    const IOReturn attached=spi(intid) ? spiAttach(intid,true,Sm8750ScmWaitqIrq,&d->scm,&readback,&router) : kIOReturnUnsupported;
+     if(attached==kIOReturnSuccess && (readback&A830IrqReadbackMask)==A830IrqReadbackEdge)Sm8750ScmSetIrqAttached(&d->scm,1);
+     else adreno830_status_irq_off(A830IrqOffScmWaitq);
+     adreno830_status_step(A830S2StepProbe);
+--- a/package/PianoA830/adreno830/NativeAdrenoABI.h
++++ b/package/PianoA830/adreno830/NativeAdrenoABI.h
+@@ -37,16 +37,18 @@
+     uint32_t abi_version;
+     uint32_t input_bits;          /* GPU VA bits below 2^input_bits */
+     uint32_t output_bits;         /* physical address bits */
+-    uint32_t flags;               /* NativeAdrenoParamsHostImport or zero */
++    uint32_t flags;               /* NativeAdrenoParams* */
+     uint64_t max_bo_bytes;
+ };
+ enum {
+-    NativeAdrenoParamsHostImport = 1  /* BoImport pins the caller's own pages (an IOSurface's) as a BO */
++    NativeAdrenoParamsHostImport = 1, /* BoImport pins the caller's own pages (an IOSurface's) as a BO */
++    NativeAdrenoParamsGpuPrivate = 4  /* a qualified R1 tier accepts GPU-private BoAlloc requests */
+ };
++enum { NativeAdrenoBoAllocGpuPrivate = 4 };
+ struct NativeAdrenoAbiBoAlloc {
+     uint64_t bytes;               /* 4KiB multiple, <= max_bo_bytes */
+     uint32_t align_log2;          /* 12..24 */
+-    uint32_t contiguous;          /* 1 requires one raw physical span */
++    uint32_t contiguous;          /* 0 ordinary, 1 contiguous, or NativeAdrenoBoAllocGpuPrivate (no CPU access, import or sharing) */
+ };
+ struct NativeAdrenoAbiBoAllocReply {
+     uint64_t handle;              /* opaque to userspace, nonzero */
+--- a/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
+@@ -7,7 +7,7 @@
+ #include <kern/clock.h>
+ #include <vm/memory_types.h>
+ extern "C" vm_offset_t phystokv(uint64_t pa);
+-extern "C" uint64_t gPhysBase,gPhysSize;   /* the physical range phystokv covers (the kernel's own DRAM); anything else panics in phystokv */
++extern "C" boolean_t pmap_valid_address(uint64_t physical);
+ extern "C" void pmap_set_cache_attributes(ppnum_t pn,unsigned int cacheattr);
+ extern "C" unsigned int pmap_cache_attributes(ppnum_t pn);
+ /* Time and bytes of every CPU cache maintenance pass (the board page shows them per submission), and the pages user BOs made
+@@ -91,11 +91,10 @@
+         if(line>4096) {enable_preemption();return kIOReturnUnsupported;}
+         __asm__ volatile("dsb sy":::"memory");
+         for(unsigned run=0;run<64 && offset<bytes;++run,offset+=4096) {
+-            /* A page outside the kernel's DRAM is device memory (the firmware framebuffer the display hand-off imports): the CPU maps it
+-             * uncached (kIOMapInhibitCache), no cache line of it exists to maintain, and phystokv would panic on it (int-080: illegal PA
+-             * 0xb8000000). */
++            /* XNU tracks each adopted page, including low DRAM outside the main span.
++             * Device framebuffer pages are uncached and have no physical aperture alias. */
+             const uint64_t page=physical+offset;
+-            if(page<gPhysBase || page-gPhysBase>=gPhysSize)continue;
++            if(!pmap_valid_address(page))continue;
+             const vm_offset_t alias=phystokv(page);
+             if(!alias) {__asm__ volatile("dsb sy":::"memory");enable_preemption();return kIOReturnUnsupported;}
+             for(uintptr_t address=alias,end=alias+4096;address<end;address+=line) {
+@@ -110,6 +109,19 @@
+     noteMaintenance(began,bytes);
+     return kIOReturnSuccess;
+ }
++/* Check every span before changing any attribute. A physically contiguous span
++ * can cross a reserved hole even when its first and last addresses are DRAM. */
++static bool managedCacheSpans(const NativeAdrenoPhysicalSpan *spans,size_t count)
++{
++    if(!spans || !count)return false;
++    for(size_t i=0;i<count;++i) {
++        const NativeAdrenoPhysicalSpan &span=spans[i];
++        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes)return false;
++        for(uint64_t offset=0;offset<span.bytes;offset+=4096)
++            if(!pmap_valid_address(span.physical+offset))return false;
++    }
++    return true;
++}
+ /* A user BO's pages become Normal non-cacheable (write-combined) for every CPU mapping the pmap tracks: the kernel's own mapping and each
+  * client view. The views did not get the cache mode their mapping asked for (int-070: Turnip's write-combine view left IB words in a CPU
+  * cache line), but they do take the page's own attribute. That is the Linux msm model for its WC BOs: CPU writes reach DRAM, the GPU's
+@@ -118,29 +130,23 @@
+  * Before the pages go back to the VM they get the default attribute again. */
+ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,size_t count,bool write_combined)
+ {
+-    if(!spans || !count)return kIOReturnBadArgument;
++    if(!managedCacheSpans(spans,count))return kIOReturnBadArgument;
+     uint64_t pages=0;
+     for(size_t i=0;i<count;++i) {
+-        const NativeAdrenoPhysicalSpan &span=spans[i];
+-        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
+-            span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
+-        pages+=span.bytes/4096;
+-    }
+-    for(size_t i=0;i<count;++i)
+         for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096)
+             pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)>>12),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
++        pages+=spans[i].bytes/4096;
++    }
+     if(write_combined)__atomic_fetch_add(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
+     else __atomic_fetch_sub(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
+     return kIOReturnSuccess;
+ }
+ IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *spans,size_t count,uint32_t *reset)
+ {
+-    if(!spans || !count || !reset)return kIOReturnBadArgument;
++    if(!reset || !managedCacheSpans(spans,count))return kIOReturnBadArgument;
+     const uint64_t began=mach_absolute_time();
+     for(size_t i=0;i<count;++i) {
+         const NativeAdrenoPhysicalSpan &span=spans[i];
+-        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
+-            span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
+         for(uint64_t offset=0;offset<span.bytes;offset+=4096) {
+             const ppnum_t pn=(ppnum_t)((span.physical+offset)>>12);
+             /* From the default attribute the pmap also cleans and invalidates the page (pmap_sync_wimg), so lines a cacheable view
+--- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
+@@ -719,20 +719,7 @@
+         *options=kIOMapAnywhere|kIOMapInhibitCache;   /* firmware framebuffer: device memory, never cached by the CPU */
+         return kIOReturnSuccess;
+     }
+-    if(type==NativeAdrenoMailboxType) {
+-        IOLockLock(g.lock);
+-        if(live_ && gMailbox && gMailboxOwner==this) {
+-            gMailbox->retain();
+-            *memory=gMailbox;
+-            *options=kIOMapAnywhere;   /* ordinary cached memory: both sides are CPUs, so it is coherent */
+-            native_adreno_metal_diag.mb_maps=native_adreno_metal_diag.mb_maps+1;
+-            gMailboxMapped=true;
+-            IOLockWakeup(g.lock,&gMailboxDoorbell,false);
+-            status=kIOReturnSuccess;
+-        } else status=kIOReturnNotReady;
+-        IOLockUnlock(g.lock);
+-        return status;
+-    }
++    if(type==NativeAdrenoMailboxType)return kIOReturnUnsupported;
+     if(!lock_)return kIOReturnNotReady;
+     native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;
+     /* [5]: threads inside this function right now (a thread stuck here, on a lock or in a mapping, shows as a non-zero count that stays). */
+@@ -1142,23 +1129,6 @@
+         {&action,0,sizeof(NativeAdrenoAbiBoImport),0,sizeof(NativeAdrenoAbiBoAllocReply)}};
+     native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;
+     if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);
+-    /* Tunnel. The sandbox resolves a filter policy for this class at open time and then admits only the selectors its profile lists,
+-     * so which selector numbers reach this object is decided outside the driver. A tunnel call carries the real ABI method in its
+-     * first eight bytes and may use ANY admitted selector: {magic, method, payload...} in, the method's exact output out. Method
+-     * 0xffffffff is a probe that only proves the selector was admitted. */
+-    if(arguments && arguments->structureInput && arguments->structureInputSize>=8 &&
+-        static_cast<const uint32_t *>(arguments->structureInput)[0]==NativeAdrenoTunnelMagic) {
+-        const uint32_t *header=static_cast<const uint32_t *>(arguments->structureInput);
+-        if(header[1]==0xffffffffu) {
+-            native_adreno_metal_diag.probes=native_adreno_metal_diag.probes+1;
+-            return kIOReturnSuccess;
+-        }
+-        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;
+-        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,
+-            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);
+-        native_adreno_metal_diag.ext_status=uint32_t(tunneled);
+-        return tunneled;
+-    }
+     native_adreno_metal_diag.ext_selector=selector;
+     native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
+     native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
+@@ -1240,7 +1210,7 @@
+ /* limit > 0 caps the connections ever granted to each process name (sheng-gpu-metal-opens): a plugin that crashes its host process on
+  * every launch (the process respawns and loads it again) must not keep a system process in a crash loop. Concurrency is the other bound:
+  * NativeAdrenoMaxClients connections at a time (ARCHITECTURE 6.2). */
+-extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
++static IOReturn openGpuClient(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
+     OSDictionary *properties,IOUserClient **handler,unsigned limit)
+ {
+     if(handler)*handler=nullptr;
+@@ -1310,10 +1280,6 @@
+     const bool kernel=owningTask==kernel_task;
+     char opener[20]={};
+     proc_selfname(opener,sizeof opener);
+-    if(!kernel && (macf || resolver!=uint32_t(kIOReturnSuccess))) {
+-        connection->setProperty("NativeSandboxGrant",kOSBooleanTrue);
+-        native_adreno_metal_diag.grants=native_adreno_metal_diag.grants+1;
+-    }
+     IOLockLock(g.lock);
+     waitForRecoveryLocked();
+     /* A global device loss (hang class, no recovery left) refuses a GPU connection (ARCHITECTURE 4.13.4), a page fault never does; a name
+@@ -1373,6 +1339,17 @@
+     *handler=connection;
+     return kIOReturnSuccess;
+ }
++extern "C" IOReturn native_adreno_new_user_client(IOService *provider, task_t owningTask, void *securityID, uint32_t type,
++    OSDictionary *properties, IOUserClient **handler, unsigned limit)
++{
++    IOReturn status = openGpuClient(provider, owningTask, securityID, type, properties, handler, limit);
++    char name[32] = {};
++    proc_selfname(name, sizeof name);
++    IOLog("PianoA830: %s opens the accelerator, type %#x: %#x (pid %d, service %s)\n",
++          name, unsigned(type), unsigned(status), proc_selfpid(), provider->getName());
++    return status;
++}
++
+ extern "C" void native_adreno_note_property_read(const char *key)
+ {
+     if(key && !strcmp(key,"MetalPluginName")) {
+@@ -1829,10 +1806,11 @@
+     if(!submitted || !retired)return false;
+     *submitted=*retired=0;
+     if(!__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) || !g.ring || lost())return false;
+-    const uint32_t handed=g.ring->lastSubmitted(),recorded=g.ring->completedFence();
++    const uint32_t recorded=g.ring->completedFence();
+     const volatile uint32_t *memptrs=g.ring->memptrs();
+-    const uint32_t written=memptrs?memptrs[1]:recorded;   /* +4: the completed fence the CP writes (struct msm_rbmemptrs) */
+-    *submitted=handed;
++    const uint32_t written=memptrs?__atomic_load_n(&memptrs[1],__ATOMIC_ACQUIRE):recorded;
++    /* Read the issued bound after sampling the completion a concurrent reset may have published. */
++    *submitted=g.ring->lastSubmitted();
+     *retired=int32_t(written-recorded)>=0?written:recorded;
+     return true;
+ }
+--- a/package/PianoA830/adreno830/NativeAdrenoRing.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoRing.cpp
+@@ -67,7 +67,7 @@
+ 
+ IOReturn NativeAdrenoRing::poison()
+ {
+-    poisoned_=true;return kIOReturnIOError;
++    __atomic_store_n(&poisoned_,true,__ATOMIC_RELEASE);return kIOReturnIOError;
+ }
+ void NativeAdrenoRing::enter() const {if(lock_.lock)lock_.lock(lock_.cookie);}
+ void NativeAdrenoRing::leave() const {if(lock_.unlock)lock_.unlock(lock_.cookie);}
+@@ -98,7 +98,7 @@
+         }
+         if(tries+1>=NativeAdrenoRingWptrRetries) {
+             ++wptr_.dropped;++wptr_.failures;
+-            poisoned_=true;
++            poison();
+             return kIOReturnTimeout;
+         }
+         if(io_.delay_us)io_.delay_us(io_.cookie,NativeAdrenoRingWptrDelayUs);
+@@ -112,7 +112,7 @@
+ {
+     if(cache_.acquire && cache_.acquire(cache_.cookie,fence_,16)) {poison();return rptr_shadow_;}
+     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+-    rptr_shadow_=fence_[0];
++    rptr_shadow_=__atomic_load_n(&fence_[0],__ATOMIC_ACQUIRE);
+     return rptr_shadow_;
+ }
+ IOReturn NativeAdrenoRing::ibBefore(uint32_t rptr,uint64_t *iova,uint32_t *dwords) const
+@@ -125,6 +125,24 @@
+     *dwords=ring_[(rptr-1)&mask]&0xfffffu;
+     return kIOReturnSuccess;
+ }
++#ifdef ADRENO830_MACOS
++IOReturn NativeAdrenoRing::ibHolding(uint32_t rptr,uint64_t address,uint64_t *iova,uint32_t *dwords) const
++{
++    if(!ring_ || !iova || !dwords)return kIOReturnBadArgument;
++    *iova=0;*dwords=0;
++    const uint32_t words=(uint32_t)(ring_bytes_/4),mask=words-1;
++    for(uint32_t back=4;back<=words;++back) {
++        const uint32_t at=(rptr-back)&mask,header=ring_[at];
++        if((header>>28)!=7u || ((header>>16)&0x7fu)!=A8XX_PM4_CP_INDIRECT_BUFFER || (header&0x3fffu)!=3)continue;
++        const uint64_t start=(uint64_t)ring_[(at+2)&mask]<<32|ring_[(at+1)&mask];
++        const uint32_t size=ring_[(at+3)&mask]&0xfffffu;
++        if(address<start || address-start>=4ull*size)continue;
++        *iova=start;*dwords=size;
++        return kIOReturnSuccess;
++    }
++    return kIOReturnUnsupported;
++}
++#endif
+ IOReturn NativeAdrenoRing::stallState(uint32_t *out)
+ {
+     if(!out)return kIOReturnBadArgument;
+@@ -137,7 +155,7 @@
+ {
+     enter();
+     IOReturn status=kIOReturnNotReady;
+-    if(attached_ && !poisoned_) {
++    if(attached_ && !poisoned()) {
+         status=io_.barrier(io_.cookie)?poison():writeWptr(next_);
+     }
+     leave();
+@@ -149,7 +167,7 @@
+  * bit 0; then the cache flush/invalidate with a wait for idle, both threads and IFPC off around the user words. The thread the
+  * user words run on must be BOTH, as Linux selects it (on the Gen8 A840 a BR-only thread stopped Turnip's first submission:
+  * tu_init_hw needs BV to see its buffer). Independent of the bring-up profile (A830Profile.h). */
+-IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t *end)
++IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t waitFor,uint32_t *end)
+ {
+     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
+     uint32_t words[NativeAdrenoRingPrologueWords+NativeAdrenoRingResetWords]={0};
+@@ -159,7 +177,7 @@
+     size_t n=packet(words,0,RingThreadControl,&br,1);
+     if(reset) {
+         const uint64_t at4=fence_iova_+A830_MEMPTRS_FENCE;
+-        const uint32_t wait[4]={0,(uint32_t)at4,(uint32_t)(at4>>32),seqno_},all=RingResetAll,lrz=RingLrzFlushInvalidate,
++        const uint32_t wait[4]={0,(uint32_t)at4,(uint32_t)(at4>>32),waitFor},all=RingResetAll,lrz=RingLrzFlushInvalidate,
+             invalidate=RingCacheInvalidate;
+         if(n)n=packet(words,n,RingWaitTimestamp,wait,4);
+         if(n)n=packet(words,n,RingThreadControl,&syncBoth,1);
+@@ -242,7 +260,7 @@
+     void *ring,size_t ring_bytes,uint64_t ring_iova,void *fence,size_t fence_bytes,uint64_t fence_iova,
+     const NativeAdrenoRingRegs *regs)
+ {
+-    if(attached_ || poisoned_ || ring_ || fence_)return kIOReturnBusy;
++    if(attached_ || poisoned() || ring_ || fence_)return kIOReturnBusy;
+     if(!io || !io->write32 || !io->read32 || !io->barrier || !cache || !ring || !fence ||
+         ring_bytes<8192 || ring_bytes>(1u<<20) || (ring_bytes&(ring_bytes-1)) ||
+         ((ring_iova|ring_bytes)&(ring_bytes-1)) || (ring_iova&4095) ||
+@@ -263,7 +281,7 @@
+ {
+     enter();
+     IOReturn status=kIOReturnSuccess;
+-    if(poisoned_)status=kIOReturnBusy;
++    if(poisoned())status=kIOReturnBusy;
+     else if(!attached_)status=kIOReturnNotReady;
+     else if(outstanding())status=kIOReturnBusy;
+     else {
+@@ -290,42 +308,63 @@
+ {
+     return submitWords(words,word_count,wptr,RingFenceNone,NativeAdrenoRingSourceKernel);
+ }
+-IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source)
++IOReturn NativeAdrenoRing::replayFramed(const uint32_t *words,size_t word_count,uint32_t fence,uint32_t after,uint32_t source)
++{
++    uint32_t replayed=0;
++    if(!fence)return kIOReturnBadArgument;
++    return submitWords(words,word_count,&replayed,RingFenceFramed,source,fence,after);
++}
++uint32_t NativeAdrenoRing::framedWords(size_t word_count,bool reset)
++{
++    const size_t words=word_count+NativeAdrenoRingPrologueWords+(reset?NativeAdrenoRingResetWords:0)+NativeAdrenoRingFramedFenceWords;
++    return words<UINT32_MAX?uint32_t(words):UINT32_MAX;
++}
++IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source,uint32_t replay,
++    uint32_t after)
+ {
+     if(!fence)return kIOReturnBadArgument;
+     *fence=0;
+     if(!words || !word_count || word_count>SIZE_MAX/sizeof(uint32_t))return kIOReturnBadArgument;
++    if(replay && kind!=RingFenceFramed)return kIOReturnBadArgument;
+     enter();
+     IOReturn status=kIOReturnSuccess;
+     do {
+-        if(!attached_ || poisoned_) {status=kIOReturnNotReady;break;}
++        if(!attached_ || poisoned()) {status=kIOReturnNotReady;break;}
++        /* A replay takes back a fence this ring issued, after the one it follows: after < replay <= seqno_ (sequence numbers). */
++        if(replay && ((int32_t)(replay-after)<=0 || (int32_t)(seqno_-replay)<0)) {status=kIOReturnBadArgument;break;}
++        const uint32_t seq=replay?replay:seqno_+1,waitFor=replay?after:seqno_;
+         const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
+         const bool framed=kind==RingFenceFramed,reset=framed && reset_pending_;
+         const uint32_t extra=kind==RingFenceNone?0:extraWords(framed,reset);
+         /* A stream that cannot fit an empty ring is refused for good; one that does not fit now waits for space. */
+         if(word_count>size_words-NativeAdrenoRingGapWords-extra) {status=kIOReturnNoResources;break;}
+         const uint32_t rptr=readShadow();
+-        if(poisoned_) {status=kIOReturnIOError;break;}
++        if(poisoned()) {status=kIOReturnIOError;break;}
+         if(rptr>=size_words) {status=poison();break;}   /* an impossible read pointer: the CP or the memory is lost */
+         const uint32_t used=(next_-rptr)&mask;
+         if(word_count+extra+NativeAdrenoRingGapWords>size_words-used) {status=kIOReturnBusy;break;}
+         uint32_t at=next_;
+-        if(framed && (status=emitPrologue(at,reset,&at)))break;
++        if(framed && (status=emitPrologue(at,reset,waitFor,&at)))break;
+         for(size_t i=0;i<word_count;++i)ring_[(at+i)&mask]=words[i];
+         at=(at+(uint32_t)word_count)&mask;
+         uint32_t end=at;
+-        if(kind==RingFenceKernel)status=emitFence(at,seqno_+1,&end);
+-        else if(kind==RingFenceFramed)status=emitFramedFence(at,seqno_+1,&end);
++        if(kind==RingFenceKernel)status=emitFence(at,seq,&end);
++        else if(kind==RingFenceFramed)status=emitFramedFence(at,seq,&end);
+         if(status)break;
+         if((status=publish(next_,end)))break;
+         /* The queue meter's stamp (4.13.5) before the barrier: it is in memory before the CP can complete the work. It names whose
+-         * work this is and whether it enters a new context (a client switch). */
++         * work this is and whether it enters a new context (a client switch). A replay stamps its fence again (it waits anew). */
+         if(kind!=RingFenceNone && waiter_.stamp)
+-            waiter_.stamp(waiter_.cookie,seqno_+1,(source&NativeAdrenoRingSourceMask)|(reset?NativeAdrenoRingStampContext:0u));
++            waiter_.stamp(waiter_.cookie,seq,(source&NativeAdrenoRingSourceMask)|(reset?NativeAdrenoRingStampContext:0u));
+         if(io_.barrier(io_.cookie)) {status=poison();break;}   /* dsb: every ring word lands before the CP sees WPTR */
+         if((status=writeWptr(end)))break;
+         next_=end;++submissions_;
+         if(kind==RingFenceNone)*fence=end;
++        else if(replay) {
++            ++replays_;
++            *fence=replay;
++            if(reset)reset_pending_=false;
++        }
+         else {
+             __atomic_store_n(&seqno_,seqno_+1,__ATOMIC_RELEASE);
+             *fence=seqno_;
+@@ -346,13 +385,13 @@
+     uint32_t *observed,bool retire)
+ {
+     const uint64_t start=clock && clock->now_us?clock->now_us(clock->cookie):0;
+-    const uint32_t issued=lastSubmitted();
+     for(;;) {
+         if(cache_.acquire && cache_.acquire(cache_.cookie,fence_,16)) {poison();return NativeAdrenoRingFencePoisoned;}
+         __atomic_thread_fence(__ATOMIC_ACQUIRE);
+-        const uint32_t value=fence_[A830_MEMPTRS_FENCE/4];
++        const uint32_t value=__atomic_load_n(&fence_[A830_MEMPTRS_FENCE/4],__ATOMIC_ACQUIRE);
+         if(observed)*observed=value;
+-        if((int32_t)(value-issued)>0) {poison();return NativeAdrenoRingFencePoisoned;}   /* a fence never issued */
++        /* A submit and recovery can publish a newer fence while this waiter sleeps. */
++        if((int32_t)(value-lastSubmitted())>0) {poison();return NativeAdrenoRingFencePoisoned;}
+         if((int32_t)(value-fence)>=0) {
+             if(retire)noteCompleted(value);
+             return NativeAdrenoRingFenceComplete;
+@@ -366,7 +405,7 @@
+     uint32_t *observed)
+ {
+     if(observed)*observed=0;
+-    if(!attached_ || poisoned_)return NativeAdrenoRingFencePoisoned;
++    if(!attached_ || poisoned())return NativeAdrenoRingFencePoisoned;
+     if(!fence || (int32_t)(fence-lastSubmitted())>0)return NativeAdrenoRingFenceArgument;
+     if(!waiter_.wait)return poll(fence,clock,timeout_us,observed,true);
+     uint32_t seen=0;
+@@ -383,7 +422,7 @@
+     uint32_t *observed)
+ {
+     if(observed)*observed=0;
+-    if(!attached_ || poisoned_)return NativeAdrenoRingFencePoisoned;
++    if(!attached_ || poisoned())return NativeAdrenoRingFencePoisoned;
+     if(!fence || (int32_t)(fence-lastSubmitted())>0)return NativeAdrenoRingFenceArgument;
+     if(!waiter_.wait || !timeout_us)return poll(fence,clock,timeout_us,observed,false);
+     uint32_t seen=0;
+@@ -394,14 +433,14 @@
+ }
+ IOReturn NativeAdrenoRing::waitForSpace(size_t word_count,bool framed,const NativeAdrenoRingClock *clock,uint32_t timeout_us)
+ {
+-    if(!attached_ || poisoned_)return kIOReturnNotReady;
++    if(!attached_ || poisoned())return kIOReturnNotReady;
+     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
+     const uint32_t extra=extraWords(framed,framed);
+     if(!word_count || word_count>size_words-NativeAdrenoRingGapWords-extra)return kIOReturnNoResources;
+     const uint64_t start=clock && clock->now_us?clock->now_us(clock->cookie):0;
+     for(;;) {
+         const uint32_t used=(next_-readShadow())&mask;
+-        if(poisoned_)return kIOReturnIOError;
++        if(poisoned())return kIOReturnIOError;
+         if(word_count+extra+NativeAdrenoRingGapWords<=size_words-used)return kIOReturnSuccess;
+         const uint64_t spent=clock && clock->now_us?clock->now_us(clock->cookie)-start:timeout_us;
+         if(spent>=timeout_us)return kIOReturnTimeout;
+@@ -415,7 +454,7 @@
+         } else if(!clock || !clock->idle || clock->idle(clock->cookie))return kIOReturnTimeout;
+     }
+ }
+-IOReturn NativeAdrenoRing::recover(uint32_t *last)
++IOReturn NativeAdrenoRing::recover(uint32_t *last,const uint32_t *restart)
+ {
+     if(last)*last=0;
+     enter();
+@@ -424,13 +463,18 @@
+     else {
+         for(size_t i=0;i<ring_bytes_/4;++i)ring_[i]=0;
+         const uint32_t issued=seqno_;
+-        fence_[A830_MEMPTRS_RPTR/4]=0;fence_[A830_MEMPTRS_BV_RPTR/4]=0;
+-        fence_[A830_MEMPTRS_FENCE/4]=issued;fence_[NativeAdrenoRingFenceBvOffset/4]=issued;
++        /* A restart fence past the last one issued is none: every waiter wakes, as without one. */
++        const uint32_t to=restart && (int32_t)(issued-*restart)>=0?*restart:issued;
++        /* Fence waiters and the watchdog still read memptrs while the ring is halted. */
++        __atomic_store_n(&fence_[A830_MEMPTRS_RPTR/4],0u,__ATOMIC_RELAXED);
++        __atomic_store_n(&fence_[A830_MEMPTRS_BV_RPTR/4],0u,__ATOMIC_RELAXED);
++        __atomic_store_n(&fence_[NativeAdrenoRingFenceBvOffset/4],to,__ATOMIC_RELAXED);
++        __atomic_store_n(&fence_[A830_MEMPTRS_FENCE/4],to,__ATOMIC_RELEASE);
+         __atomic_thread_fence(__ATOMIC_RELEASE);
+         if(io_.barrier(io_.cookie))status=kIOReturnIOError;
+         next_=rptr_shadow_=0;
+-        noteCompleted(issued);
+-        poisoned_=false;reset_pending_=true;
++        noteCompleted(to);
++        __atomic_store_n(&poisoned_,false,__ATOMIC_RELEASE);reset_pending_=true;
+         if(last)*last=issued;
+     }
+     leave();
+--- a/package/PianoA830/adreno830/NativeAdrenoRing.h
++++ b/package/PianoA830/adreno830/NativeAdrenoRing.h
+@@ -126,7 +126,7 @@
+     volatile uint32_t *ring_=nullptr,*fence_=nullptr;
+     size_t ring_bytes_=0,fence_bytes_=0;
+     uint64_t ring_iova_=0,fence_iova_=0;
+-    uint32_t next_=0,rptr_shadow_=0,seqno_=0,completed_=0,submissions_=0;
++    uint32_t next_=0,rptr_shadow_=0,seqno_=0,completed_=0,submissions_=0,replays_=0;
+     bool attached_=false,poisoned_=false,reset_pending_=false;
+     uint32_t context_=0;
+     IOReturn poison();
+@@ -134,12 +134,15 @@
+     void leave() const;
+     IOReturn writeWptr(uint32_t value);
+     uint32_t readShadow();
+-    IOReturn emitPrologue(uint32_t at,bool reset,uint32_t *end);
++    /* wait: the fence a context entry waits for (the newest issued one; a replay's: the fence replayed before it). */
++    IOReturn emitPrologue(uint32_t at,bool reset,uint32_t wait,uint32_t *end);
+     IOReturn emitFence(uint32_t at,uint32_t seqno,uint32_t *end);
+     IOReturn emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end);
+     IOReturn publish(uint32_t from,uint32_t to);
+     uint32_t extraWords(bool framed,bool reset) const;
+-    IOReturn submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source);
++    /* replay (nonzero, framed only): the submission takes that issued fence again, behind fence after; the numbering does not move. */
++    IOReturn submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source,uint32_t replay=0,
++        uint32_t after=0);
+     NativeAdrenoRingFence poll(uint32_t fence,const NativeAdrenoRingClock *,uint32_t timeout_us,uint32_t *observed,bool retire);
+     void noteCompleted(uint32_t value);
+ public:
+@@ -194,13 +197,34 @@
+     /* After the recovery re-initialized the GPU (ARCHITECTURE 4.13.4, M10): ring words and pointers back to 0, memptrs RPTR
+      * shadows 0, the memptrs fences set to the last fence issued so every waiter wakes, the poison lifted, and the next
+      * framed submission carries the context entry. The fence numbering continues. last receives the last fence issued: every
+-     * fence in (completed before, last] belongs to a job the recovery failed. Call before A830Cp::startRing/startCp. */
+-    IOReturn recover(uint32_t *last);
++     * fence in (completed before, last] belongs to a job the recovery failed. Call before A830Cp::startRing/startCp.
++     * UniXNU-piano (2026-11-22, replay): restart (optional, at most the last fence issued) is the fence the memptrs fences go back
++     * to instead: the jobs after it are replayed (replayFramed) and complete them in order. */
++    IOReturn recover(uint32_t *last,const uint32_t *restart=nullptr);
++    /* UniXNU-piano (2026-11-22, private 20261122-render/ANALYSIS.md; the behaviour of Linux msm recover_worker, which replays every
++     * submit but the hung one): after recover(last, &restart) and the CP restart, a job the recovery kept goes into the ring again with
++     * ITS OWN fence (issued before: after < fence <= lastSubmitted()) behind the fence after (restart, or the job replayed just
++     * before it): the framing of submitFramed(), whose context entry, when one is due, waits for after instead of the newest fence.
++     * words are the job's packets as submitFramed() got them. Busy when they do not fit now; BadArgument for a fence outside (after,
++     * lastSubmitted()]. The numbering does not move (lastSubmitted() stays). */
++    IOReturn replayFramed(const uint32_t *words,size_t word_count,uint32_t fence,uint32_t after,
++        uint32_t source=NativeAdrenoRingSourceExternal);
++    /* The ring words one framed submission of word_count words takes (reset: with the context entry), without the gap. */
++    static uint32_t framedWords(size_t word_count,bool reset);
++    uint32_t replays() const {return replays_;}
++    size_t memptrsBytes() const {return fence_bytes_;}
+     /* The CP_INDIRECT_BUFFER packet that ends just before ring index rptr (what a thread whose read pointer is rptr executes):
+      * its GPU address and size in dwords. kIOReturnUnsupported when the words there are not that packet. */
+     IOReturn ibBefore(uint32_t rptr,uint64_t *iova,uint32_t *dwords) const;
++#ifdef ADRENO830_MACOS
++    /* UniXNU-piano (2026-11-21, a CB0 fault's detail): the nearest CP_INDIRECT_BUFFER packet before ring index rptr, walking back over
++     * the whole ring, whose buffer [iova, + 4 * dwords) holds address: the IB a pipe's CP_IB1_BASE stands in (CP_IB1_REM_SIZE is what is
++     * left of it). Reads the words without the ring lock (a diagnostic: a packet being written may be missed or half new).
++     * kIOReturnUnsupported when no packet does. */
++    IOReturn ibHolding(uint32_t rptr,uint64_t address,uint64_t *iova,uint32_t *dwords) const;
++#endif
+     bool attached() const {return attached_;}
+-    bool poisoned() const {return poisoned_;}
++    bool poisoned() const {return __atomic_load_n(&poisoned_,__ATOMIC_ACQUIRE);}
+     uint32_t outstanding() const {return seqno_-__atomic_load_n(&completed_,__ATOMIC_ACQUIRE);}
+     uint32_t lastSubmitted() const {return __atomic_load_n(&seqno_,__ATOMIC_ACQUIRE);}   /* the newest fence handed out */
+     uint32_t completedFence() const {return __atomic_load_n(&completed_,__ATOMIC_ACQUIRE);}
+--- a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
++++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
+@@ -441,6 +441,18 @@
+     }
+ }
+ 
++/* The other IRQ bits belong to other TCSes. Preserve their current state on every exit. */
++static int restore_irq(Ctx *c, uint32_t bit, uint32_t original, int rc)
++{
++    const uint32_t current = rd(c, RscIrqEnable);
++    if ((current & bit) != (original & bit) &&
++        wr_checked(c, RscIrqEnable, (current & ~bit) | (original & bit))) {
++        c->result->step = Sm8750RpmhStepCleanup;
++        return Sm8750RpmhIoError;
++    }
++    return rc;
++}
++
+ static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait_mask)
+ {
+     Sm8750RpmhResult *r = c->result;
+@@ -473,9 +485,12 @@
+ 
+     r->step = Sm8750RpmhStepIrqMask;
+     const uint32_t irq = r->irq_enable = rd(c, RscIrqEnable);
+-    int rc = wr_checked(c, RscIrqEnable, irq & ~bit);
++    int rc = wr_checked(c, RscIrqEnable, irq | bit);
+     if (rc)
+-        return rc;
++        return restore_irq(c, bit, irq, rc);
++    /* A pending bit before our trigger belongs to an earlier request. */
++    if (rd(c, RscIrqStatus) & bit)
++        return restore_irq(c, bit, irq, Sm8750RpmhBusy);
+ 
+     r->step = Sm8750RpmhStepProgram;
+     for (unsigned i = 0; !rc && i < n; i++) {
+@@ -500,23 +515,18 @@
+         for (uint32_t p = 0; p < Sm8750RpmhPolls; p++) {
+             c->io->delay(c->io->context, Sm8750RpmhPollUs);
+             r->polls = p + 1;
+-            r->status = rd(c, base + l.status);
+-            int done = r->status == 1;
+-            for (unsigned i = 0; i < n; i++) {
+-                uint32_t v = rd(c, base + l.msgid + 12 + i * l.stride);
+-                r->command[i] = v;
+-                done &= v != 0xffffffffu && (v & Sm8750RpmhCmdComplete) == Sm8750RpmhCmdComplete;
+-            }
+-            if (done) {
++            r->irq_status = rd(c, RscIrqStatus);
++            if (r->irq_status != UINT32_MAX && (r->irq_status & bit)) {
+                 rc = Sm8750RpmhOk;
+                 break;
+             }
+         }
+-        /* A TCS still owned by the hardware stays triggered with its IRQ masked; resetting or
+-         * reusing it would need hardware qualification first. */
++        r->status = rd(c, base + l.status);
++        for (unsigned i = 0; i < n; i++)
++            r->command[i] = rd(c, base + l.msgid + 12 + i * l.stride);
++        /* A timeout leaves CONTROL, CMD_ENABLE, WAIT and pending IRQs untouched. */
+         if (rc)
+-            return rc;
+-        r->irq_status = rd(c, RscIrqStatus);
++            return restore_irq(c, bit, irq, rc);
+     }
+ 
+     /* Only an untriggered or a completed TCS goes back to the pool. */
+@@ -524,13 +534,14 @@
+     r->step = Sm8750RpmhStepCleanup;
+     if (wr_checked(c, base + l.control, Sm8750RpmhAmcEnable) || wr_checked(c, base + l.control, 0) ||
+         wr_checked(c, base + l.enable, 0) || wr_checked(c, base + l.wait, 0))
+-        return Sm8750RpmhIoError;
+-    wr(c, RscIrqClear, bit);
+-    uint32_t current = rd(c, RscIrqEnable);
+-    if (wr_checked(c, RscIrqEnable, (current & ~bit) | (irq & bit)))
+-        return Sm8750RpmhIoError;
++        return restore_irq(c, bit, irq, Sm8750RpmhIoError);
++    if (!rc) {
++        wr(c, RscIrqClear, bit);
++        if (rd(c, RscIrqStatus) & bit)
++            return restore_irq(c, bit, irq, Sm8750RpmhIoError);
++    }
+     r->step = rc ? failed_step : (uint32_t)Sm8750RpmhStepDone;
+-    return rc;
++    return restore_irq(c, bit, irq, rc);
+ }
+ 
+ int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
+--- a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
++++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
+@@ -249,16 +249,16 @@
+  *     or 2; anything else is refused. NTCS [17:12] and NCMD [31:27] in 3..16, n <= NCMD;
+  *  3. the first of TCS 0..2 with CONTROL, CMD_ENABLE and WAIT_FOR_CMPL 0, its IRQ_STATUS bit 0
+  *     and STATUS 1;
+- *  4. clear its IRQ_ENABLE bit; per command MSGID 0x10108, ADDR, DATA; WAIT_FOR_CMPL =
++ *  4. enable its IRQ and confirm it has no pending completion; per command MSGID 0x10108, ADDR, DATA; WAIT_FOR_CMPL =
+  *     wait_mask; CMD_ENABLE = (1<<n)-1; CONTROL 0x10000, then trigger with 0x01010000. Every
+  *     write except the trigger must read back within 100 x 1 us;
+- *  5. every 1 ms, at most 2000 times: STATUS 1 and every CMD_STATUS has 0x10100 (and is not
+- *     0xffffffff);
++ *  5. every 1 ms, at most 2000 times: wait for the selected slot's new IRQ_STATUS bit. TCS STATUS and
++ *     CMD_STATUS are recorded for diagnostics.
+  *  6. CONTROL 0x10000 then 0, CMD_ENABLE 0, WAIT_FOR_CMPL 0, IRQ_CLEAR the TCS bit, put back
+  *     the TCS's original IRQ_ENABLE bit keeping the others as read now.
+- * A TCS that timed out is left triggered with its IRQ masked: it is never idle again, so it is
+- * not reused, and its registers stay as evidence. A TCS that failed before the trigger is
+- * cleaned as in step 6. Commands are checked first: 4-byte aligned address of slave 3, 4 or 5;
++ * A triggered TCS without its completion stays programmed. Its original IRQ_ENABLE bit is
++ * restored on every exit. Before the trigger the caller can undo its own programming without
++ * acknowledging an interrupt. Commands are checked first: 4-byte aligned address of slave 3, 4 or 5;
+  * ARC data <= 0xff, VRM data < 0x2000, BCM data with bits 31 and 28 clear. */
+ int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
+     uint32_t wait_mask, Sm8750RpmhResult *result);
+--- a/package/PianoA830/adreno830/tests/test_ring.cpp
++++ b/package/PianoA830/adreno830/tests/test_ring.cpp
+@@ -330,6 +330,25 @@
+         CHECK(r.detach()==kIOReturnBusy);
+         ++cases;
+     }
++    /* A poll started on fence 1 must accept fence 2 after another submission and reset. */
++    {
++        reset();NativeAdrenoRing r;
++        const uint32_t word=0x70000000;
++        uint32_t first=0,observed=0;
++        CHECK(attach(r)==kIOReturnSuccess && r.submit(&word,1,&first)==kIOReturnSuccess && first==1);
++        const NativeAdrenoRingClock resetClock{&r,[](void *) {return clock_us;},[](void *cookie) {
++            auto &ring=*static_cast<NativeAdrenoRing *>(cookie);
++            const uint32_t word=0x70000000;
++            uint32_t second=0,last=0;
++            CHECK(ring.submit(&word,1,&second)==kIOReturnSuccess && second==2);
++            CHECK(ring.recover(&last)==kIOReturnSuccess && last==second);
++            ++clock_us;
++            return 0;
++        }};
++        CHECK(r.wait(first,&resetClock,10,&observed)==NativeAdrenoRingFenceComplete);
++        CHECK(observed==2 && r.completedFence()==2 && !r.poisoned());
++        ++cases;
++    }
+     /* The ring lock brackets every submission, kick and recover exactly once; waits never take it. */
+     {
+         reset();NativeAdrenoRing r;CHECK(attach(r)==kIOReturnSuccess);r.setLock(&ringLock);
+@@ -379,6 +398,15 @@
+         uint64_t iova=0;uint32_t dwords=0;
+         CHECK(r.ibBefore(4,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
+         CHECK(r.ibBefore(5,&iova,&dwords)==kIOReturnUnsupported);
++#ifdef ADRENO830_MACOS
++        /* UniXNU-piano (2026-11-21): the packet whose buffer holds an address, walking back from a read pointer over the whole ring
++         * (a fault's IB1 size); an address past the buffer has none. */
++        CHECK(r.ibHolding(4,0x912345000ull,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
++        CHECK(r.ibHolding(4,0x912345000ull+4*0x3f,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
++        CHECK(r.ibHolding(0,0x912345000ull+8,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
++        CHECK(r.ibHolding(4,0x912345000ull+4*0x40,&iova,&dwords)==kIOReturnUnsupported && !iova && !dwords);
++        CHECK(r.ibHolding(4,0x912345000ull,nullptr,&dwords)==kIOReturnBadArgument);
++#endif
+         peer.fail_read=peer.reads.size()+1;
+         CHECK(r.stallState(out)==kIOReturnIOError && r.poisoned());
+         ++cases;
+--- a/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
++++ b/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
+@@ -281,6 +281,7 @@
+     long complete_ms;                       /* completion this long after the trigger; < 0 never */
+     long status_lag_ms;                     /* STATUS turns idle this long after every CMD_STATUS completed */
+     uint64_t idle_at;
++    int suppress_irq;                       /* idle and command status without a new completion IRQ */
+     int partial;                            /* last command never gets COMPL */
+     int garbage;                            /* CMD_STATUS reads 0xffffffff after completion */
+     unsigned pending;
+@@ -332,7 +333,7 @@
+         if (reg != b + m->control || !(value & Sm8750RpmhAmcTrigger))
+             continue;
+         CHECK(s < Sm8750RpmhActiveTcs && value == (Sm8750RpmhAmcEnable | Sm8750RpmhAmcTrigger));
+-        CHECK(!(m->regs[Sm8750RpmhTcsBase / 4] & (1u << s)));      /* its IRQ is masked while it runs */
++        CHECK(m->regs[Sm8750RpmhTcsBase / 4] & (1u << s));         /* completion IRQ armed before triggering */
+         CHECK(m->nsent < 32);
+         m->triggered = 1;
+         Sent *t = &m->sent[m->nsent++];
+@@ -384,7 +385,8 @@
+     if (m->now < m->idle_at)
+         return;
+     m->regs[(b + m->status) / 4] = 1;
+-    m->regs[(Sm8750RpmhTcsBase + 4) / 4] |= 1u << m->pending;
++    if (!m->suppress_irq && (m->regs[Sm8750RpmhTcsBase / 4] & (1u << m->pending)))
++        m->regs[(Sm8750RpmhTcsBase + 4) / 4] |= 1u << m->pending;
+     m->pending = ~0u;
+     m->idle_at = 0;
+ }
+@@ -841,13 +843,13 @@
+     const struct {
+         uint32_t reg, value;
+     } want[] = {
+-        {0xd00, 0x86},
++        {0xd00, 0x87},
+         {c0, 0x10108}, {c0 + 4, 0x30010}, {c0 + 8, 3},
+         {c1, 0x10108}, {c1 + 4, 0x30000}, {c1 + 8, 4},
+         {b + m->wait, 3}, {b + m->enable, 3},
+         {b + m->control, 0x10000}, {b + m->control, 0x01010000},
+         {b + m->control, 0x10000}, {b + m->control, 0}, {b + m->enable, 0}, {b + m->wait, 0},
+-        {0xd08, 1}, {0xd00, 0x87},
++        {0xd08, 1},
+     };
+     CHECK(m->nlog == sizeof(want) / sizeof(want[0]));
+     for (unsigned i = 0; i < m->nlog; i++)
+@@ -953,7 +955,8 @@
+     m->ignored = 0;
+     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0);  /* cleaned TCS is reused */
+ 
+-    m->ignored = 0xd00;                                     /* IRQ_ENABLE mask does not stick: nothing else is written */
++    m->regs[0xd00 / 4] &= ~1u;
++    m->ignored = 0xd00;                                     /* IRQ enable does not stick: nothing else is written */
+     m->nlog = 0;
+     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepIrqMask);
+     CHECK(m->nlog == 1 && m->nsent == 1);
+@@ -969,6 +972,7 @@
+ 
+     Rsc *m = rsc_new(3, 16);
+     Sm8750RpmhIo io = rsc_io(m);
++    m->regs[0xd00 / 4] = 0x86;                              /* restore the original bit even on cleanup failure */
+     m->lost_after_trigger = tcs(0) + m->control;            /* CONTROL keeps 0x01010000 */
+     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.tcs == 0 && m->nsent == 1);
+     CHECK(r.step == Sm8750RpmhStepCleanup && r.status == 1 && r.command[1] == 0x10100);
+@@ -1000,13 +1004,14 @@
+ 
+     m = rsc_new(3, 16);
+     io = rsc_io(m);
++    m->regs[0xd00 / 4] = 0x86;
+     m->lost_after_trigger = 0xd00;                          /* the IRQ_ENABLE bit cannot be put back */
+     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepCleanup);
+-    CHECK(r.reg == 0xd00 && r.value == 0x86 && r.expect == 0x87 && r.tcs == 0);
++    CHECK(r.reg == 0xd00 && r.value == 0x87 && r.expect == 0x86 && r.tcs == 0);
+     CHECK(!reg_of(m, tcs(0) + m->control) && !reg_of(m, tcs(0) + m->enable) && !(reg_of(m, 0xd04) & 1));
+-    m->lost_after_trigger = 0;                              /* the TCS itself is idle again; its IRQ stays off */
+-    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0 && r.irq_enable == 0x86);
+-    CHECK(reg_of(m, 0xd00) == 0x86);
++    m->lost_after_trigger = 0;                              /* the TCS itself is idle again; its IRQ stays on */
++    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0 && r.irq_enable == 0x87);
++    CHECK(reg_of(m, 0xd00) == 0x87);
+     free(m);
+ 
+     /* Never triggered, and the cleanup fails too: the cleanup failure is the one reported, and the
+@@ -1022,7 +1027,7 @@
+     free(m);
+ }
+ 
+-/* Both completion conditions count: every CMD_STATUS completed and the TCS idle again. */
++/* CMD_STATUS completes before this request's completion IRQ. */
+ static void test_tcs_status_lag(void)
+ {
+     Rsc *m = rsc_new(3, 16);
+@@ -1041,6 +1046,7 @@
+     Sm8750RpmhIo io = rsc_io(m);
+     Sm8750RpmhResult r;
+     const Sm8750RpmhCmd ddr[3] = {{0x50008, 0x642c50b1}, {0x50004, 0x22160858}, {0x50000, 0x60000000}};
++    m->regs[0xd00 / 4] = 0x86;                              /* disabled before the timed-out request */
+     m->complete_ms = -1;
+     CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout);
+     CHECK(r.tcs == 0 && r.polls == 2000 && r.step == Sm8750RpmhStepPoll && m->now == 2000000);
+@@ -1052,15 +1058,15 @@
+     CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1 && r.polls == 3);
+     CHECK(reg_of(m, 0xd00) == 0x86 && reg_of(m, tcs(0) + m->control) == 0x01010000);
+ 
+-    m->partial = 1;                                         /* STATUS idle but one command not completed */
++    m->suppress_irq = 1;                                    /* idle and stale completed commands do not identify this request */
++    m->regs[0xd04 / 4] = 0x80;                             /* another slot has a real IRQ */
+     CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout && r.tcs == 1);
+-    CHECK(r.status == 1 && r.command[0] == 0x10100 && r.command[2] == 0x100);
+-    m->partial = 0;
+-    m->garbage = 1;                                         /* all-ones reads are not a completion */
+-    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout && r.tcs == 2);
+-    CHECK(r.command[0] == 0xffffffffu);
+-    m->garbage = 0;
+-    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhBusy && r.busy == 7);
++    CHECK(r.status == 1 && r.command[0] == 0x10100 && r.command[2] == 0x10100);
++    CHECK(reg_of(m, tcs(1) + m->control) == 0x01010000 && reg_of(m, 0xd04) == 0x80);
++    m->suppress_irq = 0;
++    m->partial = 1;                                         /* the new IRQ identifies our WRITE despite an old CMD_STATUS */
++    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 2);
++    CHECK(r.command[2] == 0x100 && reg_of(m, 0xd04) == 0x80 && reg_of(m, 0xd00) == 0x86);
+     free(m);
+ }
+ 
 --- a/package/PianoA830/board/PianoA830.cpp
 +++ b/package/PianoA830/board/PianoA830.cpp
 @@ -38,6 +38,7 @@
@@ -264,439 +1141,3 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e5
  }
  
  void survey_gcc(bool *gpuccReadable)
---- a/package/PianoA830/adreno830/Adreno830Start.cpp
-+++ b/package/PianoA830/adreno830/Adreno830Start.cpp
-@@ -332,9 +332,6 @@
-      * (NativeAdrenoSandboxGrantList, NativeAdrenoPublish.h, the poster extensions among them). No Apple device identity is claimed. */
-     accelerator->setProperty("MetalPluginName","NativeAdrenoMetal");
-     accelerator->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice");
--    accelerator->setProperty("NativeSandboxGrantProcess",NativeAdrenoSandboxGrantList);
--    /* Every process's open, with the optional zzwc-native-adreno-sandbox-grant-all.patch (inert without it; NativeAdrenoPublish.h). */
--    if(NativeAdrenoSandboxGrantAll)accelerator->setProperty("NativeSandboxGrantAll",kOSBooleanTrue);
-     metalAccelerator=accelerator;
-     report->step=4;
-     return kIOReturnSuccess;
-@@ -1027,7 +1024,7 @@
-         board->irq_smmu_global,board->irq_smmu_cb[0],board->irq_smmu_cb[1],board->irq_smmu_cb[2],board->irq_smmu_cb[3],
-         board->irq_scm_waitq};
-     for(unsigned i=0;i<Adreno830BoardIrqCount;++i)
--        if(!spi(irqs[i]))return refuse(failure,uint16_t(A830S0StepIrq+i),A830ReasonArgument,i,irqs[i]);
-+        if(!(i == Adreno830BoardIrqCount - 1 && irqs[i] == 0) && !spi(irqs[i]))return refuse(failure,uint16_t(A830S0StepIrq+i),A830ReasonArgument,i,irqs[i]);
-     /* Three distinct streams on three distinct stream-match slots; the GPU and GMU contexts on different banks. */
-     const bool streams=board->sid_gpu!=board->sid_lpac && board->sid_gpu!=board->sid_gmu && board->sid_lpac!=board->sid_gmu &&
-         board->slot_gpu!=board->slot_lpac && board->slot_gpu!=board->slot_gmu && board->slot_lpac!=board->slot_gmu &&
-@@ -1312,7 +1309,7 @@
-     Sm8750SmcResult info={};
-     if(Sm8750ScmWaitqInfo(&d->scm,&queues,&intid,&info)!=Sm8750ScmOk || intid<32 || intid>=1020)intid=b->irq_scm_waitq;
-     uint32_t readback=0;uint64_t router=0;
--    const IOReturn attached=spiAttach(intid,true,Sm8750ScmWaitqIrq,&d->scm,&readback,&router);
-+    const IOReturn attached=spi(intid) ? spiAttach(intid,true,Sm8750ScmWaitqIrq,&d->scm,&readback,&router) : kIOReturnUnsupported;
-     if(attached==kIOReturnSuccess && (readback&A830IrqReadbackMask)==A830IrqReadbackEdge)Sm8750ScmSetIrqAttached(&d->scm,1);
-     else adreno830_status_irq_off(A830IrqOffScmWaitq);
-     adreno830_status_step(A830S2StepProbe);
---- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
-+++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
-@@ -719,20 +719,7 @@
-         *options=kIOMapAnywhere|kIOMapInhibitCache;   /* firmware framebuffer: device memory, never cached by the CPU */
-         return kIOReturnSuccess;
-     }
--    if(type==NativeAdrenoMailboxType) {
--        IOLockLock(g.lock);
--        if(live_ && gMailbox && gMailboxOwner==this) {
--            gMailbox->retain();
--            *memory=gMailbox;
--            *options=kIOMapAnywhere;   /* ordinary cached memory: both sides are CPUs, so it is coherent */
--            native_adreno_metal_diag.mb_maps=native_adreno_metal_diag.mb_maps+1;
--            gMailboxMapped=true;
--            IOLockWakeup(g.lock,&gMailboxDoorbell,false);
--            status=kIOReturnSuccess;
--        } else status=kIOReturnNotReady;
--        IOLockUnlock(g.lock);
--        return status;
--    }
-+    if(type==NativeAdrenoMailboxType)return kIOReturnUnsupported;
-     if(!lock_)return kIOReturnNotReady;
-     native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;
-     /* [5]: threads inside this function right now (a thread stuck here, on a lock or in a mapping, shows as a non-zero count that stays). */
-@@ -1142,23 +1129,6 @@
-         {&action,0,sizeof(NativeAdrenoAbiBoImport),0,sizeof(NativeAdrenoAbiBoAllocReply)}};
-     native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;
-     if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);
--    /* Tunnel. The sandbox resolves a filter policy for this class at open time and then admits only the selectors its profile lists,
--     * so which selector numbers reach this object is decided outside the driver. A tunnel call carries the real ABI method in its
--     * first eight bytes and may use ANY admitted selector: {magic, method, payload...} in, the method's exact output out. Method
--     * 0xffffffff is a probe that only proves the selector was admitted. */
--    if(arguments && arguments->structureInput && arguments->structureInputSize>=8 &&
--        static_cast<const uint32_t *>(arguments->structureInput)[0]==NativeAdrenoTunnelMagic) {
--        const uint32_t *header=static_cast<const uint32_t *>(arguments->structureInput);
--        if(header[1]==0xffffffffu) {
--            native_adreno_metal_diag.probes=native_adreno_metal_diag.probes+1;
--            return kIOReturnSuccess;
--        }
--        native_adreno_metal_diag.tunnel_calls=native_adreno_metal_diag.tunnel_calls+1;
--        const IOReturn tunneled=run(header[1],reinterpret_cast<const uint8_t *>(arguments->structureInput)+8,
--            arguments->structureInputSize-8,arguments->structureOutput,arguments->structureOutputSize);
--        native_adreno_metal_diag.ext_status=uint32_t(tunneled);
--        return tunneled;
--    }
-     native_adreno_metal_diag.ext_selector=selector;
-     native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
-     native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
-@@ -1240,7 +1210,7 @@
- /* limit > 0 caps the connections ever granted to each process name (sheng-gpu-metal-opens): a plugin that crashes its host process on
-  * every launch (the process respawns and loads it again) must not keep a system process in a crash loop. Concurrency is the other bound:
-  * NativeAdrenoMaxClients connections at a time (ARCHITECTURE 6.2). */
--extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
-+static IOReturn openGpuClient(IOService *provider,task_t owningTask,void *securityID,uint32_t type,
-     OSDictionary *properties,IOUserClient **handler,unsigned limit)
- {
-     if(handler)*handler=nullptr;
-@@ -1310,10 +1280,6 @@
-     const bool kernel=owningTask==kernel_task;
-     char opener[20]={};
-     proc_selfname(opener,sizeof opener);
--    if(!kernel && (macf || resolver!=uint32_t(kIOReturnSuccess))) {
--        connection->setProperty("NativeSandboxGrant",kOSBooleanTrue);
--        native_adreno_metal_diag.grants=native_adreno_metal_diag.grants+1;
--    }
-     IOLockLock(g.lock);
-     waitForRecoveryLocked();
-     /* A global device loss (hang class, no recovery left) refuses a GPU connection (ARCHITECTURE 4.13.4), a page fault never does; a name
-@@ -1373,6 +1339,17 @@
-     *handler=connection;
-     return kIOReturnSuccess;
- }
-+extern "C" IOReturn native_adreno_new_user_client(IOService *provider, task_t owningTask, void *securityID, uint32_t type,
-+    OSDictionary *properties, IOUserClient **handler, unsigned limit)
-+{
-+    IOReturn status = openGpuClient(provider, owningTask, securityID, type, properties, handler, limit);
-+    char name[32] = {};
-+    proc_selfname(name, sizeof name);
-+    IOLog("PianoA830: %s opens the accelerator, type %#x: %#x (pid %d, service %s)\n",
-+          name, unsigned(type), unsigned(status), proc_selfpid(), provider->getName());
-+    return status;
-+}
-+
- extern "C" void native_adreno_note_property_read(const char *key)
- {
-     if(key && !strcmp(key,"MetalPluginName")) {
-diff --git a/package/PianoA830/adreno830/NativeAdrenoCpu.cpp b/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
---- a/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
-+++ b/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
-@@ -7,7 +7,7 @@
- #include <kern/clock.h>
- #include <vm/memory_types.h>
- extern "C" vm_offset_t phystokv(uint64_t pa);
--extern "C" uint64_t gPhysBase,gPhysSize;   /* the physical range phystokv covers (the kernel's own DRAM); anything else panics in phystokv */
-+extern "C" boolean_t pmap_valid_address(uint64_t physical);
- extern "C" void pmap_set_cache_attributes(ppnum_t pn,unsigned int cacheattr);
- extern "C" unsigned int pmap_cache_attributes(ppnum_t pn);
- /* Time and bytes of every CPU cache maintenance pass (the board page shows them per submission), and the pages user BOs made
-@@ -91,11 +91,10 @@
-         if(line>4096) {enable_preemption();return kIOReturnUnsupported;}
-         __asm__ volatile("dsb sy":::"memory");
-         for(unsigned run=0;run<64 && offset<bytes;++run,offset+=4096) {
--            /* A page outside the kernel's DRAM is device memory (the firmware framebuffer the display hand-off imports): the CPU maps it
--             * uncached (kIOMapInhibitCache), no cache line of it exists to maintain, and phystokv would panic on it (int-080: illegal PA
--             * 0xb8000000). */
-+            /* XNU tracks each adopted page, including low DRAM outside the main span.
-+             * Device framebuffer pages are uncached and have no physical aperture alias. */
-             const uint64_t page=physical+offset;
--            if(page<gPhysBase || page-gPhysBase>=gPhysSize)continue;
-+            if(!pmap_valid_address(page))continue;
-             const vm_offset_t alias=phystokv(page);
-             if(!alias) {__asm__ volatile("dsb sy":::"memory");enable_preemption();return kIOReturnUnsupported;}
-             for(uintptr_t address=alias,end=alias+4096;address<end;address+=line) {
-@@ -110,6 +109,19 @@
-     noteMaintenance(began,bytes);
-     return kIOReturnSuccess;
- }
-+/* Check every span before changing any attribute. A physically contiguous span
-+ * can cross a reserved hole even when its first and last addresses are DRAM. */
-+static bool managedCacheSpans(const NativeAdrenoPhysicalSpan *spans,size_t count)
-+{
-+    if(!spans || !count)return false;
-+    for(size_t i=0;i<count;++i) {
-+        const NativeAdrenoPhysicalSpan &span=spans[i];
-+        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes)return false;
-+        for(uint64_t offset=0;offset<span.bytes;offset+=4096)
-+            if(!pmap_valid_address(span.physical+offset))return false;
-+    }
-+    return true;
-+}
- /* A user BO's pages become Normal non-cacheable (write-combined) for every CPU mapping the pmap tracks: the kernel's own mapping and each
-  * client view. The views did not get the cache mode their mapping asked for (int-070: Turnip's write-combine view left IB words in a CPU
-  * cache line), but they do take the page's own attribute. That is the Linux msm model for its WC BOs: CPU writes reach DRAM, the GPU's
-@@ -118,29 +130,23 @@
-  * Before the pages go back to the VM they get the default attribute again. */
- IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,size_t count,bool write_combined)
- {
--    if(!spans || !count)return kIOReturnBadArgument;
-+    if(!managedCacheSpans(spans,count))return kIOReturnBadArgument;
-     uint64_t pages=0;
-     for(size_t i=0;i<count;++i) {
--        const NativeAdrenoPhysicalSpan &span=spans[i];
--        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
--            span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
--        pages+=span.bytes/4096;
--    }
--    for(size_t i=0;i<count;++i)
-         for(uint64_t offset=0;offset<spans[i].bytes;offset+=4096)
-             pmap_set_cache_attributes((ppnum_t)((spans[i].physical+offset)>>12),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
-+        pages+=spans[i].bytes/4096;
-+    }
-     if(write_combined)__atomic_fetch_add(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
-     else __atomic_fetch_sub(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
-     return kIOReturnSuccess;
- }
- IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *spans,size_t count,uint32_t *reset)
- {
--    if(!spans || !count || !reset)return kIOReturnBadArgument;
-+    if(!reset || !managedCacheSpans(spans,count))return kIOReturnBadArgument;
-     const uint64_t began=mach_absolute_time();
-     for(size_t i=0;i<count;++i) {
-         const NativeAdrenoPhysicalSpan &span=spans[i];
--        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
--            span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
-         for(uint64_t offset=0;offset<span.bytes;offset+=4096) {
-             const ppnum_t pn=(ppnum_t)((span.physical+offset)>>12);
-             /* From the default attribute the pmap also cleans and invalidates the page (pmap_sync_wimg), so lines a cacheable view
-diff --git a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
---- a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
-+++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
-@@ -441,6 +441,18 @@
-     }
- }
- 
-+/* The other IRQ bits belong to other TCSes. Preserve their current state on every exit. */
-+static int restore_irq(Ctx *c, uint32_t bit, uint32_t original, int rc)
-+{
-+    const uint32_t current = rd(c, RscIrqEnable);
-+    if ((current & bit) != (original & bit) &&
-+        wr_checked(c, RscIrqEnable, (current & ~bit) | (original & bit))) {
-+        c->result->step = Sm8750RpmhStepCleanup;
-+        return Sm8750RpmhIoError;
-+    }
-+    return rc;
-+}
-+
- static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait_mask)
- {
-     Sm8750RpmhResult *r = c->result;
-@@ -473,9 +485,12 @@
- 
-     r->step = Sm8750RpmhStepIrqMask;
-     const uint32_t irq = r->irq_enable = rd(c, RscIrqEnable);
--    int rc = wr_checked(c, RscIrqEnable, irq & ~bit);
-+    int rc = wr_checked(c, RscIrqEnable, irq | bit);
-     if (rc)
--        return rc;
-+        return restore_irq(c, bit, irq, rc);
-+    /* A pending bit before our trigger belongs to an earlier request. */
-+    if (rd(c, RscIrqStatus) & bit)
-+        return restore_irq(c, bit, irq, Sm8750RpmhBusy);
- 
-     r->step = Sm8750RpmhStepProgram;
-     for (unsigned i = 0; !rc && i < n; i++) {
-@@ -500,23 +515,18 @@
-         for (uint32_t p = 0; p < Sm8750RpmhPolls; p++) {
-             c->io->delay(c->io->context, Sm8750RpmhPollUs);
-             r->polls = p + 1;
--            r->status = rd(c, base + l.status);
--            int done = r->status == 1;
--            for (unsigned i = 0; i < n; i++) {
--                uint32_t v = rd(c, base + l.msgid + 12 + i * l.stride);
--                r->command[i] = v;
--                done &= v != 0xffffffffu && (v & Sm8750RpmhCmdComplete) == Sm8750RpmhCmdComplete;
--            }
--            if (done) {
-+            r->irq_status = rd(c, RscIrqStatus);
-+            if (r->irq_status != UINT32_MAX && (r->irq_status & bit)) {
-                 rc = Sm8750RpmhOk;
-                 break;
-             }
-         }
--        /* A TCS still owned by the hardware stays triggered with its IRQ masked; resetting or
--         * reusing it would need hardware qualification first. */
-+        r->status = rd(c, base + l.status);
-+        for (unsigned i = 0; i < n; i++)
-+            r->command[i] = rd(c, base + l.msgid + 12 + i * l.stride);
-+        /* A timeout leaves CONTROL, CMD_ENABLE, WAIT and pending IRQs untouched. */
-         if (rc)
--            return rc;
--        r->irq_status = rd(c, RscIrqStatus);
-+            return restore_irq(c, bit, irq, rc);
-     }
- 
-     /* Only an untriggered or a completed TCS goes back to the pool. */
-@@ -524,13 +534,14 @@
-     r->step = Sm8750RpmhStepCleanup;
-     if (wr_checked(c, base + l.control, Sm8750RpmhAmcEnable) || wr_checked(c, base + l.control, 0) ||
-         wr_checked(c, base + l.enable, 0) || wr_checked(c, base + l.wait, 0))
--        return Sm8750RpmhIoError;
--    wr(c, RscIrqClear, bit);
--    uint32_t current = rd(c, RscIrqEnable);
--    if (wr_checked(c, RscIrqEnable, (current & ~bit) | (irq & bit)))
--        return Sm8750RpmhIoError;
-+        return restore_irq(c, bit, irq, Sm8750RpmhIoError);
-+    if (!rc) {
-+        wr(c, RscIrqClear, bit);
-+        if (rd(c, RscIrqStatus) & bit)
-+            return restore_irq(c, bit, irq, Sm8750RpmhIoError);
-+    }
-     r->step = rc ? failed_step : (uint32_t)Sm8750RpmhStepDone;
--    return rc;
-+    return restore_irq(c, bit, irq, rc);
- }
- 
- int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
-diff --git a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
---- a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
-+++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
-@@ -249,16 +249,16 @@
-  *     or 2; anything else is refused. NTCS [17:12] and NCMD [31:27] in 3..16, n <= NCMD;
-  *  3. the first of TCS 0..2 with CONTROL, CMD_ENABLE and WAIT_FOR_CMPL 0, its IRQ_STATUS bit 0
-  *     and STATUS 1;
-- *  4. clear its IRQ_ENABLE bit; per command MSGID 0x10108, ADDR, DATA; WAIT_FOR_CMPL =
-+ *  4. enable its IRQ and confirm it has no pending completion; per command MSGID 0x10108, ADDR, DATA; WAIT_FOR_CMPL =
-  *     wait_mask; CMD_ENABLE = (1<<n)-1; CONTROL 0x10000, then trigger with 0x01010000. Every
-  *     write except the trigger must read back within 100 x 1 us;
-- *  5. every 1 ms, at most 2000 times: STATUS 1 and every CMD_STATUS has 0x10100 (and is not
-- *     0xffffffff);
-+ *  5. every 1 ms, at most 2000 times: wait for the selected slot's new IRQ_STATUS bit. TCS STATUS and
-+ *     CMD_STATUS are recorded for diagnostics.
-  *  6. CONTROL 0x10000 then 0, CMD_ENABLE 0, WAIT_FOR_CMPL 0, IRQ_CLEAR the TCS bit, put back
-  *     the TCS's original IRQ_ENABLE bit keeping the others as read now.
-- * A TCS that timed out is left triggered with its IRQ masked: it is never idle again, so it is
-- * not reused, and its registers stay as evidence. A TCS that failed before the trigger is
-- * cleaned as in step 6. Commands are checked first: 4-byte aligned address of slave 3, 4 or 5;
-+ * A triggered TCS without its completion stays programmed. Its original IRQ_ENABLE bit is
-+ * restored on every exit. Before the trigger the caller can undo its own programming without
-+ * acknowledging an interrupt. Commands are checked first: 4-byte aligned address of slave 3, 4 or 5;
-  * ARC data <= 0xff, VRM data < 0x2000, BCM data with bits 31 and 28 clear. */
- int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
-     uint32_t wait_mask, Sm8750RpmhResult *result);
-diff --git a/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c b/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
---- a/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
-+++ b/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
-@@ -281,6 +281,7 @@
-     long complete_ms;                       /* completion this long after the trigger; < 0 never */
-     long status_lag_ms;                     /* STATUS turns idle this long after every CMD_STATUS completed */
-     uint64_t idle_at;
-+    int suppress_irq;                       /* idle and command status without a new completion IRQ */
-     int partial;                            /* last command never gets COMPL */
-     int garbage;                            /* CMD_STATUS reads 0xffffffff after completion */
-     unsigned pending;
-@@ -332,7 +333,7 @@
-         if (reg != b + m->control || !(value & Sm8750RpmhAmcTrigger))
-             continue;
-         CHECK(s < Sm8750RpmhActiveTcs && value == (Sm8750RpmhAmcEnable | Sm8750RpmhAmcTrigger));
--        CHECK(!(m->regs[Sm8750RpmhTcsBase / 4] & (1u << s)));      /* its IRQ is masked while it runs */
-+        CHECK(m->regs[Sm8750RpmhTcsBase / 4] & (1u << s));         /* completion IRQ armed before triggering */
-         CHECK(m->nsent < 32);
-         m->triggered = 1;
-         Sent *t = &m->sent[m->nsent++];
-@@ -384,7 +385,8 @@
-     if (m->now < m->idle_at)
-         return;
-     m->regs[(b + m->status) / 4] = 1;
--    m->regs[(Sm8750RpmhTcsBase + 4) / 4] |= 1u << m->pending;
-+    if (!m->suppress_irq && (m->regs[Sm8750RpmhTcsBase / 4] & (1u << m->pending)))
-+        m->regs[(Sm8750RpmhTcsBase + 4) / 4] |= 1u << m->pending;
-     m->pending = ~0u;
-     m->idle_at = 0;
- }
-@@ -841,13 +843,13 @@
-     const struct {
-         uint32_t reg, value;
-     } want[] = {
--        {0xd00, 0x86},
-+        {0xd00, 0x87},
-         {c0, 0x10108}, {c0 + 4, 0x30010}, {c0 + 8, 3},
-         {c1, 0x10108}, {c1 + 4, 0x30000}, {c1 + 8, 4},
-         {b + m->wait, 3}, {b + m->enable, 3},
-         {b + m->control, 0x10000}, {b + m->control, 0x01010000},
-         {b + m->control, 0x10000}, {b + m->control, 0}, {b + m->enable, 0}, {b + m->wait, 0},
--        {0xd08, 1}, {0xd00, 0x87},
-+        {0xd08, 1},
-     };
-     CHECK(m->nlog == sizeof(want) / sizeof(want[0]));
-     for (unsigned i = 0; i < m->nlog; i++)
-@@ -953,7 +955,8 @@
-     m->ignored = 0;
-     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0);  /* cleaned TCS is reused */
- 
--    m->ignored = 0xd00;                                     /* IRQ_ENABLE mask does not stick: nothing else is written */
-+    m->regs[0xd00 / 4] &= ~1u;
-+    m->ignored = 0xd00;                                     /* IRQ enable does not stick: nothing else is written */
-     m->nlog = 0;
-     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepIrqMask);
-     CHECK(m->nlog == 1 && m->nsent == 1);
-@@ -969,6 +972,7 @@
- 
-     Rsc *m = rsc_new(3, 16);
-     Sm8750RpmhIo io = rsc_io(m);
-+    m->regs[0xd00 / 4] = 0x86;                              /* restore the original bit even on cleanup failure */
-     m->lost_after_trigger = tcs(0) + m->control;            /* CONTROL keeps 0x01010000 */
-     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.tcs == 0 && m->nsent == 1);
-     CHECK(r.step == Sm8750RpmhStepCleanup && r.status == 1 && r.command[1] == 0x10100);
-@@ -1000,13 +1004,14 @@
- 
-     m = rsc_new(3, 16);
-     io = rsc_io(m);
-+    m->regs[0xd00 / 4] = 0x86;
-     m->lost_after_trigger = 0xd00;                          /* the IRQ_ENABLE bit cannot be put back */
-     CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepCleanup);
--    CHECK(r.reg == 0xd00 && r.value == 0x86 && r.expect == 0x87 && r.tcs == 0);
-+    CHECK(r.reg == 0xd00 && r.value == 0x87 && r.expect == 0x86 && r.tcs == 0);
-     CHECK(!reg_of(m, tcs(0) + m->control) && !reg_of(m, tcs(0) + m->enable) && !(reg_of(m, 0xd04) & 1));
--    m->lost_after_trigger = 0;                              /* the TCS itself is idle again; its IRQ stays off */
--    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0 && r.irq_enable == 0x86);
--    CHECK(reg_of(m, 0xd00) == 0x86);
-+    m->lost_after_trigger = 0;                              /* the TCS itself is idle again; its IRQ stays on */
-+    CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0 && r.irq_enable == 0x87);
-+    CHECK(reg_of(m, 0xd00) == 0x87);
-     free(m);
- 
-     /* Never triggered, and the cleanup fails too: the cleanup failure is the one reported, and the
-@@ -1022,7 +1027,7 @@
-     free(m);
- }
- 
--/* Both completion conditions count: every CMD_STATUS completed and the TCS idle again. */
-+/* CMD_STATUS completes before this request's completion IRQ. */
- static void test_tcs_status_lag(void)
- {
-     Rsc *m = rsc_new(3, 16);
-@@ -1041,6 +1046,7 @@
-     Sm8750RpmhIo io = rsc_io(m);
-     Sm8750RpmhResult r;
-     const Sm8750RpmhCmd ddr[3] = {{0x50008, 0x642c50b1}, {0x50004, 0x22160858}, {0x50000, 0x60000000}};
-+    m->regs[0xd00 / 4] = 0x86;                              /* disabled before the timed-out request */
-     m->complete_ms = -1;
-     CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout);
-     CHECK(r.tcs == 0 && r.polls == 2000 && r.step == Sm8750RpmhStepPoll && m->now == 2000000);
-@@ -1052,15 +1058,15 @@
-     CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1 && r.polls == 3);
-     CHECK(reg_of(m, 0xd00) == 0x86 && reg_of(m, tcs(0) + m->control) == 0x01010000);
- 
--    m->partial = 1;                                         /* STATUS idle but one command not completed */
-+    m->suppress_irq = 1;                                    /* idle and stale completed commands do not identify this request */
-+    m->regs[0xd04 / 4] = 0x80;                             /* another slot has a real IRQ */
-     CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout && r.tcs == 1);
--    CHECK(r.status == 1 && r.command[0] == 0x10100 && r.command[2] == 0x100);
--    m->partial = 0;
--    m->garbage = 1;                                         /* all-ones reads are not a completion */
--    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout && r.tcs == 2);
--    CHECK(r.command[0] == 0xffffffffu);
--    m->garbage = 0;
--    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhBusy && r.busy == 7);
-+    CHECK(r.status == 1 && r.command[0] == 0x10100 && r.command[2] == 0x10100);
-+    CHECK(reg_of(m, tcs(1) + m->control) == 0x01010000 && reg_of(m, 0xd04) == 0x80);
-+    m->suppress_irq = 0;
-+    m->partial = 1;                                         /* the new IRQ identifies our WRITE despite an old CMD_STATUS */
-+    CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 2);
-+    CHECK(r.command[2] == 0x100 && reg_of(m, 0xd04) == 0x80 && reg_of(m, 0xd00) == 0x86);
-     free(m);
- }
- 
