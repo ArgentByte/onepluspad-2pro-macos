@@ -240,6 +240,14 @@ def bluetooth_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/bluetooth.py'))
 
 
+def thermal_version():
+    state = hashlib.sha256(audio_tools()['compiler_inputs']())
+    for path in sorted((REPO / 'drivers/soc/thermal').rglob('*')):
+        if path.is_file() and path.suffix in ('.cpp', '.h', '.json'):
+            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes())
+    return state.hexdigest()
+
+
 def policy_version():
     state = hashlib.sha256()
     state.update(audio_tools()['compiler_inputs']())
@@ -342,6 +350,8 @@ def collection(output, inputs, persistent):
     touch_stamp = objects / 'touch-inputs.sha256'
     buttons = input_version()
     buttons_stamp = objects / 'input-inputs.sha256'
+    thermal = thermal_version()
+    thermal_stamp = objects / 'thermal-inputs.sha256'
     policy = policy_version()
     policy_stamp = objects / 'policy-inputs.sha256'
     video = video_version()
@@ -398,6 +408,11 @@ def collection(output, inputs, persistent):
     elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
         in_container(output, image, 'drivers.py', '--gpu-only')
         gpu_stamp.write_text(gpu)
+    if fresh:
+        thermal_stamp.write_text(thermal)
+    elif not thermal_stamp.is_file() or thermal_stamp.read_text() != thermal:
+        in_container(output, image, 'drivers.py', '--thermal-only')
+        thermal_stamp.write_text(thermal)
     if not fresh and rebuild_video:
         in_container(output, image, 'drivers.py', '--video-only')
         video_stamp.write_text(video)
@@ -480,7 +495,7 @@ def collection(output, inputs, persistent):
             or storage_version() != version or wifi['kext_version']() != wifi_version
             or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power
             or backlight_version() != lighting or touch_version() != touch or input_version() != buttons or usb_version() != usb
-            or policy_version() != policy or bluetooth_version() != bt):
+            or thermal_version() != thermal or policy_version() != policy or bluetooth_version() != bt):
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
@@ -489,6 +504,7 @@ def collection(output, inputs, persistent):
     (output / (name + '.usb-version')).write_text(usb)
     (output / (name + '.wifi-version')).write_text(wifi_version)
     (output / (name + '.gpu-version')).write_text(gpu)
+    (output / (name + '.thermal-version')).write_text(thermal)
     (output / (name + '.backlight-version')).write_text(lighting)
     (output / (name + '.touch-version')).write_text(touch)
     (output / (name + '.input-version')).write_text(buttons)
@@ -994,6 +1010,7 @@ def main():
         lighting_stamp = (output / name).with_suffix('.backlight-version')
         touch_stamp = (output / name).with_suffix('.touch-version')
         buttons_stamp = (output / name).with_suffix('.input-version')
+        thermal_stamp = (output / name).with_suffix('.thermal-version')
         policy_stamp = (output / name).with_suffix('.policy-version')
         video_stamp = (output / name).with_suffix('.video-version')
         sensors_stamp = (output / name).with_suffix('.sensors-version')
@@ -1012,6 +1029,7 @@ def main():
                 or not lighting_stamp.is_file() or lighting_stamp.read_text() != backlight_version()
                 or not touch_stamp.is_file() or touch_stamp.read_text() != touch_version()
                 or not buttons_stamp.is_file() or buttons_stamp.read_text() != input_version()
+                or not thermal_stamp.is_file() or thermal_stamp.read_text() != thermal_version()
                 or not policy_stamp.is_file() or policy_stamp.read_text() != policy_version()
                 or not video_stamp.is_file() or video_stamp.read_text() != video_version()
                 or not sensors_stamp.is_file() or sensors_stamp.read_text() != sensors_version()

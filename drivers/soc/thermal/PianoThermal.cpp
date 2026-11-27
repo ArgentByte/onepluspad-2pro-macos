@@ -11,11 +11,16 @@
 #include <kern/clock.h>
 #include <kern/thread_call.h>
 #include <sys/reboot.h>
+#include <sys/sysctl.h>
+#include <mach/processor_info.h>
+#include <machine/machine_routines.h>
 #include "Scmi.h"
 #include "PmicAdc.h"
 using namespace pianothermal;
 
 extern "C" {
+kern_return_t processor_info(processor_t, processor_flavor_t, host_t *, processor_info_t, mach_msg_type_number_t *);
+processor_t cpu_to_processor(int);
 void adreno830_dcvs_park(void);
 int32_t adreno830_thermal_state(uint32_t *flags);
 volatile int32_t piano_thermal_state;
@@ -23,6 +28,28 @@ int reboot_kernel(int howto, char *message);
 }
 
 namespace {
+// Configuration is atomic; only the workloop owns the SCMI channel.
+// 0 restores the boot level, 1 fixes the requested kHz, 2 follows busiest-core load.
+int cpuMode=2, fixed0=0, fixed1=0, cap0=0, cap1=0;
+int config SYSCTL_HANDLER_ARGS {
+    int value=__atomic_load_n(static_cast<int *>(arg1),__ATOMIC_RELAXED);
+    int error=sysctl_handle_int(oidp,&value,0,req);
+    if (error || !req->newptr) return error;
+    if (value<0 || (arg1==&cpuMode && value>2)) return EINVAL;
+    __atomic_store_n(static_cast<int *>(arg1),value,__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_NODE_MANUAL(_kern, OID_AUTO, erhai_cpu, CTLFLAG_RW, 0, "CPU frequency policy");
+#define CPU_CTL(name, ptr, description) \
+    SYSCTL_OID_MANUAL(_kern_erhai_cpu, OID_AUTO, name, CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED, ptr, 0, config, "I", description)
+CPU_CTL(mode,&cpuMode,"0 boot, 1 fixed, 2 load governor");
+CPU_CTL(fixed0_khz,&fixed0,"Domain 0 fixed kHz; 0 firmware maximum");
+CPU_CTL(fixed1_khz,&fixed1,"Domain 1 fixed kHz; 0 firmware maximum");
+CPU_CTL(cap0_khz,&cap0,"Domain 0 ceiling; 0 firmware maximum");
+CPU_CTL(cap1_khz,&cap1,"Domain 1 ceiling; 0 firmware maximum");
+struct sysctl_oid *controls[]={&sysctl__kern_erhai_cpu,&sysctl__kern_erhai_cpu_mode,
+    &sysctl__kern_erhai_cpu_fixed0_khz,&sysctl__kern_erhai_cpu_fixed1_khz,
+    &sysctl__kern_erhai_cpu_cap0_khz,&sysctl__kern_erhai_cpu_cap1_khz};
 uint64_t nowUs(void *) {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -72,6 +99,9 @@ class PianoThermal : public IOService {
     scmi::Channel channel;
     scmi::Domain domains[2]{};
     int saved[2]={-1,-1}, applied[2]={-1,-1};
+    struct Load { uint32_t ticks[CPU_STATE_MAX]{}; bool valid=false; } loads[64];
+    unsigned busy[2]{}, sampleMs=100;
+    void readLoad();
     unsigned active[3]{}, gpuKhz=0, xoStage=0;
     bool parked=false, halting=false, attached=false;
     uint64_t polls=0;
@@ -102,6 +132,18 @@ void PianoThermal::initScmi() {
     for (unsigned d=0; d<2 && d<protocol.domains; ++d) {
         r=scmi::describeDomain(channel,protocol.version,d,domains[d]);
         if (r) domains[d].count=0;
+        if (domains[d].count) {
+            scmi::levelGet(channel,domains[d],d,saved[d]);
+            applied[d]=saved[d];
+            if (domains[d].rateLimitUs/1000+1>sampleMs) sampleMs=domains[d].rateLimitUs/1000+1;
+            char name[48];
+            snprintf(name,sizeof(name),"cpu%u-boot-khz",d);
+            if (saved[d]>=0) setProperty(name,domains[d].levels[saved[d]].khz,32);
+            snprintf(name,sizeof(name),"cpu%u-levels-khz",d);
+            uint32_t levels[scmi::kMaxLevels];
+            for (unsigned i=0;i<domains[d].count;++i) levels[i]=domains[d].levels[i].khz;
+            setProperty(name,levels,domains[d].count*sizeof(uint32_t));
+        }
         IOLog("PianoThermal: SCMI domain %u levels %u status %d\n",d,domains[d].count,r);
     }
 }
@@ -120,31 +162,71 @@ void PianoThermal::initAdc() {
     adcReady=true;
 }
 
+void PianoThermal::readLoad() {
+    busy[0]=busy[1]=0;
+    const auto *topology=ml_get_topology_info();
+    for (unsigned i=0; topology && i<topology->num_cpus && i<64; ++i) {
+        unsigned d=(topology->cpus[i].phys_id>>16)&255;
+        if (d>=2) continue;
+        auto processor=cpu_to_processor(topology->cpus[i].cpu_id);
+        processor_cpu_load_info_data_t info{};
+        mach_msg_type_number_t count=PROCESSOR_CPU_LOAD_INFO_COUNT;
+        host_t host;
+        auto &prev=loads[i];
+        if (!processor || processor_info(processor,PROCESSOR_CPU_LOAD_INFO,&host,
+            reinterpret_cast<processor_info_t>(&info),&count)!=KERN_SUCCESS) {
+            prev.valid=false; continue;
+        }
+        uint64_t total=0, idle=0;
+        for (unsigned j=0;j<CPU_STATE_MAX;++j) {
+            uint32_t delta=info.cpu_ticks[j]-prev.ticks[j];
+            total+=delta;
+            if (j==CPU_STATE_IDLE) idle=delta;
+            prev.ticks[j]=info.cpu_ticks[j];
+        }
+        unsigned load=prev.valid && total ? unsigned((total-idle)*1000/total) : 1000;
+        if (load>busy[d]) busy[d]=load;
+        prev.valid=true;
+    }
+}
+
 void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
     auto &dom=domains[d];
-    if (!dom.count || !dom.canSet || (!pressure && saved[d]<0)) return;
-    if (pressure && saved[d]<0) {
-        int index=-1;
-        if (scmi::levelGet(channel,dom,d,index) || index<0) {
-            IOLog("PianoThermal: cannot read domain %u level\n",d);
-            return;
-        }
-        saved[d]=index;
+    if (!dom.count) return;
+    int current=-1;
+    int status=scmi::levelGet(channel,dom,d,current);
+    const int mode=__atomic_load_n(&cpuMode,__ATOMIC_RELAXED);
+    unsigned cap=__atomic_load_n(d?&cap1:&cap0,__ATOMIC_RELAXED);
+    unsigned fixed=__atomic_load_n(d?&fixed1:&fixed0,__ATOMIC_RELAXED);
+    unsigned target=dom.count-1;
+    if (mode==0 && saved[d]>=0) target=saved[d];
+    if (mode==1 && fixed) target=scmi::fastestAtMost(dom,fixed);
+    if (mode==2 && current>=0) {
+        // 25% headroom, as Linux schedutil; a saturated core jumps to boost.
+        uint64_t want=uint64_t(dom.levels[current].khz)*busy[d]/800;
+        if (busy[d]<900) target=scmi::slowestAtLeast(dom,uint32_t(want));
     }
-    int target=saved[d];
+    if (cap) { unsigned ceiling=scmi::fastestAtMost(dom,cap); if (target>ceiling) target=ceiling; }
     if (pressure==2) target=0;
-    if (pressure==1 && target>0) --target;
-    if (target!=applied[d]) {
-        int rc=scmi::levelSet(channel,dom,d,target);
-        IOLog("PianoThermal: CPU domain %u request %u kHz status %d\n",d,dom.levels[target].khz,rc);
-        if (rc) return;
-        applied[d]=target;
+    else if (pressure==1 && target) --target;
+    if (dom.canSet && (current<0 || target!=unsigned(current))) {
+        status=scmi::levelSet(channel,dom,d,target);
+        if (!status) applied[d]=target;
+        // Read back: a requested level is not a measured clock.
+        if (!status) status=scmi::levelGet(channel,dom,d,current);
     }
-    if (!pressure) saved[d]=applied[d]=-1;
+    if (!status && current<0) status=-2;
+    char name[48];
+    snprintf(name,sizeof(name),"cpu%u-current-khz",d);
+    if (!status && current>=0) setProperty(name,dom.levels[current].khz,32);
+    else removeProperty(name);
+    snprintf(name,sizeof(name),"cpu%u-scmi-status",d); setProperty(name,uint32_t(status),32);
+    snprintf(name,sizeof(name),"cpu%u-busy-permille",d); setProperty(name,busy[d],32);
 }
 
 void PianoThermal::poll() {
-    const bool log=!(polls++%60);
+    const bool log=!(polls++%600);
+    readLoad();
     bool critical=false;
     for (unsigned c=0; c<4; ++c) {
         if (!tm[c].base) continue;
@@ -170,6 +252,7 @@ void PianoThermal::poll() {
         }
     }
     if (critical) {
+        for (unsigned d=0; d<2; ++d) scaleCpu(d,2);
         piano_thermal_state=3;
         adreno830_dcvs_park();
         if (!halting) {
@@ -180,7 +263,7 @@ void PianoThermal::poll() {
         timer->setTimeoutMS(1000);
         return;
     }
-    if (adcReady) {
+    if (adcReady && polls%10==1) {
         adc::Reading reading;
         auto err=adc.convert(adc::xo,reading);
         if (err==adc::Err::none) {
@@ -206,7 +289,7 @@ void PianoThermal::poll() {
         int temperature=adreno830_thermal_state(&flags);
         IOLog("PianoThermal: GPU %d deci-C flags %#x; thermal state %d\n",temperature,flags,piano_thermal_state);
     }
-    timer->setTimeoutMS(1000);
+    timer->setTimeoutMS(sampleMs);
 }
 
 void PianoThermal::cleanup() {
@@ -238,6 +321,7 @@ bool PianoThermal::start(IOService *provider) {
     shutdownCall=thread_call_allocate(halt,nullptr);
     attached=loop && timer && loop->addEventSource(timer)==kIOReturnSuccess;
     if (!attached || !shutdownCall) { cleanup(); return false; }
+    for (auto *oid:controls) sysctl_register_oid(oid);
     initScmi();
     initAdc();
     IOLog("PianoThermal: XO conversion %s\n",adcReady?"available":"unavailable");
@@ -251,7 +335,9 @@ void PianoThermal::stop(IOService *provider) {
         loop->removeEventSource(timer);
         attached=false;
     }
-    for (unsigned d=0; d<2; ++d) scaleCpu(d,0);
+    for (unsigned i=sizeof(controls)/sizeof(controls[0]); i>0; --i) sysctl_unregister_oid(controls[i-1]);
+    for (unsigned d=0; d<2; ++d)
+        if (saved[d]>=0 && domains[d].canSet) scmi::levelSet(channel,domains[d],d,saved[d]);
     if (gpuKhz) gpuCeiling(0);
     cleanup();
     IOService::stop(provider);

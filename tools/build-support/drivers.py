@@ -408,6 +408,11 @@ def extra_driver(name):
     shutil.copyfile(DRIVERS / 'soc/camera/PianoCamera.json.license', OUTPUT / 'PianoCamera.json.license')
 
 
+def thermal_driver():
+    thermal = DRIVERS / 'soc/thermal'
+    compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
+
+
 def main():
     sdk_headers()
     display_abi()
@@ -422,8 +427,7 @@ def main():
     touch_driver()
     input_driver()
     graphics()
-    thermal = DRIVERS / 'soc/thermal'
-    compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
+    thermal_driver()
     policy_driver()
     bluetooth_driver()
     video_driver()
@@ -443,6 +447,8 @@ if __name__ == '__main__':
         usb_driver()
     elif sys.argv[1:] == ['--gpu-only']:
         graphics()
+    elif sys.argv[1:] == ['--thermal-only']:
+        thermal_driver()
     elif sys.argv[1:] == ['--policy-only']:
         policy_driver()
     elif sys.argv[1:] == ['--video-only']:
