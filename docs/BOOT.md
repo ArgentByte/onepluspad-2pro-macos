@@ -3,6 +3,8 @@
 
 [English](BOOT.en.md)
 
+首次安装从[安装说明](INSTALL.md)开始。
+
 支持临时启动和从 Ubuntu 一次性启动 macOS。需要已解锁 Bootloader、专用 macOS 分区及本地构建的载荷；仅有小型启动镜像还不够。[构建说明](BUILD.md)包含完整依赖和系统卷入口。
 
 ## 临时启动

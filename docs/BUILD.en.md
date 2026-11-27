@@ -3,6 +3,8 @@
 
 [中文](BUILD.md)
 
+See [installation](INSTALL.en.md) for initial writes, Data overlay format and recovery. SDK `settings_sha256` checks only `SDKSettings.json`, not the entire SDK; acquisition sources are the Apple Developer Downloads pages in the lockfile.
+
 Run `tools/build` from the clone with Python 3.12+, Git, GNU patch, dpkg-deb and Docker. Keep the input and output directories outside the repository. The kernel, drivers and board firmware compile in a local x86_64 container built from a fixed Ubuntu snapshot. Allow about 8 GiB of working space for a boot image with cached sources. System volumes require additional space for the Apple inputs and root image. Install the Python cryptography package for IPSW downloads and liblzfse when decrypting AEA members. Use a fresh output directory after changing a source or pin.
 
 ## Target memory map

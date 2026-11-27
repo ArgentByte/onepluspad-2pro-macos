@@ -3,6 +3,8 @@
 
 [English](BUILD.en.md)
 
+首次落盘、Data 覆盖层格式和回退见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。
+
 在本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、dpkg-deb 和 Docker。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统卷另外需要 Apple 输入和根镜像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。更换源码或锁文件后使用新的输出目录。
 
 ## 目标平板的内存表

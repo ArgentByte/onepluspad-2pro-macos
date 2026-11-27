@@ -3,6 +3,8 @@
 
 [中文](BOOT.md)
 
+Start with the [installation guide](INSTALL.en.md) for a first installation.
+
 Temporary boot and a one-time macOS selection from Ubuntu are supported. An unlocked bootloader, dedicated macOS partitions and locally built payloads are required; the small boot image alone is insufficient. The [build guide](BUILD.en.md) covers dependencies and system volume construction.
 
 ## Temporary boot

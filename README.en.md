@@ -7,7 +7,7 @@ A port that runs macOS natively on the OnePlus Pad 2 Pro (sold elsewhere as the 
 
 Native means the macOS kernel runs directly on the tablet's hardware, as one of its operating systems next to Android and Linux. It is not a virtual machine inside another system.
 
-**Native boot reaches the Finder desktop.** It supports temporary boot from a computer and a one-time macOS selection from Ubuntu. Data persists in its dedicated partition, and resets return to Ubuntu by default. Measured panel scanning is about 120 Hz, and dedicated-app front/rear capture and torch operation have been tested. Everyday features are still in development. See [support status](docs/STATUS.en.md) and [boot instructions](docs/BOOT.en.md).
+**Native boot reaches the Finder desktop.** It supports temporary boot from a computer and a one-time macOS selection from Ubuntu. Data persists in its dedicated partition, and resets return to Ubuntu by default. Supports approximately 120 Hz panel scanning, dedicated-app front/rear capture and torch operation. Everyday features are still in development. See [support status](docs/STATUS.en.md) [installation instructions](docs/INSTALL.en.md), and [boot instructions](docs/BOOT.en.md).
 
 ## Build
 

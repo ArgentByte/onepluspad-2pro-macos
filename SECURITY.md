@@ -1,10 +1,18 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# Security
+# 安全说明
 
-This is a development port. Builds made from this repository relax several
-macOS protections so that the system can run on non-Apple hardware; the
-details are listed in [docs/STATUS.md](docs/STATUS.md) once a build exists.
-Do not keep sensitive data on a device running it.
+[English](SECURITY.en.md)
 
-To report a vulnerability in this project's own code, open a private
-security advisory on the repository rather than a public issue.
+这是使用自编内核和驱动的开发移植，不能提供原厂 Apple 设备的安全保证。请勿在此系统保存敏感数据。
+
+- Bootloader 必须解锁，合体镜像默认使用 AVB NONE；可用本地密钥签名，但不建立 Apple 的硬件信任链。
+- [板级配置](boards/erhai/board.toml) 使用开发启动策略（`lp-sip0=2`、`lp-sip1=1`），不启用 Apple CTRR，boot manifest hash 为占位值。不能据此宣称完整 SIP、密封启动或 Apple 安全启动保护。
+- 内核集合及信任缓存由本地构建组装，允许项目驱动和图形组件；支持 ad-hoc 签名的 arm64 程序。保留 AMFI 参数不等于恢复原厂信任链，也不表示所有 AMFI 检查都被关闭。
+- 默认桌面配方自动登录；随机密码保存在构建目录 `desktop/account.txt`。在部署前通过私有配方设定账户策略，并保护构建输出。
+- FileVault 不受支持。系统分区只读和专用分区写入规则是防误写措施，不提供静态数据加密。USB 调试通道及内核日志会暴露系统信息；仅连接可信主机。
+
+## 报告问题
+
+请通过本仓库 GitHub 页面的私密漏洞报告（Security → Report a vulnerability）报告本项目代码中的漏洞，不要在公开 issue 中附漏洞利用细节、凭据或设备私有数据。不承诺响应时限。
+
+报告应含受影响的源码提交、最小复现和影响范围；去掉账户、校准与密钥信息。修复可用后再协调公开细节。
