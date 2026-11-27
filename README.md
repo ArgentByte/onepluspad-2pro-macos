@@ -7,7 +7,7 @@
 
 原生的意思是：macOS 的内核直接运行在平板的硬件上，和 Android、Linux 一样是这台平板的一个系统，不是在别的系统里开虚拟机。
 
-**已能原生启动到 Finder 桌面。** 支持通过电脑临时启动，也支持从 Ubuntu 一次性进入 macOS；Data 保存到专用分区，复位后默认回到 Ubuntu。日用功能仍在开发。支持状态见 [docs/STATUS.md](docs/STATUS.md)，启动方式见 [docs/BOOT.md](docs/BOOT.md)。
+**已能原生启动到 Finder 桌面。** 支持通过电脑临时启动，也支持从 Ubuntu 一次性进入 macOS；Data 保存到专用分区，复位后默认回到 Ubuntu。已验证约 120 Hz 面板扫描、专用应用前后摄抓帧和手电；日用功能仍在开发。支持状态见 [docs/STATUS.md](docs/STATUS.md)，启动方式见 [docs/BOOT.md](docs/BOOT.md)。
 
 ## 构建
 
