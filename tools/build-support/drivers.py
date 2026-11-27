@@ -148,11 +148,19 @@ def backlight():
         stage = Path(tmp)
         archive = stage / 'display.tar'
         run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/NativeGopDisplay',
-            'package/PianoDpu/PianoDpuFlipClient.h', 'package/PianoDp/DpFake.h')
+            'package/PianoDpu', 'package/common/PianoIrq.h', 'package/PianoDp/DpFake.h')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
         run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
             '-i', DRIVERS / 'soc/display/gop-brightness.patch')
+        adapter = DRIVERS / 'soc/display/dpu'
+        run(sys.executable, adapter / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
+            INCLUDE / 'ErhaiDpuBoard.h')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', adapter / 'erhai-dpu.patch')
+        dpu = stage / 'package/PianoDpu'
+        compile_driver('PianoDpu', [dpu / n for n in ('PianoDpu.cpp', 'DpuFlip.cpp', 'DpuSlices.cpp')],
+                       [INCLUDE], descriptor=adapter / 'PianoDpu.json')
         compile_driver('NativeGopDisplay', [stage / 'package/NativeGopDisplay/NativeGopDisplay.cpp'],
                        [INCLUDE], ['NATIVE_GOP_IOMFB_ABI=2'])
 
@@ -165,6 +173,49 @@ def storage_driver(persistent=False):
         defines.append('NATIVE_UFS_DATA_WRITES=1')
     compile_driver('NativeUfs', [DRIVERS / 'soc/ufs/NativeUfs.cpp'], includes, defines,
                    destination=Path('/build/persistent-kexts') if persistent else OUTPUT)
+
+
+def usb_host():
+    import shutil
+    board = PROJECT / 'boards/erhai/board.toml'
+    host = DRIVERS / 'soc/usb/host'
+    pin = tomllib.loads((PROJECT / 'pins/usb-host.lock.toml').read_text())['source']
+    checkout = Path('/build/usb-host-upstream')
+    run(sys.executable, host / 'board-header.py', board, INCLUDE / 'ErhaiUsbHostBoard.h')
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        archive = stage / 'usb-host.tar'
+        run('git', '-C', checkout, 'archive', '--output', archive, pin['commit'],
+            'package/PianoUsbHost', 'package/PianoXhciHost', 'package/PianoDwc3', 'package/PianoPower',
+            'package/include', 'package/common', 'data/usb-xhci', 'tooling/k27/xhci-abi.py',
+            'tooling/k27/k27_tree.py', 'tooling/k27/kext/PianoUsbHostStackA2.json')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        for name in ('erhai-usb-host.patch', 'erhai-usb-host-loan.patch'):
+            run('patch', '--batch', '--fuzz=0', '-p1', '-d', stage, '-i', host / name)
+        pkg = stage / 'package'
+        compile_driver('PianoUsbHost', [pkg / 'PianoUsbHost/PianoUsbHost.cpp'],
+                       [pkg / name for name in ('PianoUsbHost', 'PianoDwc3', 'PianoPower', 'include')] + [INCLUDE],
+                       descriptor=host / 'PianoUsbHost.json')
+        abi = stage / 'tooling/k27/xhci-abi.py'
+        base = INPUTS / 'desktop_collection.bin'
+        out = OUTPUT / 'PianoXhciHost'
+        out.mkdir(exist_ok=True)
+        obj = out / 'PianoXhciHost.o'
+        thunks = out / 'xhci-thunks.o'
+        run(sys.executable, abi, 'check-kc', base)
+        run(sys.executable, abi, 'header', '--out', out)
+        run(sys.executable, K27 / 'build-native-kext.py', 'PianoXhciHost', pkg / 'PianoXhciHost/PianoXhciHost.cpp',
+            '-I', out, '--obj', 'native-obj', '--out', out)
+        run(sys.executable, abi, 'thunks', obj, '--out', out)
+        run('/usr/lib/llvm-21/bin/clang', '-target', 'arm64e-apple-ios', '-c', out / 'xhci-thunks.S', '-o', thunks)
+        run(sys.executable, abi, 'check-object', obj, '--thunks', thunks)
+        run(sys.executable, abi, 'check-imports', base, '--objects', obj, thunks, '--descriptor', host / 'PianoXhciHost.json')
+        (out / 'objects.json').write_text(json.dumps([str(obj), str(thunks)]))
+        spec = json.loads((host / 'PianoXhciHost.json').read_text())
+        spec['objects'] = str(out / 'objects.json')
+        (OUTPUT / 'PianoXhciHost.json').write_text(json.dumps(spec, indent=2))
+        shutil.copyfile(stage / 'tooling/k27/kext/PianoUsbHostStackA2.json', OUTPUT / 'PianoUsbHostStackA2.json')
 
 
 def usb_driver():
@@ -187,6 +238,8 @@ def usb_driver():
         compile_driver('PianoDwc3', [usb / 'PianoDwc3.cpp', usb / 'PianoUsbNet.cpp'],
                        [usb, *(PACKAGE / d for d in ('PianoKeyboard', 'PianoBacklight', 'PianoBluetooth', 'PianoPower')),
                         INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+
+    usb_host()
 
 
 def input_driver():
@@ -268,6 +321,64 @@ def bluetooth_driver():
                    descriptor=DRIVERS / 'soc/bluetooth/PianoBluetooth.json')
 
 
+def video_driver():
+    video = DRIVERS / 'soc/video'
+    pin = tomllib.loads((PROJECT / 'pins/video.lock.toml').read_text())['source']
+    with tempfile.TemporaryDirectory(dir='/build') as temp:
+        root = Path(temp)
+        archive = root / 'video.tar'
+        run('git', '-C', '/build/video-source', 'archive', '--output', archive, pin['commit'],
+            'package/PianoVideo', 'package/include', 'package/common')
+        with tarfile.open(archive) as files:
+            files.extractall(root, filter='data')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', root,
+            '-i', video / 'erhai-video.patch')
+        run(sys.executable, video / 'video-pin.py', PROJECT / 'boards/erhai/board.toml', root / 'ErhaiVideoBoard.h')
+        package = root / 'package'
+        vpu = package / 'PianoVideo'
+        common = package / 'common'
+        sources = [vpu / name for name in ('PianoVideo.cpp', 'FatVolume.c', 'QcomMdt.c', 'Sm8750Scm.c',
+                   'vt/PianoVideoVTParavirt.cpp', 'vt/PianoVideoVTHost.cpp')]
+        sources += [common / name for name in ('PianoFirmware.cpp', 'PianoFirmwareCore.c', 'PianoFirmwareZlib.c')]
+        compile_driver('PianoVideo', sources, [root, vpu, common, package / 'include', INCLUDE],
+                       ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=video / 'PianoVideo.json')
+    # VT registers its Apple-named classes only when the boot argument enables them.
+    objects = OUTPUT / 'PianoVideo'
+    vt = objects / 'PianoVideoVTParavirt.o'
+    late = objects / 'PianoVideoVTParavirt.late.o'
+    run('/usr/lib/llvm-21/bin/llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+        '--globalize-symbol=__GLOBAL__sub_I_PianoVideoVTParavirt.cpp', vt, late)
+    late.replace(vt)
+
+
+def sensors_driver():
+    folder = DRIVERS / 'soc/sensors'
+    pin = tomllib.loads((PROJECT / 'pins/sensors.lock.toml').read_text())['source']
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        root = Path(tmp)
+        archive = root / 'source.tar'
+        run('git', '-C', '/build/sensors-upstream', 'archive', '--output', archive, pin['commit'],
+            'package/PianoSensors', 'package/PianoAuto', 'package/include')
+        with tarfile.open(archive) as files:
+            files.extractall(root, filter='data')
+        run('patch', '--batch', '--fuzz=0', '-p1', '-d', root, '-i', folder / 'erhai-sensors.patch')
+        pkg = root / 'package'
+        sensors = pkg / 'PianoSensors'
+        run(sys.executable, folder / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
+            sensors / 'ErhaiSensorsBoard.h')
+        auto = pkg / 'PianoAuto'
+        sources = [sensors / 'PianoSensors.cpp', *sorted(sensors.glob('*.c')),
+                   auto / 'AutoStream.c', auto / 'AutoLight.c']
+        compile_driver('PianoSensors', sources, [sensors, auto, pkg / 'include', INCLUDE],
+                       descriptor=folder / 'PianoSensors.json')
+
+
+def touch_driver():
+    common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
+    touch = DRIVERS / 'board/erhai/touch'
+    compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
+
+
 def main():
     sdk_headers()
     display_abi()
@@ -279,20 +390,22 @@ def main():
     backlight()
     compile_driver('PianoNullEthernet', [PACKAGE / 'PianoNullEthernet/PianoNullEthernet.cpp'], [INCLUDE])
     compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
-    touch = DRIVERS / 'board/erhai/touch'
-    compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
+    touch_driver()
     input_driver()
     graphics()
     thermal = DRIVERS / 'soc/thermal'
     compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
     policy_driver()
     bluetooth_driver()
+    video_driver()
     usb_driver()
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--backlight-only']:
         backlight()
+    elif sys.argv[1:] == ['--touch-only']:
+        touch_driver()
     elif sys.argv[1:] == ['--input-only']:
         input_driver()
     elif sys.argv[1:] == ['--usb-only']:
@@ -301,6 +414,10 @@ if __name__ == '__main__':
         graphics()
     elif sys.argv[1:] == ['--policy-only']:
         policy_driver()
+    elif sys.argv[1:] == ['--video-only']:
+        video_driver()
+    elif sys.argv[1:] == ['--sensors-only']:
+        sensors_driver()
     elif sys.argv[1:] == ['--bluetooth-only']:
         bluetooth_driver()
     elif sys.argv[1:] == ['--persistent-data']:

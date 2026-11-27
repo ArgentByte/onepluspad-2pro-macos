@@ -132,8 +132,12 @@ def gpu_version():
 
 
 def usb_version():
-    tuning = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['usb']['repeater']['tuning']
-    state = hashlib.sha256(json.dumps(tuning).encode())
+    usb = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['usb']
+    state = hashlib.sha256(json.dumps(usb, sort_keys=True).encode())
+    state.update((REPO / 'pins/usb-host.lock.toml').read_bytes())
+    for path in sorted((REPO / 'drivers/soc/usb/host').iterdir()):
+        if path.suffix in ('.patch', '.json', '.py'):
+            state.update(path.name.encode() + path.read_bytes())
     state.update(audio_tools()['compiler_inputs']())
     for relative in ('tools/build-support/erhai-usb.patch', 'tools/build-support/usb-output-queue.patch',
                      'pins/usb-network.lock.toml'):
@@ -166,15 +170,32 @@ def keyboard_version(output):
 
 
 def backlight_version():
-    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['backlight']
+    spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
     folder = REPO / 'drivers/board/erhai/backlight'
     files = sorted(p for p in folder.rglob('*') if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
+    adapter = REPO / 'drivers/soc/display/dpu'
+    files += [adapter / n for n in ('board-header.py', 'PianoDpu.json', 'erhai-dpu.patch')]
+    files += [REPO / 'boards/erhai/gop.toml', REPO / 'pins/kernel.lock.toml']
     for path in [REPO / 'pins/backlight.lock.toml', REPO / 'drivers/soc/display/gop-brightness.patch',
                  REPO / 'tools/build-support/drivers.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
+
+
+def touch_version():
+    state = hashlib.sha256()
+    state.update(audio_tools()['compiler_inputs']())
+    folder = REPO / 'drivers/board/erhai/touch'
+    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.json'))
+    for path in [REPO / 'tools/build-support/drivers.py', *files]:
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    return state.hexdigest()
+
+
+def rotate_tools():
+    return runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
 
 
 def input_version():
@@ -192,7 +213,7 @@ def power_version(output):
     power = REPO / 'drivers/soc/power'
     files = sorted(p for p in power.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.c', '.h', '.json', '.py'))
     digest.update(audio_tools()['compiler_inputs']())
-    for path in [REPO / 'pins/power.lock.toml', *files]:
+    for path in [REPO / 'pins/power.lock.toml', REPO / 'pins/audio.lock.toml', *files]:
         digest.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     # The battery publisher and GLINK client compile against the audio provider's staged headers.
     staged = output / 'audio/source/package'
@@ -224,6 +245,30 @@ def policy_version():
     return state.hexdigest()
 
 
+def video_version():
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['video']
+    state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
+    state.update(audio_tools()['compiler_inputs']())
+    video = REPO / 'drivers/soc/video'
+    for path in (REPO / 'pins/video.lock.toml', video / 'erhai-video.patch', video / 'PianoVideo.json',
+                 video / 'video-pin.py', REPO / 'drivers/common/smmu/Sm8750SmmuLock.h'):
+        state.update(path.read_bytes())
+    return state.hexdigest()
+
+
+def sensors_version():
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    inputs = [board['sensors'], board['audio']['smmu'], board['audio']['smmu_size']]
+    state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
+    state.update(audio_tools()['compiler_inputs']())
+    folder = REPO / 'drivers/soc/sensors'
+    for path in [REPO / 'pins/sensors.lock.toml', REPO / 'tools/build-support/drivers.py',
+                 REPO / 'drivers/common/smmu/Sm8750SmmuLock.h', folder / 'PianoSensors.json',
+                 folder / 'board-header.py', folder / 'erhai-sensors.patch']:
+        state.update(path.read_bytes())
+    return state.hexdigest()
+
+
 def bluetooth_version():
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['wifi']
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
@@ -250,17 +295,32 @@ def collection(output, inputs, persistent):
     usb_stamp = objects / 'usb-inputs.sha256'
     lighting = backlight_version()
     lighting_stamp = objects / 'backlight-inputs.sha256'
+    touch = touch_version()
+    touch_stamp = objects / 'touch-inputs.sha256'
     buttons = input_version()
     buttons_stamp = objects / 'input-inputs.sha256'
     policy = policy_version()
     policy_stamp = objects / 'policy-inputs.sha256'
+    video = video_version()
+    video_stamp = objects / 'video-inputs.sha256'
+    sensors = sensors_version()
+    sensors_stamp = objects / 'sensors-inputs.sha256'
     bt = bluetooth_version()
     bt_stamp = objects / 'bluetooth-inputs.sha256'
     wifi = wifi_tools()
     wifi_version = wifi['kext_version']()
     wifi_stamp = objects / 'wifi-inputs.sha256'
     wifi_staged = False
-    if not (objects / 'PianoDwc3.json').is_file():
+    fresh = not (objects / 'PianoDwc3.json').is_file()
+    rebuild_usb = not usb_stamp.is_file() or usb_stamp.read_text() != usb or not (objects / 'PianoXhciHost.json').exists()
+    rebuild_video = not (objects / 'PianoVideo.json').is_file() or not video_stamp.is_file() or video_stamp.read_text() != video
+    if fresh or rebuild_usb:
+        pin = tomllib.loads((REPO / 'pins/usb-host.lock.toml').read_text())['source']
+        checkout('usb-host', pin, inputs, output / 'usb-host-upstream', objects_only=True)
+    if fresh or rebuild_video:
+        pin = tomllib.loads((REPO / 'pins/video.lock.toml').read_text())['source']
+        checkout('video', pin, inputs, output / 'video-source', objects_only=True)
+    if fresh:
         wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
         wifi_staged = True
         drivers(output, inputs)
@@ -268,18 +328,26 @@ def collection(output, inputs, persistent):
         stamp.write_text(version)
         gpu_stamp.write_text(gpu)
         lighting_stamp.write_text(lighting)
+        touch_stamp.write_text(touch)
         buttons_stamp.write_text(buttons)
         policy_stamp.write_text(policy)
+        video_stamp.write_text(video)
         bt_stamp.write_text(bt)
     elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
         in_container(output, image, 'drivers.py', '--gpu-only')
         gpu_stamp.write_text(gpu)
-    if not usb_stamp.is_file() or usb_stamp.read_text() != usb:
+    if not fresh and rebuild_video:
+        in_container(output, image, 'drivers.py', '--video-only')
+        video_stamp.write_text(video)
+    if not fresh and rebuild_usb:
         in_container(output, image, 'drivers.py', '--usb-only')
         usb_stamp.write_text(usb)
-    if not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
+    if not (objects / 'PianoDpu.json').is_file() or not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
         in_container(output, image, 'drivers.py', '--backlight-only')
         lighting_stamp.write_text(lighting)
+    if not touch_stamp.is_file() or touch_stamp.read_text() != touch:
+        in_container(output, image, 'drivers.py', '--touch-only')
+        touch_stamp.write_text(touch)
     if not buttons_stamp.is_file() or buttons_stamp.read_text() != buttons:
         in_container(output, image, 'drivers.py', '--input-only')
         buttons_stamp.write_text(buttons)
@@ -339,15 +407,27 @@ def collection(output, inputs, persistent):
     if not power_stamp.is_file() or power_stamp.read_text() != power:
         in_container(output, image, '/project/drivers/soc/power/compile.py')
         power_stamp.write_text(power)
+    if not sensors_stamp.is_file() or sensors_stamp.read_text() != sensors or not (objects / 'PianoSensors.json').is_file():
+        source = tomllib.loads((REPO / 'pins/sensors.lock.toml').read_text())['source']
+        checkout('sensors', source, inputs, output / 'sensors-upstream', objects_only=True)
+        in_container(output, image, 'drivers.py', '--sensors-only')
+        sensors_stamp.write_text(sensors)
     in_container(output, image, 'collection.py', *mode)
-    if keyboard_version(output) != keyboard or storage_version() != version or wifi['kext_version']() != wifi_version or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power or backlight_version() != lighting or input_version() != buttons or usb_version() != usb or policy_version() != policy or bluetooth_version() != bt:
+    if (sensors_version() != sensors or video_version() != video or keyboard_version(output) != keyboard
+            or storage_version() != version or wifi['kext_version']() != wifi_version
+            or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power
+            or backlight_version() != lighting or touch_version() != touch or input_version() != buttons or usb_version() != usb
+            or policy_version() != policy or bluetooth_version() != bt):
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     name = 'kernelcollection-persistent' if mode else 'kernelcollection'
     (output / (name + '.storage-version')).write_text(version)
+    (output / (name + '.sensors-version')).write_text(sensors)
+    (output / (name + '.video-version')).write_text(video)
     (output / (name + '.usb-version')).write_text(usb)
     (output / (name + '.wifi-version')).write_text(wifi_version)
     (output / (name + '.gpu-version')).write_text(gpu)
     (output / (name + '.backlight-version')).write_text(lighting)
+    (output / (name + '.touch-version')).write_text(touch)
     (output / (name + '.input-version')).write_text(buttons)
     (output / (name + '.policy-version')).write_text(policy)
     (output / (name + '.bluetooth-version')).write_text(bt)
@@ -535,19 +615,20 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                 'rootauth=0 union-hide-lower=1 piano-gpu=2 piano-gpu-user-vm=1 '
                 'k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/watchdogd,/usr/libexec/PerfPowerServices '
                 'panic_on_crash_disabled=1')
-        args += ' piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2'
+        args += ' piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2 piano-wifi-sheng=0x7b'
         args += (' data-persist=2 data-store-flatten=1' if persistent
                  else ' data-persist=0 data-volatile-mib=1024 data-volatile-reserve-mib=512')
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
-        panel = board['display']['panel']['size_mm']
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']
-        args += ' piano-backlight=2 native-gop-display-builtin=1 piano-input=1 piano-cpuidle=2'
+        args += ' piano-backlight=2 piano-backlight-auto=1 piano-rotate=3 native-gop-display-builtin=1 piano-input=1 piano-cpuidle=2'
         args += f' piano-rtc=1 piano-rtc-sdam-offset={rtc_off:#x}'
-        args += f' native-gop-display-mm={panel[0]}x{panel[1]}'
         args += (f' piano-policy=2 piano-sleep=1 piano-sleep-wake=0x3'
                  f' piano-sleep-hall-gpio={sleep_cfg["hall_gpio"]} piano-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
                  f' piano-gpu-suspend=1 native-ufs-suspend=1 piano-wifi-sleepoff=2 piano-bt=5')
+        args += ' piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip-lossless=1 piano-dpu-pcc=1'
+        args += ' piano-video=6 piano-video-vt=1 piano-sensors=4'
+        args += ' piano-usb-handoff=1 piano-usb-smmu=2 piano-usbhost=4 piano-usbhost-handoff=6 piano-usbhost-a2=1 piano-usbhost-back=3600'
     else:
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']
@@ -685,7 +766,7 @@ def graphics(output, inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'audio', 'kernel-update'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'rotate', 'audio', 'kernel-update'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -698,7 +779,7 @@ def main():
     parser.add_argument('--data-size-mib', type=int, default=51200, help='APFS Data capacity in MiB')
     parser.add_argument('--memory-map', type=Path, help='target ABL/DDR map from tools/erhai-memory.py')
     args = parser.parse_args()
-    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi') or
+    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi', 'bluetooth', 'rotate') or
                                  (args.target == 'boot' and not args.data_seed)):
         parser.error('--persistent-data requires desktop, collection, wifi, or boot with a matching seed and trust cache')
     mode = ['--persistent-data'] if args.persistent_data else []
@@ -710,9 +791,9 @@ def main():
         parser.error('--esp requires boot or desktop')
     if args.recipe and args.target not in ('volumes', 'desktop'):
         parser.error('--recipe requires volumes or desktop')
-    if args.target == 'wifi' and args.data_seed:
+    if args.target in ('wifi', 'bluetooth', 'rotate') and args.data_seed:
         parser.error('--data-seed requires boot')
-    if args.target != 'wifi' and (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
+    if args.target not in ('wifi', 'bluetooth', 'rotate') and (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
         parser.error('--data-seed and --trust-cache must be supplied together for boot')
     output = args.output.resolve()
     if output.is_relative_to(REPO):
@@ -729,7 +810,7 @@ def main():
         audio_tools()['artifacts'](output)
         print(output / 'audio/install.tar')
         return
-    if args.target in ('wifi', 'bluetooth', 'desktop'):
+    if args.target in ('wifi', 'bluetooth', 'rotate', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
     if args.target in ('wifi', 'desktop'):
         wifi = wifi_tools()
@@ -756,6 +837,30 @@ def main():
                 merged.unlink(missing_ok=True)
             run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
             print(output / 'bluetooth/install.tar')
+            return
+    if args.target in ('rotate', 'desktop'):
+        if not (output / 'graphics-tools/rcodesign').is_file():
+            directory = output / 'graphics-tools'
+            directory.mkdir(exist_ok=True)
+            signer = PIN['signer']
+            archive = directory / signer['filename']
+            stage_file(signer, inputs, archive)
+            with tarfile.open(archive) as tar:
+                member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
+                with tar.extractfile(member) as src, (directory / 'rcodesign').open('wb') as dst:
+                    shutil.copyfileobj(src, dst)
+            (directory / 'rcodesign').chmod(0o755)
+        rot = rotate_tools()
+        rot['artifacts'](output, inputs, globals())
+        if args.target == 'rotate':
+            current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
+            merged = output / 'rotate/rotate.trustcache'
+            if args.trust_cache or current.is_file():
+                merged.write_bytes(rot['trust'](output, current.read_bytes()))
+            else:
+                merged.unlink(missing_ok=True)
+            run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
+            print(output / 'rotate/install.tar')
             return
     if args.target == 'desktop':
         if not (output / 'graphics/erhai-metal-probe').is_file():
@@ -793,8 +898,11 @@ def main():
         audio_stamp = (output / name).with_suffix('.audio-version')
         gpu_stamp = (output / name).with_suffix('.gpu-version')
         lighting_stamp = (output / name).with_suffix('.backlight-version')
+        touch_stamp = (output / name).with_suffix('.touch-version')
         buttons_stamp = (output / name).with_suffix('.input-version')
         policy_stamp = (output / name).with_suffix('.policy-version')
+        video_stamp = (output / name).with_suffix('.video-version')
+        sensors_stamp = (output / name).with_suffix('.sensors-version')
         bt_stamp = (output / name).with_suffix('.bluetooth-version')
         power_stamp = (output / name).with_suffix('.power-version')
         keyboard_stamp = (output / name).with_suffix('.keyboard-version')
@@ -805,8 +913,11 @@ def main():
                 or not keyboard_stamp.is_file() or keyboard_stamp.read_text() != keyboard_version(output)
                 or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)
                 or not lighting_stamp.is_file() or lighting_stamp.read_text() != backlight_version()
+                or not touch_stamp.is_file() or touch_stamp.read_text() != touch_version()
                 or not buttons_stamp.is_file() or buttons_stamp.read_text() != input_version()
                 or not policy_stamp.is_file() or policy_stamp.read_text() != policy_version()
+                or not video_stamp.is_file() or video_stamp.read_text() != video_version()
+                or not sensors_stamp.is_file() or sensors_stamp.read_text() != sensors_version()
                 or not bt_stamp.is_file() or bt_stamp.read_text() != bluetooth_version()
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)

@@ -182,6 +182,15 @@ tools/build bluetooth --persistent-data --inputs /path/to/inputs --output /path/
 
 产物为 `kernelcollection-persistent.bin`、`bluetooth/install.tar` 和合并 5 个蓝牙 Mach-O CDHash 的 `bluetooth/bluetooth.trustcache`。在 macOS 上以 root 执行 `/usr/bin/tar -xpf /path/to/install.tar -C /`，下次使用匹配的内核集合与信任缓存启动时由 launchd 自动挂载蓝牙运行视图。并行度默认按 `ERHAI_BUILD_JOBS` 或宿主全部 CPU 核数设置。
 
+## 原生显示（DPU 零拷贝与 PCC）、硬件视频解码、传感器与 USB 主机
+
+桌面启动配方默认启用以下四项原生子系统（当命令行超过 1023 字节时，`tools/boot-build-kc.py` 自动将溢出参数写入 ADT `/chosen/piano-boot-args`，由 XNU `PE_boot_args_extend()` 合并至 4096 字节缓冲区）：
+
+- **原生显示链（`PianoDpu` + `NativeGopDisplay`）**：启用 4 条 VIG 管线零拷贝 `'&BGA'` 帧翻转（`piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip-lossless=1`）与 DSPP 色彩矩阵（`piano-dpu-pcc=1`，适配 macOS 27.3 120 字节 `IOMFBColorFixedMatrix`），ADT `gop.toml` 声明面板物理尺寸 `274x193 mm`。
+- **硬件视频解码（`PianoVideo` SM8750 Iris VPU 3.5 + VideoToolbox）**：启用 `piano-video=6 piano-video-vt=1`。从本机原厂镜像或 Linux `/lib/firmware/qcom/sm8750/erhai/vpu35_4v.mbn` 提取对应哈希的 `vpu35_4v.mbn`（见 `boards/erhai/board.toml` `[video]` 与 `pins/video.lock.toml`），放入 `macos_esp` 的 `/EFI/DARWIN/FIRMWARE/PianoVideo/vpu35_4v.mbn`。
+- **传感器、自动亮度与自动旋屏（`PianoSensors` + `PianoBacklight` + `PianoAuto`）**：启用 `piano-sensors=4 piano-backlight-auto=1 piano-rotate=3`。使用 `python3 drivers/soc/sensors/make-erhai-sensor-pack.py` 从本机原厂传感器配置与单机校准生成私有 `erhai-sensors.pack`（**切勿提交到公开仓**），放入 `macos_esp` 的 `/EFI/DARWIN/erhai-sensors.pack`。自动旋屏守护进程 `piano-rotated` 与 `ErhaiTouchHID` 四角度触控旋转默认随 `desktop` 构建；为已有持久 Data 单独生成旋屏安装包与信任缓存可执行 `tools/build rotate --persistent-data --inputs /path/to/inputs --output /path/to/build --trust-cache /path/to/current.trustcache` 并以 root 解包 `rotate/install.tar` 到 `/`。
+- **USB-C 主机角色与 Apple xHCI（`PianoUsbHost` + `PianoXhciHost`）**：启用 `piano-usb-handoff=1 piano-usb-smmu=2 piano-usbhost=4 piano-usbhost-handoff=6 piano-usbhost-a2=1`，通过 `ErhaiPower` 共享 UCSI 与端口事件在设备模式（NCM/HID）与主机模式（`AppleUSBXHCI` A2 子类）间切换。
+
 ## 背光标定
 
 Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存器映射。构建自动生成匹配表，默认接入系统亮度调节和显示电源事件，无须从用户设备提取。表内 nits 为厂商标定，使用完整 2048 档范围；绝对出光亮度随面板而异。来源与哈希见 `pins/backlight.lock.toml`。

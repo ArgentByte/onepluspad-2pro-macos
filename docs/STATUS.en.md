@@ -11,7 +11,7 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 | --- | --- |
 | Native boot | ✅ XNU runs directly with all eight CPU cores; usable memory follows the target memory map, about 14.8 GiB on the 16 GB model |
 | System root volume | ✅ macOS is read from internal UFS storage |
-| Desktop and graphics | ✅ Finder desktop, menu bar and Dock, rendered by the Adreno 830 GPU |
+| Desktop and graphics | ✅ Finder desktop, menu bar and Dock, rendered by the Adreno 830 GPU with native DPU zero-copy flips and neutral PCC color matrix |
 | Native arm64 applications | ✅ Command-line programs and AppKit windows, including ad-hoc signed applications |
 | Touch controller and HID integration | ✅ Controller initialization, firmware communication and input driver integration |
 | Temperature monitoring | ✅ Hardware temperature readings |
@@ -23,10 +23,15 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 | Speaker output | ✅ Native system audio output, six amplifiers, and repeated playback/stop |
 | Battery status | ✅ System battery level, external power connection, and net charging/discharging state |
 | Sustained charging while in use | 🟡 Input from the current computer USB connection does not cover system load |
-| Backlight controls | ✅ System brightness control, synchronized dual backlights, and display off/on |
-| Keyboard cover | ✅ Keyboard, media keys and Caps state synchronization; touchpad pointer, clicks and two-finger scrolling |
+| Backlight and auto-brightness | ✅ System brightness control, synchronized dual backlights, ambient-light automatic brightness, and display off/on |
+| Auto-rotation | ✅ Accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping |
+| Keyboard cover | ✅ Keyboard, media keys, Caps state synchronization and sleep quiescing; touchpad pointer, clicks and two-finger scrolling |
 | Microphones | ✅ Built-in dual microphones and 48 kHz stereo system recording |
+| Suspend and wake | ✅ `s2idle` system sleep with power-key, hall-lid and timer wake, plus automatic Wi-Fi rejoin |
+| Bluetooth | ✅ WCN7860 firmware bring-up, HCI transport and BLE scan integration |
+| Hardware video decoding | ✅ Resident Iris VPU 3.5 sessions for bounded 1080p H.264/HEVC decoding with VideoToolbox integration |
+| USB-C host mode | ✅ Type-C UCSI role notifications and xHCI host controller loan/return switching |
 | Advanced touchpad gestures | 🟡 Not integrated |
-| Suspend, Bluetooth, external displays, video decoding, cameras and pen | 🟡 Not integrated |
+| External displays, cameras and pen | 🟡 Not integrated |
 
 The default development configuration returns to Ubuntu after five minutes. The continuing configuration uses a boot guard without a fixed session timeout. System files and boot images are generated locally; this repository does not distribute Apple binaries.

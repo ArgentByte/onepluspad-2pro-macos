@@ -182,6 +182,15 @@ tools/build bluetooth --persistent-data --inputs /path/to/inputs --output /path/
 
 This produces `kernelcollection-persistent.bin`, `bluetooth/install.tar` and `bluetooth/bluetooth.trustcache` with the five Bluetooth Mach-O CDHashes merged. Unpack on macOS as root with `/usr/bin/tar -xpf /path/to/install.tar -C /`; launchd mounts the verified runtime view automatically on the next boot with the matching kernel collection and trust cache. Build parallelism defaults to `ERHAI_BUILD_JOBS` or all host CPU cores.
 
+## Native display (zero-copy DPU & PCC), hardware video decode, sensors, and USB host
+
+Desktop builds enable four additional native subsystems by default (when `boot-args` exceeds 1023 bytes, `tools/boot-build-kc.py` automatically spills the tail into ADT `/chosen/piano-boot-args`, merged by XNU's `PE_boot_args_extend()` up to 4096 bytes):
+
+- **Native display (`PianoDpu` + `NativeGopDisplay`)**: Enables 4-pipe VIG zero-copy `'&BGA'` flips (`piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip-lossless=1`) and DSPP color matrix (`piano-dpu-pcc=1`, adapted to macOS 27.3's 120-byte `IOMFBColorFixedMatrix`), with physical panel dimensions (`274x193 mm`) in `boards/erhai/gop.toml`.
+- **Hardware video decode (`PianoVideo` SM8750 Iris VPU 3.5 + VideoToolbox)**: Enables `piano-video=6 piano-video-vt=1`. Stage the pinned `vpu35_4v.mbn` from stock device firmware (digest in `boards/erhai/board.toml` `[video]` and `pins/video.lock.toml`) at `/EFI/DARWIN/FIRMWARE/PianoVideo/vpu35_4v.mbn` on `macos_esp`.
+- **Sensors, auto-brightness, and auto-rotation (`PianoSensors` + `PianoBacklight` + `PianoAuto`)**: Enables `piano-sensors=4 piano-backlight-auto=1 piano-rotate=3`. Build the private per-device sensor pack with `python3 drivers/soc/sensors/make-erhai-sensor-pack.py` from stock configs and calibration (**never commit to public repos**) and place it at `/EFI/DARWIN/erhai-sensors.pack` on `macos_esp`. The `piano-rotated` LaunchAgent and `ErhaiTouchHID` 4-way touch rotation are bundled in `desktop` builds; for an existing persistent Data volume, run `tools/build rotate --persistent-data --inputs /path/to/inputs --output /path/to/build --trust-cache /path/to/current.trustcache` and unpack `rotate/install.tar` as root at `/`.
+- **USB-C host role and Apple xHCI (`PianoUsbHost` + `PianoXhciHost`)**: Enables `piano-usb-handoff=1 piano-usb-smmu=2 piano-usbhost=4 piano-usbhost-handoff=6 piano-usbhost-a2=1`, sharing UCSI/port notifications via `ErhaiPower` to switch cleanly between USB device mode (NCM/HID) and Apple xHCI host mode (`PianoXhciHost` A2 subclass).
+
 ## Backlight calibration
 
 The paired Erhai KTZ8868 controllers use the bundled C.34 model luminance table and matching factory register map. The build generates their mapping and enables system brightness and display power control without extracting files from the user's device. Nits are factory calibration values across all 2048 levels; absolute luminance varies between panels. Sources and digests are in `pins/backlight.lock.toml`.

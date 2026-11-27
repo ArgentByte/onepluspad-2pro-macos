@@ -15,12 +15,13 @@ INPUTS = Path('/build/driver-inputs')
 OBJECTS = Path('/build/native-kexts')
 KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
 MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay', 'PianoNullEthernet',
-           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoInput', 'PianoThermal', 'PianoPolicy', 'PianoDwc3', 'PianoWifi',
-           'PianoWifiEthernet', 'PianoBluetooth', 'ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower',
-           'PianoBacklight', 'ErhaiKeyboard')
+           'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoVideo', 'PianoDpu', 'PianoInput', 'PianoThermal',
+           'PianoPolicy', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet', 'PianoBluetooth', 'ErhaiAdsp',
+           'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'PianoBacklight', 'ErhaiKeyboard',
+           'PianoSensors', 'PianoUsbHost', 'PianoUsbHostStackA2', 'PianoXhciHost')
 
 
-def readback(path, expected):
+def readback(path, expected, codeless):
     sys.path.insert(0, str(WORK / 'scripts'))
     from fileset_kc import Kernelcache
     collection = Kernelcache(path.read_bytes())
@@ -33,7 +34,7 @@ def readback(path, expected):
         missing = set(b.get('OSBundleLibraries', {})) - names
         if missing:
             raise ValueError(f'{b["CFBundleIdentifier"]}: missing libraries {missing}')
-    if set(KEEP.read_text().split()) - names or expected - set(collection.entries):
+    if (set(KEEP.read_text().split()) | codeless) - names or expected - set(collection.entries):
         raise ValueError('Requested bundle missing from the kernel collection')
     segments = sorted((s['va'], s['va'] + s['size'], bundle, s['name']) for bundle in collection.entries
                       for s in collection.macho(bundle)['segments'] if s['size'] and s['name'] != '__LINKEDIT')
@@ -64,6 +65,12 @@ def main():
         (builder / 'configs/kc-keep.txt').write_text(KEEP.read_text())
         normalized = staging / 'desktop_collection.normalized.bin'
         subprocess.run(['python3', native / 'tooling/k27/normalize-bluetooth-codeless.py', base, normalized], check=True)
+        # The USB profile gates these two IOResources personalities itself.
+        index = MODULES.index('PianoBluetooth')
+        bluetooth = json.loads(specs[index].read_text())
+        del bluetooth['patch_personalities']['com.apple.iokit.IOUSBHostFamily']
+        specs[index] = staging / 'PianoBluetooth.json'
+        specs[index].write_text(json.dumps(bluetooth))
         layout = staging / 'segments.json'
         subprocess.run(['python3', builder / 'k27/kc27-layout.py', normalized, kernel,
                         '--natives', OBJECTS], check=True)
@@ -84,7 +91,9 @@ def main():
         subprocess.run(['python3', native / 'tooling/k273/compact-kc-linkedit.py', candidate, compacted], check=True)
         compacted.replace(candidate)
         subprocess.run(['python3', native / 'tooling/k27/check-bluetooth-stack.py', candidate], check=True)
-        readback(candidate, {json.loads(spec.read_text())['bundle'] for spec in specs})
+        descriptors = [json.loads(path.read_text()) for path in specs]
+        readback(candidate, {s['bundle'] for s in descriptors if 'objects' in s},
+                 {s['bundle'] for s in descriptors if 'objects' not in s})
         candidate.with_suffix('.natives.json').replace(target.with_suffix('.natives.json'))
         candidate.replace(target)
     print(target)

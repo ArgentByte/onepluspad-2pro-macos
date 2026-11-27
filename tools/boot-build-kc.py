@@ -56,6 +56,70 @@ def stage_adt_sources(source, work):
                    cwd=target, check=True)
 
 
+USERLAND_BOOT_PREFIXES = (
+    "-v",
+    "sheng-smp",
+    "rootauth",
+    "union-hide-lower",
+    "offline-apfs-load",
+    "native-ufs-root",
+    "data-",
+    "piano-wifi-",
+    "piano-rotate",
+    "piano-bt",
+    "piano-usb-shell",
+)
+
+
+def split_boot_args(text):
+    """Split boot-args into DarwinBoot CommandLine (<1024 B) and ADT /chosen/piano-boot-args (<4096 B total).
+
+    Userland daemons (e.g. piano-airportd-kick, piano-rotated) inspect sysctl kern.bootargs,
+    which XNU truncates at 1024 bytes, whereas kernel PE_parse_boot_argn reads the merged
+    buffer (CommandLine + /chosen/piano-boot-args). Keep userland-relevant tokens in head.
+    """
+    raw = text.encode("ascii")
+    if any(b < 0x20 or b > 0x7E for b in raw):
+        raise ValueError("boot-args must be printable ASCII")
+    tokens = text.split()
+    if not tokens:
+        raise ValueError("boot-args must not be empty")
+    if len(raw) < 1024:
+        return " ".join(tokens).encode("ascii"), None
+    if len(raw) >= 4096:
+        raise ValueError(f"boot-args ({len(raw)} bytes) exceeds merged 4095-byte kernel buffer")
+    priority = [t for t in tokens if t.startswith(USERLAND_BOOT_PREFIXES)]
+    rest = [t for t in tokens if not t.startswith(USERLAND_BOOT_PREFIXES)]
+    ordered = priority + rest
+    head_tokens = []
+    head_len = 0
+    for tok in ordered:
+        added = len(tok) if not head_tokens else 1 + len(tok)
+        if head_len + added < 1024:
+            head_tokens.append(tok)
+            head_len += added
+        else:
+            break
+    if len(head_tokens) < len(priority):
+        raise ValueError("userland-visible boot-args exceed 1023-byte kern.bootargs limit")
+    tail_tokens = ordered[len(head_tokens):]
+    head = " ".join(head_tokens).encode("ascii")
+    tail = " ".join(tail_tokens)
+    if not head or not tail or len(head) >= 1024 or len(head) + 1 + len(tail.encode("ascii")) >= 4096:
+        raise ValueError("split boot-args exceeds DarwinBoot or merged kernel limits")
+    return head, tail
+
+
+def write_identity_with_tail(src, dst, tail):
+    """Copy board.toml and inject /chosen/piano-boot-args under [adt.chosen.string]."""
+    text = src.read_text()
+    escaped = tail.replace("\\", "\\\\").replace('"', '\\"')
+    needle = "[adt.chosen.string]\n"
+    if needle not in text:
+        raise ValueError(f"missing {needle.strip()} section in {src}")
+    dst.write_text(text.replace(needle, f'{needle}piano-boot-args = "{escaped}"\n', 1))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("kc", "fd", "dtb", "output", "adt-tools", "soc-dts", "unixnu"):
@@ -101,7 +165,15 @@ def main():
             (device / sub).mkdir(parents=True)
         generator = device / "tooling/adt/make-piano-adt.py"
         shutil.copyfile(args.adt_tools / generator.name, generator)
-        (device / "board.toml").symlink_to(config_path)
+        try:
+            command, boot_args_tail = split_boot_args(args.boot_args)
+        except ValueError as err:
+            parser.error(str(err))
+        identity_path = config_path
+        if boot_args_tail:
+            identity_path = work / "board-identity.toml"
+            write_identity_with_tail(config_path, identity_path, boot_args_tail)
+        (device / "board.toml").symlink_to(identity_path)
         (device / "dts/piano.dts").write_text(dts)
         (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
         stage_adt_sources(args.unixnu.resolve(), work)
@@ -112,16 +184,13 @@ def main():
         if not chip.exists():
             chip.write_text(secrets.token_hex(8))
         tree = work / "erhai.adt"
-        subprocess.run([sys.executable, generator, tree, "--identity", config_path,
+        subprocess.run([sys.executable, generator, tree, "--identity", identity_path,
                         "--root-volume-uuid", args.root_volume_uuid, "--systemos-uuid", args.systemos_uuid,
                         "--unique-chip-id", chip.read_text().strip(), "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
         tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))
         fields = [path.read_bytes() if path else b"" for path in (args.kc, tree, args.data_seed, args.trust_cache)]
-        command = args.boot_args.encode("ascii")
-        if len(command) >= 1024:
-            parser.error("Darwin boot_args has room for 1023 command-line bytes")
         bundle = struct.pack("<4I1024s", *map(len, fields), command) + b"".join(fields)
         fd = args.fd.read_bytes()
         dtb = abl_dtb(args.dtb, work, args.abl_splash_region)

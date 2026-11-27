@@ -225,3 +225,38 @@ Erhai physical buttons (PianoInput)
   drivers/board/erhai/input adapts Leo Zhang's PianoInput (package/PianoInput,
   BSD-2-Clause-Patent) at the pinned native driver revision to read the board's
   PON (KPDPWR/RESIN) and PM8550 GPIO6 button mapping from boards/erhai/board.toml.
+
+Native DPU and display interface
+  Copyright (c) 2026, Leo Zhang. BSD-2-Clause-Patent.
+  lenzhang/UniXNU-xiaomipad8pro at 2438556c77c90c22c7b76e57eb8b40c44b35f1af
+  (pins/kernel.lock.toml, origin "native"). package/PianoDpu and its tests,
+  package/common/PianoIrq.h and tooling/k27/kext/PianoDpu.json. See
+  package/PianoDpu/LICENSE and UPSTREAM in the pinned source. The display
+  adapter supplies the XN242 geometry, timings, SMMU lock and managed-memory checks.
+
+USB host controller and Type-C observations
+  UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent. The USB host and
+  xHCI driver packages, build descriptors, mac17j ABI fixture and generator
+  come from https://github.com/lenzhang/UniXNU-xiaomipad8pro
+  at 3365412ecd7bfe63fd7a7c83e309a25c8bec6119 (pins/usb-host.lock.toml). Board patches select the
+  SBU switch, serialize SMMU setup and borrow the gadget's domain. See the
+  original PianoUsbHost/UPSTREAM and PianoXhciHost/UPSTREAM for credits.
+  The power provider uses PortEvents, the PAN codec and UsbcObservation from
+  the existing audio/power source at 3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
+
+SM8750 Iris video decoding
+  Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro, 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
+  PianoVideo, the firmware loader and shared headers are built from Leo Zhang's
+  UniXNU-xiaomipad8pro source pinned in pins/video.lock.toml, with board changes
+  in drivers/soc/video. BSD-2-Clause-Patent, except for the MIT Sm8750Scm
+  client from Adreno830 (1a1321056ffc5428ae925f4680093718b46ca7c2).
+  The VT frontend derives from UniXNU-droidvm-piano at
+  706338e309b410a1f04d87eb3ae009612577aedf, BSD-2-Clause-Patent.
+  Original notices are in package/PianoVideo/{LICENSE,UPSTREAM} and vt/.
+
+Sensor driver, FastRPC file pack and orientation and light policies
+  Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro, 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
+  Sources: package/PianoSensors, package/PianoAuto, package/include/PianoAdspContract.h,
+  package/include/PianoPowerContract.h, package/include/PianoDspMemory.h and tooling/k27/kext/PianoSensors.json.
+  Copyright (c) 2026, UniXNU contributors and Leo Zhang. BSD-2-Clause-Patent.
+  See the pinned package LICENSE and UPSTREAM files for individual credits.

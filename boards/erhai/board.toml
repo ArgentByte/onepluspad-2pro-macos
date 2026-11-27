@@ -26,6 +26,8 @@ display-scale = 2
 
 [adt.chosen.bytes]
 boot-manifest-hash = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+syscfg-v2-data = "ffffffffffffffffffffffffffffffffffffffffffffffff"
+mac-address-wifi0 = "025049414e01"
 
 # Development boot policy for the native macOS system image.
 [adt.chosen.asmb.u64]
@@ -48,9 +50,26 @@ fdr-product-type = "Mac17,11"
 # RES_FSDIF (0x52) has no board override and retains its inherited value.
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
+[usb.host]
+# SBU switch on i2c3, supplied by L15B. Orientation comes from PMIC GLINK.
+sbu_mux = "qcom,wcd9395-usbss"
+sbu_i2c_bus = 3
+sbu_i2c_address = 0x0e
+
 [display.panel]
+model = "CSOT XN242"
 # Linux panel-novatek-nt36536.c, csot_xn242_desc.
 size_mm = [274, 193]
+
+[[display.panel.modes]]
+hz = 120
+horizontal_per_link = [50, 32, 64]
+vertical = [26, 2, 230]
+
+[[display.panel.modes]]
+hz = 90
+horizontal_per_link = [210, 80, 160]
+vertical = [26, 2, 52]
 
 [boot.selector]
 # Last zone of the board's 1 MiB ramoops reservation (Linux sm8750-erhai.dts).
@@ -293,3 +312,65 @@ sdam_offset = 0xbc
 # Linux sm8750-erhai.dts: switch-lid gpio97, pogo_kb_detect gpio96.
 hall_gpio = 97
 kbd_gpio = 96
+
+[video]
+carveout_base = 0x9c300000
+carveout_size = 0x800000
+firmware_name = "qcom/sm8750/erhai/vpu35_4v.mbn"
+firmware_path = "PianoVideo/vpu35_4v.mbn"
+firmware_size = 2417352
+firmware_sha256 = "4fbe0a9709449bbb714a20acad9503b5e4e8feff51e0b76988370d1e753f9c65"
+
+# ABL device tree, reserved-memory and ADSP compute-cb@3. The Linux mount
+# matrix describes bmi3x0. Light/proximity uses stk3b6x and magnetism mxg4300.
+[sensors]
+mount_matrix = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+context_bank = 3
+stream_groups = [[0x1003, 0x80], [0x1043, 0x20]]
+esp_label = "macos_esp"
+esp_path = "EFI/DARWIN/erhai-sensors.pack"
+reserved = [
+    ["gunyah-hyp", 0x80000000, 0xe00000],
+    ["cpusys-vm-mem", 0x80e00000, 0x40000],
+    ["cpucp", 0x81200000, 0x200000],
+    ["xbl-dtlog", 0x81a00000, 0x40000],
+    ["aop-image", 0x81c00000, 0x60000],
+    ["aop-cmd-db", 0x81c60000, 0x20000],
+    ["aop-tme-uefi-merged", 0x81c80000, 0x74000],
+    ["smem", 0x81d00000, 0x200000],
+    ["pdp-ns-shared", 0x81f00000, 0x100000],
+    ["cpucp-scandump", 0x82000000, 0x380000],
+    ["adsp-mhi", 0x82380000, 0x20000],
+    ["soccp-sdi", 0x823a0000, 0x40000],
+    ["pmic-minii-dump", 0x823e0000, 0x80000],
+    ["pvmfw", 0x824a0000, 0x100000],
+    ["global-sync", 0x82600000, 0x100000],
+    ["tz-stat", 0x82700000, 0x100000],
+    ["qdss", 0x82800000, 0x2000000],
+    ["dsm-partition-1", 0x84a00000, 0x4900000],
+    ["dsm-partition-2", 0x89300000, 0xa80000],
+    ["mpss", 0x8ba00000, 0xf600000],
+    ["q6-mpss-dtb", 0x9b000000, 0x80000],
+    ["ipa-fw", 0x9b080000, 0x10000],
+    ["ipa-gsi", 0x9b090000, 0xa000],
+    ["gpu-micro-code", 0x9b09a000, 0x2000],
+    ["spss", 0x9b0a0000, 0x1e0000],
+    ["spu-tz-shared", 0x9b280000, 0x40000],
+    ["spu-modem-shared", 0x9b2c0000, 0x40000],
+    ["camera", 0x9b300000, 0x800000],
+    ["camera-2", 0x9bb00000, 0x800000],
+    ["video", 0x9c300000, 0x800000],
+    ["cvp", 0x9cb00000, 0x700000],
+    ["cdsp", 0x9d200000, 0x1900000],
+    ["q6-cdsp-dtb", 0x9eb00000, 0x80000],
+    ["soccp", 0x9ec00000, 0x180000],
+    ["q6-adsp-dtb", 0x9ed80000, 0x80000],
+    ["adspslpi", 0x9ee00000, 0x5080000],
+    ["xbl-ramdump", 0xb8000000, 0x1c0000],
+    ["hwfence-shbuf", 0xd4e23000, 0x2dd000],
+    ["tz-merged", 0xd8000000, 0x600000],
+    ["trust-ui-vm", 0xf3800000, 0x4400000],
+    ["oem-vm", 0xf7c00000, 0x4c00000],
+    ["llcc-lpi", 0xff800000, 0x800000],
+    ["ramoops", 0xafff00000, 0x100000],
+]

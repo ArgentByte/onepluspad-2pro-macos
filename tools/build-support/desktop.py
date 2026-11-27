@@ -60,6 +60,10 @@ def desktop_recipe(output, recipe, work):
     bt_entries = runpy.run_path(str(SUPPORT / 'bluetooth.py'))['install_entries'](bt)
     for file, mode in bt_entries:
         add(file, str(file.relative_to(bt)), mode=mode)
+    rot = output / 'rotate/install'
+    rot_entries = runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot)
+    for file, mode in rot_entries:
+        add(file, str(file.relative_to(rot)), mode=mode)
     for src, target in firmware_entries():
         add(src, target, 'SystemOS')
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
@@ -120,7 +124,11 @@ def graphics_modules(output, work):
     combined_bt = bt['trust'](output, combined)
     if modules(combined_bt)[1:] != modules(combined):
         raise ValueError('Bluetooth trust cache changed an existing desktop module')
-    (work / 'graphics.trustcache').write_bytes(combined_bt)
+    rot = runpy.run_path(str(SUPPORT / 'rotate.py'))
+    combined_rot = rot['trust'](output, combined_bt)
+    if modules(combined_rot)[1:] != modules(combined_bt):
+        raise ValueError('Rotation trust cache changed an existing desktop module')
+    (work / 'graphics.trustcache').write_bytes(combined_rot)
 
 
 def _recipe_volume_digests(profile_path):
