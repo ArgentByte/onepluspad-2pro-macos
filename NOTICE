@@ -68,7 +68,7 @@ Native build inputs
   These upstream trees and container images are external inputs.
 
   UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
-  tools/build-support/erhai-usb.patch (BSD-2-Clause-Patent) adapts the
+  drivers/soc/usb/patches/erhai-usb.patch (BSD-2-Clause-Patent) adapts the
   retained console reader and USB repeater tuning in package/PianoDwc3.
   The build also uses this revision's native driver sources, descriptors,
   ABI checks, object compiler and kernel collection placement patches.
@@ -205,7 +205,7 @@ Erhai panel backlight
 
 USB Ethernet transmit flow control
   UniXNU-xiaomipad8pro (Leo Zhang), revision 9ee6020c9d1b36b39664c0a4ed61d5bb787f5a3a,
-  BSD-2-Clause-Patent. tools/build-support/usb-output-queue.patch imports the
+  BSD-2-Clause-Patent. drivers/soc/usb/patches/usb-output-queue.patch imports the
   transmit queue, link lifecycle and host model from package/PianoDwc3 at this
   revision onto the existing USB driver. See pins/usb-network.lock.toml.
 

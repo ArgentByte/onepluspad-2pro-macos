@@ -44,7 +44,7 @@ def main():
     # Libraries follow the static archive, as in the native bundle recipe.
     link(plugin, [*objects, *(v for f in frameworks for v in ('-framework', f)),
                   '-lobjc', '-lc++', '-lSystem', '-liconv'], flags)
-    run(sys.executable, USERLAND / 'prepare-metal-bundle.py', template.parent, plugin,
+    run(sys.executable, USERLAND / 'metal/prepare-bundle.py', template.parent, plugin,
         BASE / 'turnip/libvulkan_freedreno.dylib', GFX / 'NativeAdrenoMetal.bundle',
         '--signer', BASE / 'graphics-tools/rcodesign')
 

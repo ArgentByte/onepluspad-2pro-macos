@@ -17,7 +17,7 @@ SOC = ROOT / "drivers/soc/ufs"
 def stage(tree, source, esp_name, mode):
     board = tree / "Platforms/OnePlus/erhaiPkg"
     dest = board / ("DarwinRam" if mode == "boot" else "UfsLoader")
-    pin = tomllib.loads((LOADER / "sources.lock.toml").read_text())["sunuefi"]
+    pin = tomllib.loads((ROOT / "pins/ufs-loader.lock.toml").read_text())["sunuefi"]
     if mode == "probe":
         dest.mkdir()
     common = ("EspVolume.c", "EspVolume.h", "Transport.c", "Transport.h", "Stream.cpp")
@@ -93,7 +93,7 @@ def main():
     if args.sunuefi:
         stage(args.tree, args.sunuefi, args.esp_name, args.mode)
         return
-    pin = tomllib.loads((LOADER / "sources.lock.toml").read_text())["sunuefi"]
+    pin = tomllib.loads((ROOT / "pins/ufs-loader.lock.toml").read_text())["sunuefi"]
     with tempfile.TemporaryDirectory() as cache:
         subprocess.run(["git", "init", "-q", cache], check=True)
         subprocess.run(["git", "-C", cache, "fetch", "-q", "--depth=1", pin["url"], pin["commit"]], check=True)

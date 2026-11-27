@@ -25,7 +25,7 @@ def need(condition, message):
 
 
 def avb_tool(inputs, work, stage_file):
-    lock = tomllib.loads((REPO / 'boot/select/sources.lock.toml').read_text())['avbtool']
+    lock = tomllib.loads((REPO / 'pins/boot-select.lock.toml').read_text())['avbtool']
     local = inputs / lock['filename']
     if local.is_file():
         code = local.read_bytes()

@@ -21,7 +21,7 @@ def run(*args, **kwargs):
 def main():
     for base, name in ((METAL, 'metal-native-display'), (METAL, 'metal-cache-argument'),
                        (METAL, 'metal-optional-shader-cache'), (BUILDER, 'metal-device-startup')):
-        run('patch', '--batch', '--fuzz=0', '-p1', '-d', base, '-i', PROJECT / f'userland/{name}.patch')
+        run('patch', '--batch', '--fuzz=0', '-p1', '-d', base, '-i', PROJECT / f'userland/metal/patches/{name}.patch')
     for name, src in [('plugin', BUILDER / 'overlay/metal/NativeAdrenoMetalPlugin.mm'),
                       ('frontend', METAL / 'NativeBridgeMetalFrontend.mm'),
                       ('reporter', NATIVE / 'tooling/metal/turnip-a830/abort_reporter.mm')]:

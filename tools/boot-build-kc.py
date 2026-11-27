@@ -52,7 +52,7 @@ def stage_adt_sources(source, work):
     else:
         # An upstream generator that already contains this change needs no patch.
         subprocess.run(command + ["--dry-run", "--reverse"], cwd=target, check=True)
-    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", ROOT / "tools/build-support/adt-memory-banks.patch"],
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", ROOT / "boot/patches/adt-memory-banks.patch"],
                    cwd=target, check=True)
 
 

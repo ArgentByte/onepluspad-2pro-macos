@@ -141,7 +141,7 @@ def usb_version():
         if path.suffix in ('.patch', '.json', '.py'):
             state.update(path.name.encode() + path.read_bytes())
     state.update(audio_tools()['compiler_inputs']())
-    for relative in ('tools/build-support/erhai-usb.patch', 'tools/build-support/usb-output-queue.patch',
+    for relative in ('drivers/soc/usb/patches/erhai-usb.patch', 'drivers/soc/usb/patches/usb-output-queue.patch',
                      'pins/usb-network.lock.toml'):
         state.update((REPO / relative).read_bytes())
     return state.hexdigest()
@@ -583,7 +583,8 @@ def firmware_version(esp, board_config, memory_map):
              'boot/darwin/MemoryHandoff.inc', 'tools/erhai-memory.py']
     if esp:
         files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h']
-        files += ['firmware/ufs-loader/' + name for name in ('sources.lock.toml', 'EspVolume.c', 'EspVolume.h',
+        files += ['pins/ufs-loader.lock.toml']
+        files += ['firmware/ufs-loader/' + name for name in ('EspVolume.c', 'EspVolume.h',
                   'Transport.c', 'Transport.h', 'Stream.cpp', 'EspBundle.c', 'EspBundle.h')]
     for name in files:
         version.update(name.encode() + b'\0' + (REPO / name).read_bytes() + b'\0')
@@ -631,7 +632,7 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
                 '--secpart', secpart, '--output', staged)
             run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin, '--board-config', board_config, '--memory-map', memory_map)
             if esp:
-                loader = tomllib.loads((REPO / 'firmware/ufs-loader/sources.lock.toml').read_text())
+                loader = tomllib.loads((REPO / 'pins/ufs-loader.lock.toml').read_text())
                 source = src / 'sunuefi'
                 checkout('sunuefi', loader['sunuefi'], inputs, source, objects_only=True)
                 run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--mode', 'boot',
@@ -795,7 +796,7 @@ def turnip_sources(output, inputs):
     patches = [recipes / name for name in config['patches']]
     patches += sorted((builder / 'patches/mesa-macos').glob('000[12]-*.patch'))
     patches += sorted((native / 'tooling/metal/turnip-a830/mesa').glob('*.patch'))
-    patches += [REPO / 'userland/turnip-iokit.patch']
+    patches += [REPO / 'userland/turnip/patches/turnip-iokit.patch']
     for patch in patches:
         run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
     abi = directory / 'abi'

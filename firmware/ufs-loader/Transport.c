@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Queue and link takeover follow the board's NativeUfs RootQueue.h.
-// The wire-format constructors come from Project-SunUEFI (see sources.lock.toml).
+// The wire-format constructors come from Project-SunUEFI (see pins/ufs-loader.lock.toml).
 #include "Transport.h"
 #include "PianoUfsDmaLayout.h"
 #include "BoardRegisters.h"

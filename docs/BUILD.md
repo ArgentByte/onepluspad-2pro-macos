@@ -40,7 +40,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --per
 
 此次构建生成 `boot-esp-persistent.img` 和独立的 `BOOT.BIN`。前者包含 shim、板级 UEFI 和 ABL 设备树，后者包含 KC、Apple 设备树、Data 种子和信任缓存。省略 `--persistent-data` 时启动镜像名为 `boot-esp.img`。`tools/build boot` 同样接受 `--esp`，可传入已有的种子与信任缓存。两种 Data 配置均将本次选择的载荷写到输出目录的 `BOOT.BIN`。
 
-ESP 固件单独构建到 `firmware-esp/`，产物为 `erhai-esp.fd`。已有输出目录中的内核、匹配的内核集合、图形和系统卷可继续使用。UFS 读盘源码按 `firmware/ufs-loader/sources.lock.toml` 获取，离线可提供 `inputs/git/sunuefi`。UEFI 按 GPT 类型及 `macos_esp` 名称识别只读窗口，从 FAT32 文件 `EFI/DARWIN/BOOT.BIN` 读取载荷。
+ESP 固件单独构建到 `firmware-esp/`，产物为 `erhai-esp.fd`。已有输出目录中的内核、匹配的内核集合、图形和系统卷可继续使用。UFS 读盘源码按 `pins/ufs-loader.lock.toml` 获取，离线可提供 `inputs/git/sunuefi`。UEFI 按 GPT 类型及 `macos_esp` 名称识别只读窗口，从 FAT32 文件 `EFI/DARWIN/BOOT.BIN` 读取载荷。
 
 需要生成本地 FAT32 分区镜像时，安装 mtools，从目标设备现有 GPT 取 ESP 的首块及块数（均为 4096 字节块），代入以下命令。工具从生成的镜像读回载荷并校验 SHA-256。
 

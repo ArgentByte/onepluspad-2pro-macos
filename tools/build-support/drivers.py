@@ -246,7 +246,7 @@ def usb_driver():
             files.extractall(stage, filter='data')
         for patch in ('erhai-usb.patch', 'usb-output-queue.patch'):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
-                '-i', PROJECT / 'tools/build-support' / patch)
+                '-i', DRIVERS / 'soc/usb/patches' / patch)
         usb = stage / 'package/PianoDwc3'
         compile_driver('PianoDwc3', [usb / 'PianoDwc3.cpp', usb / 'PianoUsbNet.cpp'],
                        [usb, *(PACKAGE / d for d in ('PianoKeyboard', 'PianoBacklight', 'PianoBluetooth', 'PianoPower')),
