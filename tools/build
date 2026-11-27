@@ -125,7 +125,9 @@ def storage_version():
 
 def gpu_version():
     root = REPO / 'drivers/soc/gpu'
-    state = hashlib.sha256()
+    policy = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['gpu']
+    state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
+    state.update((REPO / 'tools/build-support/drivers.py').read_bytes())
     for path in sorted(p for p in root.rglob('*') if p.suffix in ('.patch', '.cpp', '.h')):
         state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()

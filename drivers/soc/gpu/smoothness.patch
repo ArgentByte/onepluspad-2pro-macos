@@ -1,0 +1,388 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
+
+--- a/package/PianoA830/adreno830/A830Dcvs.cpp
++++ b/package/PianoA830/adreno830/A830Dcvs.cpp
+@@ -93,18 +93,22 @@
+ void A830Dcvs::setAcd(bool running)
+ {
+     config_.acd=running;
+-    /* 4.16: 734 MHz while ACD is off, whatever pagani-gpu-dcvs-max says; with ACD on the knob, or the table top. */
+-    uint32_t maxKhz=config_.maxGiven || !running?config_.maxMhz*1000u:table_.levels[table_.count-1].khz;
++    // The selected OPP table is the ceiling. User caps remain available for comparisons.
++    uint32_t maxKhz=config_.maxGiven?config_.maxMhz*1000u:table_.levels[table_.count-1].khz;
+     if(config_.maxLevel) {
+         /* pagani-gpu-maxlevel=n: GMU level n (beyond the table: its top) replaces the default maximum and the annibale
+          * 342 MHz; an explicit pagani-gpu-dcvs-max still lowers it, the ACD-off ceiling below still applies. */
+         const uint32_t levelKhz=table_.levels[min8(config_.maxLevel,table_.count)-1].khz;
+         maxKhz=config_.maxGiven && config_.maxMhz*1000u<levelKhz?config_.maxMhz*1000u:levelKhz;
+     }
+-    if(!running && maxKhz>config_.acdOffMaxKhz)maxKhz=config_.acdOffMaxKhz;
+-    /* annibale: 342 MHz in the first round; only an explicit pagani-gpu-dcvs-max or pagani-gpu-maxlevel lifts it (section 14
+-     * row 38). */
+-    if(annibale_ && !config_.maxGiven && !config_.maxLevel && maxKhz>config_.annibaleMaxKhz)maxKhz=config_.annibaleMaxKhz;
++    if(!running) {
++        // OPPs carrying an ACD setting require the AOSS and GMU handshake. If it
++        // fails, retain the fastest OPP without that dependency, not an arbitrary cap.
++        uint32_t withoutAcd=table_.levels[0].khz;
++        for(unsigned i=0;i<table_.count;++i)
++            if(!table_.levels[i].acd)withoutAcd=table_.levels[i].khz;
++        if(maxKhz>withoutAcd)maxKhz=withoutAcd;
++    }
+     knobCeiling_=levelAtMost(maxKhz);
+     if(floor_>knobCeiling_)floor_=knobCeiling_;
+ }
+--- a/package/PianoA830/adreno830/A830Irq.cpp
++++ b/package/PianoA830/adreno830/A830Irq.cpp
+@@ -251,6 +251,26 @@
+     /* annibale with pagani-gpu-irq=1: its hw_init left every RBBM interrupt masked; only the fence one is unmasked, once the
+      * line is attached (nothing is pending: cleared above). */
+     if(result==kIOReturnSuccess && config_.own_mask && !gpu_guard_.off())gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask);
++    return result;
++}
++
++IOReturn A830Irq::setUserEnabled(bool enabled,uint32_t intid)
++{
++    if(!started_)return kIOReturnNotReady;
++    if(!enabled) {
++        if(__atomic_exchange_n(&user_polled_,true,__ATOMIC_ACQ_REL))return kIOReturnSuccess;
++        gpuWrite(A8XX_RBBM_INT_0_MASK,0);
++        return gpu_guard_.suspend();
++    }
++    if(__atomic_load_n(&polled_,__ATOMIC_ACQUIRE) || gpu_guard_.off())return kIOReturnNotReady;
++    const bool wasPolled=__atomic_exchange_n(&user_polled_,false,__ATOMIC_ACQ_REL);
++    if(!gpu_guard_.attached())return attach(intid);
++    if(!wasPolled)return kIOReturnSuccess;
++    const uint32_t status=gpuRead(A8XX_RBBM_INT_0_STATUS);
++    gpuWrite(A8XX_RBBM_INT_CLEAR_CMD,status);
++    const IOReturn result=gpu_guard_.resume();
++    if(result==kIOReturnSuccess)gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask?config_.own_mask:A8XX_INT_MASK);
++    else __atomic_store_n(&user_polled_,true,__ATOMIC_RELEASE);
+     return result;
+ }
+ 
+--- a/package/PianoA830/adreno830/A830Irq.h
++++ b/package/PianoA830/adreno830/A830Irq.h
+@@ -210,6 +210,7 @@
+     uint32_t lost_kind_=0;        /* a global loss raised from the top half (AHB fence), handled by lostWork */
+     uint32_t self_lock_=0;        /* aperture serialization without a hook */
+     bool started_=false,gx_on_=true,ifpc_=false,fatal_masked_=false,loss_active_=false;
++    bool user_polled_=false;      /* runtime control, independent of the storm/self-test fallback */
+     bool polled_=false;           /* fallBack(): 332 stays off for the boot, restore() leaves it off */
+     static void primaryTrampoline(void *context);
+     static void cxHostTrampoline(void *context);
+@@ -244,7 +245,7 @@
+      * not woken by it): 332 off for the rest of the boot (device-side mask 0, SPI disabled, irq_off bit 0), so waiters poll
+      * their 16 ms slice and the DCVS thread retires, as in the first round. restore() leaves it off. Thread context. */
+     void fallBack();
+-    bool polled() const {return __atomic_load_n(&polled_,__ATOMIC_ACQUIRE);}
++    bool polled() const {return __atomic_load_n(&polled_,__ATOMIC_ACQUIRE) || __atomic_load_n(&user_polled_,__ATOMIC_ACQUIRE);}
+     /* The top half (ARCHITECTURE 4.12.3); handler context = this. */
+     void primary();
+     static void primary(void *context) {static_cast<A830Irq *>(context)->primary();}
+@@ -274,6 +275,8 @@
+      * after fallBack() 332 stays off. */
+     IOReturn quiesce(bool force);
+     IOReturn restore();
++    // Caller holds power access; applies a user request without clearing a hardware fallback.
++    IOReturn setUserEnabled(bool enabled,uint32_t intid);
+     /* IFPC (P2, M13): the top half and the snapshot keep GX alive (GMU KEEPALIVE, AHB fence poll 100 x 1 us). */
+     void setIfpc(bool on) {__atomic_store_n(&ifpc_,on,__ATOMIC_RELEASE);}
+     bool ifpc() const {return __atomic_load_n(&ifpc_,__ATOMIC_ACQUIRE);}
+--- a/package/PianoA830/adreno830/Adreno830Start.cpp
++++ b/package/PianoA830/adreno830/Adreno830Start.cpp
+@@ -21,6 +21,7 @@
+ #include "A830PowerState.h"
+ #include "A830Recovery.h"
+ #include "A830Dcvs.h"
++#include <ErhaiGpuPolicy.h>
+ #ifdef ADRENO830_MACOS
+ #include "A830Idle.h"
+ #include "A830Suspend.h"
+@@ -1163,7 +1164,7 @@
+      * pagani-gpu-maxlevel: the annibale profile keeps the whole selected table too (A830VotesFullTable). */
+     adreno830_status_step(A830S0StepVotes);
+     const uint32_t options=((b->knobs.hfi&1u)?uint32_t(A830VotesLinuxDependency):0u)|
+-                           (b->knobs.maxlevel?uint32_t(A830VotesFullTable):0u);
++                           uint32_t(A830VotesFullTable);
+     if((r=A830Votes::build(d->rpmh,*b,d->levels,options,&d->votes))!=kIOReturnSuccess)
+         return refuse(f,A830S0StepVotes,A830ReasonCmdDb,d->votes.error_resource,
+                       uint64_t(d->votes.error_step)<<16|(d->votes.error_value&0xffff),0,r);
+@@ -1977,7 +1978,7 @@
+                irqErrorNoted};
+     /* annibale with pagani-gpu-irq=1: its hw_init masks every RBBM interrupt; A830Irq unmasks the fence one itself while 332
+      * is attached (after the attach below, again after every re-initialization of the device side). */
+-    irq.own_mask=adreno830_annibale() && b->knobs.irq?uint32_t(A830_INT_MASK_FENCE_ONLY):0u;
++    irq.own_mask=adreno830_annibale()?uint32_t(A830_INT_MASK_FENCE_ONLY):0u;
+     IOReturn r=d->irq.start(irq);
+     if(r!=kIOReturnSuccess)return refuse(f,A830S8StepStart,A830ReasonNoMemory,0,r,0,r);
+ #ifdef ADRENO830_MACOS
+@@ -2443,13 +2444,15 @@
+     return next;
+ }
+ #endif
++uint32_t runtimeIrqWanted=1;
+ void dcvsPollFaults(void *)
+ {
++    g830.irq.setUserEnabled(__atomic_load_n(&runtimeIrqWanted,__ATOMIC_ACQUIRE)!=0,g830.board->irq_gpu);
+     if(g830.gmu.interruptsOff() || !g830.gmu.interruptsWired())g830.gmu.pollFatal();
+     g830.smmu.poll();
+     /* Without 332 (annibale profile, or turned off by the storm guard) nobody runs the fence interrupt's retire call:
+      * completed jobs are retired here, once a second, so they never pin buffers or job slots (waiters poll on their own). */
+-    if(!g830.irq.attached() || g830.irq.off())native_adreno_retire_completed();
++    if(!g830.irq.attached() || g830.irq.off() || g830.irq.polled())native_adreno_retire_completed();
+ }
+ void dcvsMemoryRow(void *,uint32_t *pool,uint32_t *used,uint32_t *imports,uint32_t *coherent)
+ {
+@@ -2481,13 +2484,18 @@
+     bindPower(d);
+     adreno830_status_step(A830S10StepDcvs);
+     A830DcvsConfig config;
++    __atomic_store_n(&runtimeIrqWanted,b->knobs.irq!=0,__ATOMIC_RELEASE);
+     config.governor=b->knobs.dcvs!=0;
+     config.minMhz=b->knobs.dcvs_min_mhz;config.maxMhz=b->knobs.dcvs_max_mhz;
+     config.maxGiven=(b->flags&(1u<<Adreno830KnobDcvsMax))!=0;
+     config.maxLevel=uint8_t(b->knobs.maxlevel);   /* pagani-gpu-maxlevel: the ceiling level (S0 checked <= 16) */
+     config.thermalTargetDeci=int32_t(b->knobs.ttarget)*10;   /* pagani-gpu-ttarget (S0 checked 50..100 C) */
+     config.fixedLevel=uint8_t(b->knobs.perf);
+-    config.acd=d->acd_running;   /* P3 (pagani-gpu-acd=1): the AOP took val 1 and the GMU acknowledged the ACD table */
++    config.acd=d->acd_running;   /* The AOP and GMU acknowledged ACD. */
++    config.sustainKhz=0;         // No first-round burst ceiling below the selected OPP maximum.
++    config.annibaleHotDeci=ERHAI_GPU_PASSIVE_MC/100;
++    config.annibaleCoolDeci=(ERHAI_GPU_PASSIVE_MC-ERHAI_GPU_HYSTERESIS_MC)/100;
++    config.annibaleHotKhz=d->votes.level[0].khz;
+     config.abVote=d->hfi.abSupported();
+     config.initialLevel=d->level;config.initialBus=d->bus;
+     config.hostBootKbps=adreno830_ddr_kbps(b->knobs.ddr_boot);
+@@ -2496,7 +2504,7 @@
+ #ifdef ADRENO830_MACOS
+     /* UniXNU-piano (A830Idle.h): from piano-gpu-idle=1 on no wake boost (an isolated frame runs at the floor) and the idle window;
+      * from 2 on the idle votes. */
+-    if(gIdle.mode>=1) {config.wakeBoostKhz=0;config.idleWindowMs=gIdle.windowMs;}
++    if(gIdle.mode>=1)config.idleWindowMs=gIdle.windowMs;
+     gIdleVotes=A830IdleVotes{};gIdleReport=IdleReport{};
+     gIdleDdrFloorKbps=config.hostFloorKbps;
+     /* Mode 2: the boot bandwidth vote goes now that the GMU votes the GPU's own (S5, and at every wake): the host DDR vote falls to
+@@ -2775,3 +2783,17 @@
+ void adreno830_set_os(const Adreno830Os *table) {osTable=table;}
+ Adreno830Device *adreno830_device_for_test(void) {return &g830;}
+ #endif
++
++extern "C" uint32_t erhai_gpu_max_mhz(void)
++{
++    return g830.votes.levels?g830.votes.level[g830.votes.levels-1].khz/1000:0;
++}
++extern "C" uint32_t erhai_gpu_irq_control(int value)
++{
++    if(value>=0)__atomic_store_n(&runtimeIrqWanted,uint32_t(value),__ATOMIC_RELEASE);
++    return __atomic_load_n(&runtimeIrqWanted,__ATOMIC_ACQUIRE);
++}
++extern "C" uint32_t erhai_gpu_irq_active(void)
++{
++    return g830.irq.attached() && !g830.irq.off() && !g830.irq.polled();
++}
+--- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
+@@ -29,6 +29,7 @@
+ #include "NativeAdrenoUserClient.h"
+ #include "NativeAdrenoPublish.h"
+ #ifdef ADRENO830_MACOS
++extern "C" bool erhai_gpu_diagnostics;
+ #include "NativeAdrenoMapLines.h"   /* UniXNU-piano */
+ #endif
+ #include "NativeAdrenoMeter.h"
+@@ -1600,7 +1601,7 @@
+     ClientEntry entries[NativeAdrenoMaxClients];
+     unsigned listed=0;
+     uint32_t signature=2166136261u;
+-    for(unsigned s=0;s<NativeAdrenoMaxClients;++s) {
++    for(unsigned s=0;erhai_gpu_diagnostics && s<NativeAdrenoMaxClients;++s) {
+         AGXDeviceUserClient *connection=g.slots[s].connection;
+         CoreBox *box=connection?connection->box():nullptr;
+         if(!box)continue;
+@@ -1620,7 +1621,7 @@
+     {
+         static uint32_t ticks,printedAt,printedSignature;
+         ++ticks;
+-        if(signature!=printedSignature && (!printedAt || ticks-printedAt>=10)) {
++        if(erhai_gpu_diagnostics && signature!=printedSignature && (!printedAt || ticks-printedAt>=10)) {
+             printedAt=ticks;printedSignature=signature;
+             char line[150];   /* the board's ring keeps 159 characters with its "gpu " */
+             int at=snprintf(line,sizeof line,"clients %u (peak %u, refused for want of a slot %u):",listed,native_adreno_slot_pressure[0],
+--- a/package/PianoA830/adreno830/platform/sm8750/Sm8750SocInfo.c
++++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750SocInfo.c
+@@ -337,13 +337,13 @@
+     out->bin = (int8_t)bin;
+     if (!fused || bin < 0)
+         return Sm8750SocInfoOk;
+-    /* ARCHITECTURE 4.1.4: with pagani-gpu-speedbin=1 the matched bin's 967..1200 MHz levels are appended. The
+-     * common prefix is shared by every bin, so only the levels above its fastest one are new. */
++    /* A matched fuse selects that complete DT table, including its bandwidth votes.
++     * The common table is only the fallback for an unknown fuse or an explicit opt-out. */
+     const Sm8750GpuBin *b = &bins[bin];
+-    const uint32_t top = out->levels[out->count - 1].khz;
++    out->count = 0;
+     for (unsigned i = 0; i < b->count; i++)
+-        if (b->levels[i].khz > top)
+-            push(out, &b->levels[i]);
++        push(out, &b->levels[i]);
++    out->initial = at_or_below(out, initial_level(b)->khz);
+     out->fused = 1;
+     return Sm8750SocInfoOk;
+ }
+--- a/package/PianoA830/adreno830/platform/sm8750/Sm8750SocInfo.h
++++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750SocInfo.h
+@@ -128,7 +128,7 @@
+     uint8_t count;
+     uint8_t initial;                           /* index into levels; GMU level = index + 1 */
+     int8_t bin;                                /* matched bin, -1 = none */
+-    uint8_t fused;                             /* 1: the matched bin's faster levels are appended */
++    uint8_t fused;                             /* 1: the complete matched bin is selected */
+ } Sm8750GpuLevelTable;
+ 
+ /* KGSL adreno_of_get_pwrlevels: index of the first bin whose qcom,speed-bin equals speed_bin, or whose
+@@ -139,10 +139,9 @@
+  * gives. initial is the slowest level any bin starts at. bin = -1, fused = 0. */
+ Sm8750SocInfoStatus Sm8750GpuLevelsCommon(const Sm8750GpuBin *bins, unsigned count, Sm8750GpuLevelTable *out);
+ 
+-/* The driver's table (docs/ARCHITECTURE.md 4.1.4): the common table, the matched bin only recorded; with
+- * fused != 0 (pagani-gpu-speedbin=1) the matched bin's levels faster than the last common one are appended
+- * (a repeated (khz, vlvl) level once). The common levels keep their bus votes and GMU numbering, and the
+- * initial level stays the common one; without a matched bin the table is the common one. */
++/* With fused != 0, use the complete matched DT bin (duplicate frequency/voltage
++ * entries once), including its bus votes and initial level. An unknown fuse or
++ * fused == 0 uses the common table. */
+ Sm8750SocInfoStatus Sm8750GpuLevelsSelect(const Sm8750GpuBin *bins, unsigned count, uint32_t speed_bin,
+                                           uint32_t soc_code, int fused, Sm8750GpuLevelTable *out);
+ 
+--- a/package/PianoA830/adreno830/tests/test_a830irq.cpp
++++ b/package/PianoA830/adreno830/tests/test_a830irq.cpp
+@@ -523,6 +523,23 @@
+     ++ownMaskCases;
+ }
+ 
++void runtimeControl()
++{
++    Rig *r=fresh(true,nullptr,false,false,A830_INT_MASK_FENCE_ONLY);
++    EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnSuccess);
++    EXPECT(gGic.enabled(kGpuIntid) && !r->irq.polled());
++    EXPECT(r->irq.setUserEnabled(false,kGpuIntid)==kIOReturnSuccess);
++    EXPECT(!gGic.enabled(kGpuIntid) && r->gpu.maskNow()==0 && r->irq.polled());
++    EXPECT(r->irq.quiesce(true)==kIOReturnSuccess);
++    EXPECT(r->irq.restore()==kIOReturnSuccess);
++    EXPECT(!gGic.enabled(kGpuIntid) && r->irq.polled());
++    EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnSuccess);
++    EXPECT(gGic.enabled(kGpuIntid) && r->gpu.maskNow()==A830_INT_MASK_FENCE_ONLY && !r->irq.polled());
++    r->irq.fallBack();
++    EXPECT(r->irq.setUserEnabled(true,kGpuIntid)==kIOReturnNotReady);
++    EXPECT(!gGic.enabled(kGpuIntid) && r->irq.polled());
++}
++
+ void mmioDirect()
+ {
+     uint32_t window[4]={1,2,3,4};
+@@ -536,6 +553,7 @@
+ int main()
+ {
+     a830HostManualCalls(true);
++    runtimeControl();
+     mmioDirect();
+     attachClearsAndWires();
+     attachFailures();
+--- a/package/PianoA830/board/PianoA830.cpp
++++ b/package/PianoA830/board/PianoA830.cpp
+@@ -37,6 +37,13 @@
+ #include <pexpert/pexpert.h>
+ #include <stdarg.h>
+ #include <string.h>
++#include <sys/errno.h>
++#include <sys/sysctl.h>
++SYSCTL_DECL(_machdep);
++extern "C" uint32_t erhai_gpu_max_mhz(void);
++extern "C" uint32_t erhai_gpu_irq_control(int);
++extern "C" uint32_t erhai_gpu_irq_active(void);
++extern "C" { bool erhai_gpu_diagnostics = false; }
+ #include "PianoA830.h"
+ #include "VendorFirmware.h"
+ #include "PianoA830Rows.h"
+@@ -804,6 +811,46 @@
+   return kIOReturnSuccess;
+ }
+ }  // namespace
++
++namespace {
++struct sysctl_oid gGpuControls[4];
++int gpuControl(struct sysctl_oid *oid,void *,int which,struct sysctl_req *req)
++{
++  int value=0;
++  if(which==0) {
++    IOLockLock(gCeilingLock);
++    value=int(gCeiling.khz[2]/1000);
++    IOLockUnlock(gCeilingLock);
++  } else if(which==1)value=int(erhai_gpu_max_mhz());
++  else if(which==2)value=int(erhai_gpu_irq_control(-1));
++  else value=int(erhai_gpu_irq_active());
++  const int error=sysctl_handle_int(oid,&value,0,req);
++  if(error || !req->newptr)return error;
++  if(which==0) {
++    if(value<0 || uint32_t(value)>erhai_gpu_max_mhz())return EINVAL;
++    return ceilingSet(2,uint32_t(value)*1000)==kIOReturnSuccess?0:EIO;
++  }
++  if(which!=2)return EPERM;
++  if(value!=0 && value!=1)return EINVAL;
++  erhai_gpu_irq_control(value);   // Applied by the power-serialized service at its next status tick.
++  return 0;
++}
++void registerGpuControls()
++{
++  if(!gCeilingLock)return;
++  const char *names[]={"piano_gpu_max_mhz","piano_gpu_max_available_mhz","piano_gpu_irq","piano_gpu_irq_active"};
++  const char *descriptions[]={"GPU user ceiling MHz (0: selected OPP maximum)","GPU selected OPP maximum MHz",
++      "GPU fence interrupts requested (0/1)","GPU fence interrupts active (0: polling fallback)"};
++  for(unsigned i=0;i<4;++i) {
++    auto &o=gGpuControls[i];
++    o.oid_parent=&sysctl__machdep_children;o.oid_number=OID_AUTO;
++    o.oid_kind=int(CTLTYPE_INT|CTLFLAG_LOCKED|CTLFLAG_OID2|((i==0 || i==2)?CTLFLAG_RW:CTLFLAG_RD));
++    o.oid_name=names[i];o.oid_handler=gpuControl;o.oid_arg2=int(i);o.oid_fmt="I";
++    o.oid_descr=descriptions[i];o.oid_version=SYSCTL_OID_VERSION;
++    sysctl_register_oid(&o);
++  }
++}
++} // namespace
+ 
+ // ---- the system suspend (A830Suspend.h, piano-gpu-suspend=1) --------------------------------------------------------------------
+ // kOff and kOn on a thread call (acknowledgeSetPowerState when done: the wait for quiet and a recovery can take seconds); the host
+@@ -1156,6 +1203,9 @@
+ 
+ bool PianoA830::start(IOService *provider)
+ {
++  uint32_t diagnostics = 0;
++  PE_parse_boot_argn("piano-gpu-diagnostics", &diagnostics, sizeof diagnostics);
++  erhai_gpu_diagnostics = diagnostics != 0;
+   if (!IOService::start(provider)) return false;
+   static bool started;
+   if (started) return true;
+@@ -1176,6 +1226,7 @@
+   setProperty("piano-gpu", gLevel, 32);
+   gService = this;
+   gCeilingLock = IOLockAlloc();
++  registerGpuControls();
+   setProperty("piano-gpu-ceiling-clients", pianogpu::kCeilingClients, 32);   // docs/policy.md §5.3: one slot per caller
+   suspendConfigure(gLevel);
+   if (gSuspendConfig.enabled) {
+--- a/package/PianoA830/board/PianoA830Board.cpp
++++ b/package/PianoA830/board/PianoA830Board.cpp
+@@ -141,8 +141,12 @@
+     *value = 0;
+     return true;
+   }
+-  if (runLevel >= 2 && !strcmp(name, "piano-gpu-status")) {   // the diagnostic page rows in the log by default
+-    *value = 2;
++  if (!strcmp(name, "piano-gpu-speedbin") || !strcmp(name, "piano-gpu-acd") || !strcmp(name, "piano-gpu-irq")) {
++    *value = 1;   // Fuse-selected OPPs, AOSS/GMU ACD handshake, interrupt-driven fences.
++    return true;
++  }
++  if (runLevel >= 2 && !strcmp(name, "piano-gpu-status")) {
++    *value = 0;   // Faults and transitions have their own log; rows are opt-in diagnostics.
+     return true;
+   }
+   return false;

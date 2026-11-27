@@ -107,6 +107,11 @@ def display_abi():
 
 
 def graphics():
+    policy = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['gpu']
+    (INCLUDE / 'ErhaiGpuPolicy.h').write_text(
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n#pragma once\n'
+        f'#define ERHAI_GPU_PASSIVE_MC {policy["thermal_passive_mc"]}\n'
+        f'#define ERHAI_GPU_HYSTERESIS_MC {policy["thermal_hysteresis_mc"]}\n')
     # Build from the pinned donor even when an older build patched its checkout in place.
     with tempfile.TemporaryDirectory(dir='/build') as tmp:
         stage = Path(tmp)
@@ -116,6 +121,8 @@ def graphics():
             files.extractall(stage, filter='data')
         run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
             '-i', PROJECT / 'drivers/soc/gpu/a830-board.patch')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', PROJECT / 'drivers/soc/gpu/smoothness.patch')
         compile_graphics(stage / 'package/PianoA830')
 
 
