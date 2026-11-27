@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+[English](README.en.md)
+
+# Erhai Camera 客户端
+
+AppKit 窗口提供前后摄切换、实时帧预览和保存 PNG 到 `~/Pictures`。CLI 支持 `--status`、`--probe`、`--rear PNG`、`--front PNG`、`--frames N`；`--frames` 取 N 帧后保存最后一帧。`--probe` 依次启动两颗摄像头各取一帧，会打开传感器，不是只读寄存器探查。
+
+客户端依赖 PianoCameraUserClient ABI 2。取景采用相机提交帧的速度，不用界面定时器制造重复帧；30 fps 需要内核接收链与传感器达到该帧率。状态查询使用 ABI 1，对获准客户端开放。
+
+Linux 构建环境须提供 `CC`（Clang）、`LD`（支持 Mach-O 的链接器）、`SDK`（macOS SDK 路径）和 `SIGNER`（rcodesign）。编译和链接均使用 arm64e，通过项目现有 Apple linker socket 支持认证重定位。
+
+```sh
+python3 build.py /path/to/output
+python3 trust.py base.trustcache /path/to/output/install merged.trustcache
+```
+
+构建生成 `install/usr/local/bin/erhai-camera` 与 `install/Applications/ErhaiCamera.app`，采用 ad-hoc 签名并带 `com.unixnu.piano-camera.client` entitlement。将两个程序的 CodeDirectory 哈希合入启动 TrustCache，同时按原路径放入 Data 卷。无需开发者证书或 SystemExtension。
