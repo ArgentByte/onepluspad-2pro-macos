@@ -375,7 +375,8 @@ def sensors_driver():
             'package/PianoSensors', 'package/PianoAuto', 'package/include')
         with tarfile.open(archive) as files:
             files.extractall(root, filter='data')
-        run('patch', '--batch', '--fuzz=0', '-p1', '-d', root, '-i', folder / 'erhai-sensors.patch')
+        for patch in ('erhai-sensors.patch', 'service-lifecycle.patch'):
+            run('patch', '--batch', '--fuzz=0', '-p1', '-d', root, '-i', folder / patch)
         pkg = root / 'package'
         sensors = pkg / 'PianoSensors'
         run(sys.executable, folder / 'board-header.py', PROJECT / 'boards/erhai/board.toml',

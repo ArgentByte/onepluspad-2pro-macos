@@ -275,7 +275,7 @@ def sensors_version():
     folder = REPO / 'drivers/soc/sensors'
     for path in [REPO / 'pins/sensors.lock.toml', REPO / 'tools/build-support/drivers.py',
                  REPO / 'drivers/common/smmu/Sm8750SmmuLock.h', folder / 'PianoSensors.json',
-                 folder / 'board-header.py', folder / 'erhai-sensors.patch']:
+                 folder / 'board-header.py', folder / 'erhai-sensors.patch', folder / 'service-lifecycle.patch']:
         state.update(path.read_bytes())
     return state.hexdigest()
 
