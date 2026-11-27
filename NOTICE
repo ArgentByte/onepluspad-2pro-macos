@@ -260,3 +260,27 @@ Sensor driver, FastRPC file pack and orientation and light policies
   package/include/PianoPowerContract.h, package/include/PianoDspMemory.h and tooling/k27/kext/PianoSensors.json.
   Copyright (c) 2026, UniXNU contributors and Leo Zhang. BSD-2-Clause-Patent.
   See the pinned package LICENSE and UPSTREAM files for individual credits.
+
+Native peripheral and display integration:
+- Leo Zhang, https://github.com/lenzhang/UniXNU-xiaomipad8pro,
+  751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb, BSD-2-Clause-Patent:
+  PianoTorch/piano-torch, PianoDp state machine, PianoCamera framework,
+  DPU M2, Night Shift and gop-shot; A830 fence snapshots
+  (1d91601, a939f26, 1c86f45); Bluetooth LE mask/NVM fixes (553f6af, 2f3c0e2).
+  XNU patches 0075/0076 are APSL-2.0.
+- https://github.com/yzddmr6/linux-sm8750,
+  658c139dd9f3f51acd019545febb65f7a7956be2 and
+  91cf63eb6f80c6dec942f7bdc95cb6b031677387, GPL-2.0-only:
+  drivers/soc/dp/Wcd9390.h and qmp-sm8750-dp.tbl;
+  drivers/soc/camera/SmartSens.h and SmartSensTables.h,
+  adapted sc1300cs.c/sc820cs.c register sequences with the original
+  MediaTek gain encoding attribution retained in the source files.
+
+- CameraTables.h CSIPHY lane data: yzddmr6/linux-sm8750-piano,
+  7f8d6bedde479a01f4a05d6d0581b43c7fd20a01, GPL-2.0-only,
+  drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c;
+  copyright 2011-2015 The Linux Foundation and 2016-2018 Linaro Ltd.
+- The Bluetooth kernel source base is UniXNU-xiaomipad8pro
+  3365412ecd7bfe63fd7a7c83e309a25c8bec6119 (BSD-2-Clause-Patent).
+  Display qualification and panel power contract headers are from
+  751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb of the same repository.

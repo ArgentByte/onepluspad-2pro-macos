@@ -85,6 +85,16 @@ def build_kernel(incremental=False):
     if not incremental:
         shutil.copytree(WORK / 'k27/iig', obj, copy_function=shutil.copy)
     platform = X / 'un/build/platform-12377-arm64e'
+    options = PROJECT / 'kernel/patches/xnu-12377.121.6/platform/armdt-options.patch'
+    applied = subprocess.run(['patch', '--dry-run', '--reverse', '--force', '--batch', '--fuzz=0', '-p1', '-i', str(options)],
+                             cwd=X / 'un', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if applied.returncode:
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', options, cwd=X / 'un')
+        for stale in (platform / 'ArmDTPlatform').rglob('*.a'):
+            stale.unlink()
+        for stale in (X / 'un').rglob('*.o'):
+            if 'ArmDTPlatform' in str(stale):
+                stale.unlink()
     archives = [platform / name / f'lib{name}.a' for name in ('ArmDTPlatform', 'ArmCpu')]
     # The native Mach-O segments fit the gaps in the mac17j collection.
     offsets = PIN['mac17j_segments']
@@ -112,6 +122,13 @@ def build_kernel(incremental=False):
         (platform / name).mkdir(parents=True, exist_ok=True)
         recipe = (WORK / f'k27/build-platform-{script}.sh').read_text()
         recipe = recipe.replace('--obj k27-obj', '--obj native-obj')
+        if name == 'ArmDTPlatform':
+            # The power patch includes excludeList() as unchanged context.
+            power = WORK / 'patches/drivers/ArmDTPlatform-power-hierarchy.patch'
+            adjusted = WORK / 'k27/ArmDTPlatform-power-hierarchy.patch'
+            adjusted.write_text(power.read_text().replace('  return "()";', '  return "(\'options\')";'))
+            recipe = recipe.replace('patches/drivers/ArmDTPlatform-power-hierarchy.patch', str(adjusted))
+
         # Preserve the upstream script directory used to resolve its source tree.
         adapted = WORK / f'k27/build-native-{script}.sh'
         adapted.write_text(recipe)

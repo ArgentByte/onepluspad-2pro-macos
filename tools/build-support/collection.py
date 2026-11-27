@@ -18,7 +18,7 @@ MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDispla
            'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoVideo', 'PianoDpu', 'PianoInput', 'PianoThermal',
            'PianoPolicy', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet', 'PianoBluetooth', 'ErhaiAdsp',
            'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'PianoBacklight', 'ErhaiKeyboard',
-           'PianoSensors', 'PianoUsbHost', 'PianoUsbHostStackA2', 'PianoXhciHost')
+           'PianoSensors', 'PianoUsbHost', 'PianoUsbHostStackA2', 'PianoXhciHost', 'PianoTorch', 'PianoDp', 'PianoCamera')
 
 
 def readback(path, expected, codeless):

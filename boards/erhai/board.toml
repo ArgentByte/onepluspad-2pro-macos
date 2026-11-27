@@ -228,6 +228,8 @@ speaker_mix = [
 
 [power]
 battery_layout = "oplus"
+## PM8550 HAL usb_icl[] maximum, qcom_battmgr.c at Linux 658c139d.
+fixed_pd_max_input_ua = 3000000
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 
@@ -374,3 +376,38 @@ reserved = [
     ["llcc-lpi", 0xff800000, 0x800000],
     ["ramoops", 0xafff00000, 0x100000],
 ]
+
+[adt.chosen.erhai-torch.u64]
+sid = 1
+base = 0xee00
+channel-mask = 0x0f
+max-milliamps = 1000
+spmi-core = 0x0c400000
+spmi-config = 0x0c42d000
+spmi-observer = 0x0c440000
+spmi-channels = 0x0c500000
+
+# Hardware reference: linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2, sm8750-erhai.dts.
+[camera]
+rear_address = 0x36
+rear_sda = 115
+rear_scl = 116
+rear_mclk = 1
+rear_mclk_gpio = 90
+rear_reset_ppid = 0x88c
+rear_phy = 4
+rear_link_hz = 600000000
+front_address = 0x10
+front_sda = 4
+front_scl = 5
+front_mclk = 4
+front_mclk_gpio = 93
+front_reset_gpio = 7
+front_phy = 5
+front_link_hz = 368000000
+mclk_hz = 24000000
+lanes = 4
+# cmd-db name, SPMI SID, LDO number, minimum millivolts
+rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
+         ["ldob4", 1, 4, 1800], ["ldob11", 1, 11, 1200], ["ldob16", 1, 16, 2800],
+         ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]

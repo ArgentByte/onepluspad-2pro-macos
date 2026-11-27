@@ -64,6 +64,9 @@ def desktop_recipe(output, recipe, work):
     rot_entries = runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot)
     for file, mode in rot_entries:
         add(file, str(file.relative_to(rot)), mode=mode)
+    utilities = output / 'utilities/install'
+    for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities):
+        add(file, str(file.relative_to(utilities)), mode=mode)
     for src, target in firmware_entries():
         add(src, target, 'SystemOS')
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
@@ -128,7 +131,8 @@ def graphics_modules(output, work):
     combined_rot = rot['trust'](output, combined_bt)
     if modules(combined_rot)[1:] != modules(combined_bt):
         raise ValueError('Rotation trust cache changed an existing desktop module')
-    (work / 'graphics.trustcache').write_bytes(combined_rot)
+    utilities = runpy.run_path(str(SUPPORT / 'utilities.py'))
+    (work / 'graphics.trustcache').write_bytes(utilities['trust'](output, combined_rot))
 
 
 def _recipe_volume_digests(profile_path):

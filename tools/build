@@ -177,7 +177,7 @@ def backlight_version():
     files = sorted(p for p in folder.rglob('*') if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
     adapter = REPO / 'drivers/soc/display/dpu'
     files += [adapter / n for n in ('board-header.py', 'PianoDpu.json', 'erhai-dpu.patch')]
-    files += [REPO / 'boards/erhai/gop.toml', REPO / 'pins/kernel.lock.toml']
+    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml', REPO / 'pins/kernel.lock.toml']
     for path in [REPO / 'pins/backlight.lock.toml', REPO / 'drivers/soc/display/gop-brightness.patch',
                  REPO / 'tools/build-support/drivers.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
@@ -275,13 +275,53 @@ def bluetooth_version():
     state.update(audio_tools()['compiler_inputs']())
     bt_dir = REPO / 'drivers/soc/bluetooth'
     files = sorted(p for p in bt_dir.rglob('*') if p.is_file() and p.suffix != '.license')
-    for path in [REPO / 'pins/wifi.lock.toml',
+    for path in [REPO / 'pins/bluetooth.lock.toml', REPO / 'pins/wifi.lock.toml',
                  REPO / 'drivers/soc/wifi/erhai-wifi.patch',
                  REPO / 'drivers/soc/wifi/board-header.py',
                  REPO / 'tools/build-support/drivers.py',
                  REPO / 'tools/build-support/collection.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
+
+
+def extra_version(name):
+    state = hashlib.sha256()
+    roots = [REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu']
+    files = [REPO / 'boards/erhai/board.toml', REPO / 'tools/build-support/drivers.py']
+    if name == 'camera':
+        files.append(REPO / 'pins/camera.lock.toml')
+    for root in roots:
+        files += sorted(p for p in root.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json', '.tbl'))
+    state.update(audio_tools()['compiler_inputs']())
+    for path in files:
+        state.update(path.read_bytes())
+    return state.hexdigest()
+
+
+def extra_drivers(output, inputs):
+    versions = {name: extra_version(name) for name in ('torch', 'dp', 'camera')}
+    audio_tools()['stage'](output, inputs, checkout)
+    for name, version in versions.items():
+        stamp = output / 'native-kexts' / (name + '-inputs.sha256')
+        if stamp.is_file() and stamp.read_text() == version:
+            continue
+        if name == 'camera':
+            pin = tomllib.loads((REPO / 'pins/camera.lock.toml').read_text())['source']
+            tree = output / 'wifi-upstream'
+            if not (tree / '.git').exists() or subprocess.run(['git', '-C', tree, 'cat-file', '-e', pin['commit']],
+                                                               stderr=subprocess.DEVNULL).returncode:
+                tree = output / 'camera-upstream'
+                checkout('camera', pin, inputs, tree, objects_only=True)
+            root = output / 'camera'
+            root.mkdir(exist_ok=True)
+            archive = root / 'source.tar'
+            run('git', '-C', tree, 'archive', '--output', archive, pin['commit'], 'package/include',
+                'package/PianoPower/SpmiObserver.h', 'package/PianoKeyboard/CmdDb.h', 'tooling/k27/NativeKextGlue.cpp')
+            with tarfile.open(archive) as tar:
+                tar.extractall(root, filter='data')
+        in_container(output, PIN['container']['image'], 'drivers.py', '--' + name + '-only')
+        stamp.write_text(version)
+    return versions
 
 
 def collection(output, inputs, persistent):
@@ -314,6 +354,25 @@ def collection(output, inputs, persistent):
     fresh = not (objects / 'PianoDwc3.json').is_file()
     rebuild_usb = not usb_stamp.is_file() or usb_stamp.read_text() != usb or not (objects / 'PianoXhciHost.json').exists()
     rebuild_video = not (objects / 'PianoVideo.json').is_file() or not video_stamp.is_file() or video_stamp.read_text() != video
+    if fresh or not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
+        pin = tomllib.loads((REPO / 'pins/camera.lock.toml').read_text())['source']
+        source = output / 'wifi-upstream'
+        if not (source / '.git').exists() or subprocess.run(['git', '-C', source, 'cat-file', '-e', pin['commit']],
+                                                            stderr=subprocess.DEVNULL).returncode:
+            source = output / 'camera-upstream'
+            checkout('camera', pin, inputs, source, objects_only=True)
+        headers = output / 'display-headers'
+        headers.mkdir(exist_ok=True)
+        for member in ('include/PianoGpuQualificationDisplay.h', 'PianoTouch/PianoTouchClient.h'):
+            (headers / Path(member).name).write_bytes(subprocess.check_output(
+                ['git', '-C', source, 'show', pin['commit'] + ':package/' + member]))
+    if fresh or not bt_stamp.is_file() or bt_stamp.read_text() != bt:
+        pin = tomllib.loads((REPO / 'pins/bluetooth.lock.toml').read_text())['source']
+        destination = output / 'bluetooth-upstream'
+        cached = output / 'wifi-upstream'
+        if not destination.exists() and cached.is_dir():
+            run('git', 'clone', '-q', '--shared', '--no-checkout', cached, destination)
+        checkout('bluetooth', pin, inputs, destination, objects_only=True)
     if fresh or rebuild_usb:
         pin = tomllib.loads((REPO / 'pins/usb-host.lock.toml').read_text())['source']
         checkout('usb-host', pin, inputs, output / 'usb-host-upstream', objects_only=True)
@@ -412,6 +471,7 @@ def collection(output, inputs, persistent):
         checkout('sensors', source, inputs, output / 'sensors-upstream', objects_only=True)
         in_container(output, image, 'drivers.py', '--sensors-only')
         sensors_stamp.write_text(sensors)
+    extras = extra_drivers(output, inputs)
     in_container(output, image, 'collection.py', *mode)
     if (sensors_version() != sensors or video_version() != video or keyboard_version(output) != keyboard
             or storage_version() != version or wifi['kext_version']() != wifi_version
@@ -434,6 +494,19 @@ def collection(output, inputs, persistent):
     (output / (name + '.audio-version')).write_text(audio_version)
     (output / (name + '.power-version')).write_text(power)
     (output / (name + '.keyboard-version')).write_text(keyboard)
+    for extra, value in extras.items():
+        if extra_version(extra) != value:
+            sys.exit('Driver inputs changed during compilation')
+        (output / (name + '.' + extra + '-version')).write_text(value)
+
+
+def kernel_version():
+    root = REPO / 'kernel/patches/xnu-12377.121.6'
+    state = hashlib.sha256((REPO / 'pins/kernel.lock.toml').read_bytes())
+    for path in [root / 'series', *sorted(root.rglob('*.patch'))]:
+        state.update(path.read_bytes())
+    state.update((REPO / 'tools/build-support/kernel.py').read_bytes())
+    return state.hexdigest()
 
 
 def update_kernel(output, inputs):
@@ -454,7 +527,8 @@ def update_kernel(output, inputs):
         run(sys.executable, REPO / 'tools/xnu-tree', 'sync', donor, '--cache', output / 'kernel-patches', '--reference', reference)
         run(*git, 'fetch', '-q', donor, 'HEAD')
         changed = subprocess.check_output([*git, 'diff', '--name-only', 'HEAD', 'FETCH_HEAD'], text=True).splitlines()
-        if any(Path(f).suffix.lower() not in ('.c', '.cc', '.cpp', '.s') for f in changed):
+        if any(Path(f).suffix.lower() not in ('.c', '.cc', '.cpp', '.s')
+               and not (f.startswith(('osfmk/', 'pexpert/')) and Path(f).suffix == '.h') for f in changed):
             sys.exit('Kernel headers or build inputs changed; use a fresh output to regenerate the SDK and kext ABI')
         run(*git, 'merge', '--ff-only', 'FETCH_HEAD')
         run(*git, 'update-ref', 'refs/xnu-tree/applied', 'HEAD')
@@ -462,6 +536,7 @@ def update_kernel(output, inputs):
     # Each collection must be relinked at least once against the updated Mach-O.
     for name in ('kernelcollection', 'kernelcollection-persistent'):
         (output / (name + '.storage-version')).unlink(missing_ok=True)
+    (output / 'builder/out/k27/kernel.inputs.sha256').write_text(kernel_version())
     print(output / 'builder/out/k27/kernel.macho')
 
 
@@ -626,7 +701,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += (f' piano-policy=2 piano-sleep=1 piano-sleep-wake=0x3'
                  f' piano-sleep-hall-gpio={sleep_cfg["hall_gpio"]} piano-sleep-kbd-gpio={sleep_cfg["kbd_gpio"]}'
                  f' piano-gpu-suspend=1 native-ufs-suspend=1 piano-wifi-sleepoff=2 piano-bt=5')
-        args += ' piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip-lossless=1 piano-dpu-pcc=1'
+        args += ' piano-dpu=2 piano-dpu-flip=4 native-gop-display-flip=1 native-gop-display-flip-lossless=1 native-gop-display-120=1 piano-dpu-pcc=1 piano-dpu-ahb-vote=1 piano-dpu-clean-skip=1 native-gop-display-night-shift=1 native-gop-display-shot=1 erhai-port-events=1 piano-torch=2 piano-dp=1'
         args += ' piano-video=6 piano-video-vt=1 piano-sensors=4'
         args += ' piano-usb-handoff=1 piano-usb-smmu=2 piano-usbhost=4 piano-usbhost-handoff=6 piano-usbhost-a2=1 piano-usbhost-back=3600'
     else:
@@ -708,6 +783,10 @@ def turnip_sources(output, inputs):
     abi.mkdir()
     versioned = abi / 'NativeAdrenoABI.v2.h'
     shutil.copyfile(native / 'package/PianoA830/adreno830/NativeAdrenoABI.h', versioned)
+    patch = (REPO / 'drivers/soc/gpu/a830-board.patch').read_text()
+    blocks = patch.split('--- a/')
+    header = next('--- a/' + block for block in blocks if block.startswith('package/PianoA830/adreno830/NativeAdrenoABI.h\n'))
+    subprocess.run(['patch', '--batch', '--fuzz=0', str(versioned)], input=header, text=True, check=True)
     shutil.copyfile(native / 'tooling/metal/turnip-a830/NativeAdrenoABICompat.h', abi / 'NativeAdrenoABICompat.h')
     includes = '#include "NativeAdrenoABI.v2.h"\n'
     if 'NativeAdrenoParamsOwnedCoherent' not in versioned.read_text():
@@ -766,7 +845,7 @@ def graphics(output, inputs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'rotate', 'audio', 'kernel-update'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'rotate', 'audio', 'kernel-update', 'utilities', 'torch', 'dp', 'camera'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -806,6 +885,15 @@ def main():
     if args.target == 'kernel-update':
         update_kernel(output, inputs)
         return
+    if args.target in ('torch', 'dp', 'camera'):
+        extra_drivers(output, inputs)
+        return
+    if args.target in ('utilities', 'desktop'):
+        output.mkdir(parents=True, exist_ok=True)
+        runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))['artifacts'](output, inputs, globals())
+        if args.target == 'utilities':
+            print(output / 'utilities/install.tar')
+            return
     if args.target == 'audio':
         audio_tools()['artifacts'](output)
         print(output / 'audio/install.tar')
@@ -891,6 +979,9 @@ def main():
         firmware(output, inputs, memory_map=memory_map)
         return
     if args.target == 'boot':
+        kernel_stamp = output / 'builder/out/k27/kernel.inputs.sha256'
+        if not kernel_stamp.is_file() or kernel_stamp.read_text() != kernel_version():
+            update_kernel(output, inputs)
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
         stamp = (output / name).with_suffix('.storage-version')
         usb_stamp = (output / name).with_suffix('.usb-version')
@@ -906,7 +997,10 @@ def main():
         bt_stamp = (output / name).with_suffix('.bluetooth-version')
         power_stamp = (output / name).with_suffix('.power-version')
         keyboard_stamp = (output / name).with_suffix('.keyboard-version')
-        if (not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
+        extras_stale = any(not (output / name).with_suffix('.' + n + '-version').is_file() or
+                           (output / name).with_suffix('.' + n + '-version').read_text() != extra_version(n)
+                           for n in ('torch', 'dp', 'camera'))
+        if (extras_stale or not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
                 or not usb_stamp.is_file() or usb_stamp.read_text() != usb_version()
                 or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
                 or not audio_stamp.is_file() or audio_stamp.read_text() != audio_tools()['version']()

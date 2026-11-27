@@ -148,11 +148,15 @@ def backlight():
         stage = Path(tmp)
         archive = stage / 'display.tar'
         run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/NativeGopDisplay',
-            'package/PianoDpu', 'package/common/PianoIrq.h', 'package/PianoDp/DpFake.h')
+            'package/PianoDpu', 'package/common/PianoIrq.h', 'package/PianoDp/DpFake.h',
+            'package/include', 'package/PianoBacklight/PianoBacklightClient.h', 'package/PianoTouch/PianoTouchClient.h')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
         run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
             '-i', DRIVERS / 'soc/display/gop-brightness.patch')
+        shutil.copyfile(PROJECT / 'userland/gop-shot/GopShot.h', stage / 'package/NativeGopDisplay/GopShot.h')
+        shutil.copyfile('/build/display-headers/PianoGpuQualificationDisplay.h', stage / 'package/include/PianoGpuQualificationDisplay.h')
+        shutil.copyfile('/build/display-headers/PianoTouchClient.h', stage / 'package/PianoTouch/PianoTouchClient.h')
         adapter = DRIVERS / 'soc/display/dpu'
         run(sys.executable, adapter / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
             INCLUDE / 'ErhaiDpuBoard.h')
@@ -283,13 +287,14 @@ def policy_driver():
 
 
 def bluetooth_driver():
+    pin = tomllib.loads((PROJECT / 'pins/bluetooth.lock.toml').read_text())['source']
     stage = Path('/build/bluetooth/kernel-source')
     stage.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir='/build/bluetooth') as tmp:
         root = Path(tmp) / 'source'
         root.mkdir()
         archive = root / 'bt.tar'
-        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD',
+        run('git', '-C', '/build/bluetooth-upstream', 'archive', '--output', archive, pin['commit'],
             'package/PianoBluetooth', 'package/PianoPower/FatVolume.c', 'package/PianoPower/FatVolume.h',
             'package/PianoPower/SpmiObserver.h', 'package/PianoKeyboard/CmdDb.h',
             'package/include/PianoPowerContract.h')
@@ -379,6 +384,21 @@ def touch_driver():
     compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
 
 
+def extra_driver(name):
+    if name in ('torch', 'dp'):
+        run(sys.executable, DRIVERS / 'soc' / name / 'compile.py')
+        return
+    root = Path('/build/camera')
+    run(sys.executable, DRIVERS / 'soc/camera/board-header.py', PROJECT / 'boards/erhai/board.toml', root / 'ErhaiCameraBoard.h')
+    run(sys.executable, DRIVERS / 'soc/camera/build-kext.py',
+        WORK / 'out/x12377/build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json',
+        root / 'package', root / 'tooling/k27/NativeKextGlue.cpp', root, OUTPUT / 'PianoCamera')
+    spec = json.loads((OUTPUT / 'PianoCamera/PianoCamera.json').read_text())
+    spec.pop('SPDX-License-Identifier', None)
+    (OUTPUT / 'PianoCamera.json').write_text(json.dumps(spec, indent=2) + '\n')
+    shutil.copyfile(DRIVERS / 'soc/camera/PianoCamera.json.license', OUTPUT / 'PianoCamera.json.license')
+
+
 def main():
     sdk_headers()
     display_abi()
@@ -402,7 +422,9 @@ def main():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--backlight-only']:
+    if len(sys.argv) == 2 and sys.argv[1] in ('--torch-only', '--dp-only', '--camera-only'):
+        extra_driver(sys.argv[1][2:-5])
+    elif sys.argv[1:] == ['--backlight-only']:
         backlight()
     elif sys.argv[1:] == ['--touch-only']:
         touch_driver()
