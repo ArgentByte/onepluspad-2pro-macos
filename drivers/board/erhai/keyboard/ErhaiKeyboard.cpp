@@ -4,6 +4,8 @@
 // The standard IOHIDDevice publication/report pattern follows PianoKeyboard
 // (UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119).
 #include "PogoProtocol.h"
+#include "TrackpadGestures.h"
+#include <IOKit/IOUserClient.h>
 #include "HidReports.h"
 #include "KeyboardUart.h"
 #include "ChargerService.h"
@@ -53,7 +55,7 @@ struct Session {
     IOService *owner;
     erhaiwire::Parser parser;
     erhaiwire::KeyState keys;
-    erhaiwire::PointerState pointer;
+    erhaiwire::TrackpadGestures gestures;
     uint8_t lastKeys[9],lastMedia[5];
     Pending pending;
     bool synced,heartbeat,restarted,online,capsSeen;
@@ -74,6 +76,7 @@ struct Session {
 };
 Session session;
 static volatile uint32_t sleepWant, sleepDone;
+static uint32_t gesturesWanted=1;
 // Publish the output generation and its bit together, including concurrent HID callers.
 uint64_t requestedCaps;
 uint64_t capsRequest(){return __atomic_load_n(&requestedCaps,__ATOMIC_ACQUIRE);}
@@ -126,6 +129,10 @@ void setCoverAttached(bool attached) {
 void count(const char *name,uint64_t v){session.owner->setProperty(name,v,64);}
 void counts() {
     erhaiuart::publishDma(session.owner);
+    auto &g=session.gestures;
+    count("TrackpadTaps",g.taps);count("TrackpadDrags",g.drags);count("TrackpadRightTaps",g.rightTaps);
+    count("TrackpadScrolls",g.scrolls);count("TrackpadPinches",g.pinches);
+    count("TrackpadSwipes",g.swipes);count("TrackpadShowDesktop",g.desktops);
     count("CoverPowerCycles",session.powerCycles);count("RxBytes",session.rxBytes);count("ValidFrames",session.frames);count("CrcErrors",session.parser.crcErrors);
     count("TXAttempts",session.txAttempts);count("TXCompleted",session.txCompleted);
     count("HostAddressFrames",session.hostFrames);count("UnmatchedHostFrames",session.unmatchedHost);
@@ -182,8 +189,8 @@ void sendKeys() {
 }
 void releaseInput() {
     session.keys={};sendKeys();
-    if(session.pointer.buttons){uint8_t out[7]={};deliver(1,out,sizeof(out));}
-    session.pointer.release();
+    uint8_t out[7]={};deliver(1,out,sizeof(out));
+    session.gestures.release();
 }
 void removeHids() {
     releaseInput();
@@ -263,9 +270,8 @@ void frame(const uint8_t *f) {
                     session.changed=r;session.awaitChange=false;
                 }
             }
-            if(session.pointer.active || session.pointer.buttons) {
-                if(session.pointer.buttons){uint8_t out[7]={};deliver(1,out,sizeof(out));}
-                session.pointer.release();
+            if(session.gestures.count || session.gestures.drag) {
+                uint8_t out[7]={};deliver(1,out,sizeof(out));session.gestures.release();
             }
         }
         return;
@@ -273,9 +279,17 @@ void frame(const uint8_t *f) {
     if(!session.online)return;
     if(cmd==1 && n>=8){++session.keyPackets;session.keys.keyboard(d);sendKeys();}
     else if(cmd==2 && n>=4){++session.keyPackets;session.keys.consumer(d);sendKeys();}
-    else if(cmd==3 && n>=2){
-        ++session.touchPackets;uint8_t out[7]={};
-        if(session.pointer.update(d,n,out))deliver(1,out,sizeof(out));
+    else if(cmd==3){
+        ++session.touchPackets;
+        auto out=session.gestures.update(d,n,erhaiuart::milliseconds(),__atomic_load_n(&gesturesWanted,__ATOMIC_ACQUIRE));
+        uint8_t keys[9],media[5];session.keys.reports(keys,media);
+        uint8_t injected[9];memcpy(injected,keys,sizeof(keys));
+        injected[1]|=out.modifier;
+        if(out.key)for(unsigned i=3;i<9;++i)if(!injected[i]){injected[i]=out.key;break;}
+        if(out.key || out.modifier)deliver(0,injected,sizeof(injected));
+        if(out.send)deliver(1,out.mouse,sizeof(out.mouse));
+        if(out.click){uint8_t click[7]={out.click};deliver(1,click,sizeof(click));click[0]=0;deliver(1,click,sizeof(click));}
+        if(out.key || out.modifier)deliver(0,keys,sizeof(keys));
     }
 }
 void drain() {
@@ -547,6 +561,11 @@ void worker(void *,wait_result_t) {
             }
             erhaiuart::wait(seen,unsigned(nextSample-now));continue;
         }
+        static bool gesturesEnabled=true;
+        bool want=__atomic_load_n(&gesturesWanted,__ATOMIC_ACQUIRE);
+        if(want!=gesturesEnabled){
+            uint8_t released[7]={};deliver(1,released,sizeof(released));session.gestures.release();gesturesEnabled=want;
+        }
         drain();now=erhaiuart::milliseconds();
         if(session.restarted){
             session.restarted=false;handshakeAttempted=false;clearControls("waiting for ADSP charger domain");
@@ -583,7 +602,19 @@ void worker(void *,wait_result_t) {
 class ErhaiKeyboard : public IOService {
     OSDeclareDefaultStructors(ErhaiKeyboard);
 public:
+    IOReturn setProperties(OSObject *properties) override {
+        auto *dict=OSDynamicCast(OSDictionary,properties);
+        auto *v=dict?dict->getObject("ErhaiTrackpadGestures"):nullptr;
+        if(!v)return IOService::setProperties(properties);
+        auto *b=OSDynamicCast(OSBoolean,v);
+        if(!b || dict->getCount()!=1)return kIOReturnBadArgument;
+        if(IOUserClient::clientHasPrivilege(current_task(),kIOClientPrivilegeAdministrator)!=kIOReturnSuccess &&
+           IOUserClient::clientHasPrivilege(current_task(),"console")!=kIOReturnSuccess)return kIOReturnNotPrivileged;
+        __atomic_store_n(&gesturesWanted,b->isTrue()?1u:0u,__ATOMIC_RELEASE);
+        setProperty("ErhaiTrackpadGestures",b);erhaiuart::notify();return kIOReturnSuccess;
+    }
     bool start(IOService *provider) override {
+        setProperty("ErhaiTrackpadGestures",kOSBooleanTrue);
         if(!IOService::start(provider) || session.owner)return false;
         uint32_t trace=0;
         session.traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;

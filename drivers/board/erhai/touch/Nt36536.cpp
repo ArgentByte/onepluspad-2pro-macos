@@ -18,6 +18,7 @@
 #include "ErhaiBoard.h"
 #include "TouchGesture.h"
 #include "TouchRotation.h"
+#include "StylusHid.h"
 
 using namespace erhai;
 using namespace pianotouch;
@@ -86,6 +87,23 @@ IOBufferMemoryDescriptor *loadImage() {
 }
 }
 
+class ErhaiStylusHID : public IOHIDDevice {
+    OSDeclareDefaultStructors(ErhaiStylusHID)
+public:
+    IOReturn newReportDescriptor(IOMemoryDescriptor **d) const override {
+        const auto &desc=pianotouch::stylus::kPenDescriptor;
+        *d=IOBufferMemoryDescriptor::withBytes(desc.bytes,desc.length,kIODirectionNone);
+        return *d?kIOReturnSuccess:kIOReturnNoMemory;
+    }
+    OSString *newTransportString() const override{return OSString::withCString("SPI");}
+    OSString *newProductString() const override{return OSString::withCString("NT36536 Active Pen");}
+    OSNumber *newVendorIDNumber() const override{return OSNumber::withNumber(kVendorId,32);}
+    OSNumber *newProductIDNumber() const override{return OSNumber::withNumber(kProductId+1,32);}
+    OSNumber *newPrimaryUsagePageNumber() const override{return OSNumber::withNumber(0x0d,32);}
+    OSNumber *newPrimaryUsageNumber() const override{return OSNumber::withNumber(2,32);}
+};
+OSDefineMetaClassAndStructors(ErhaiStylusHID,IOHIDDevice)
+
 class ErhaiTouchHID : public IOHIDDevice {
     OSDeclareDefaultStructors(ErhaiTouchHID)
     Pin bus[4]{}, interrupt{};
@@ -97,6 +115,34 @@ class ErhaiTouchHID : public IOHIDDevice {
     Gesture gesture{};
     PatRotation rotation{};
     bool contactsDown = false;
+    ErhaiStylusHID *pen=nullptr;
+    pianotouch::stylus::NtPen penCodec{};
+    uint32_t penWanted=0;
+    bool penApplied=false,penKnown=false;
+    uint8_t penReport[10]={1};
+    uint32_t penAngle=0;
+    bool applyPenScan(){
+        bool wanted=__atomic_load_n(&penWanted,__ATOMIC_ACQUIRE);
+        bool ok=pianotouch::stylus::scanCommand(wanted,
+            [&](uint16_t command){word(0x130950,command,2);},
+            [&](){uint8_t value;read(0x130950,&value,1);return value;},
+            [](unsigned ms){IOSleep(ms);});
+        penKnown=true;if(ok)penApplied=wanted;
+        setProperty("ErhaiPenScan",penApplied);
+        setProperty("ErhaiPenScanError",!ok);
+        if(!penApplied)releasePen();
+        return ok;
+    }
+    void releasePen(){
+        if(!penReport[1] && !penReport[6] && !penReport[7] && !penReport[8] && !penReport[9])return;
+        penReport[1]=0;penReport[6]=penReport[7]=penReport[8]=penReport[9]=0;
+        sendPen();
+    }
+    void sendPen(){
+        if(!pen)return;
+        auto *data=IOBufferMemoryDescriptor::withBytes(penReport,sizeof(penReport),kIODirectionNone);
+        if(data){pen->handleReport(data);data->release();}
+    }
     IOReturn requestRotation(uint64_t degrees);
     // Mode 0: bound both clock phases independently, including on fast CPUs.
     static constexpr unsigned halfCycleNs = (500000000u + spiMaxHz - 1) / spiMaxHz;
@@ -198,6 +244,14 @@ IOReturn ErhaiTouchHID::requestRotation(uint64_t degrees) {
 
 IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
     auto *dict = OSDynamicCast(OSDictionary, properties);
+    if(dict && dict->getObject("ErhaiPenScan")){
+        auto *enabled=OSDynamicCast(OSBoolean,dict->getObject("ErhaiPenScan"));
+        if(!enabled || dict->getCount()!=1)return kIOReturnBadArgument;
+        if(IOUserClient::clientHasPrivilege(current_task(),kIOClientPrivilegeAdministrator)!=kIOReturnSuccess &&
+           IOUserClient::clientHasPrivilege(current_task(),"console")!=kIOReturnSuccess)return kIOReturnNotPrivileged;
+        __atomic_store_n(&penWanted,enabled->isTrue()?1u:0u,__ATOMIC_RELEASE);
+        return kIOReturnSuccess;
+    }
     auto *value = dict ? dict->getObject(PAT_PROPERTY) : nullptr;
     if (!value) return IOHIDDevice::setProperties(properties);
     auto *number = OSDynamicCast(OSNumber, value);
@@ -268,13 +322,23 @@ bool ErhaiTouchHID::download(const uint8_t *image) {
     IOLog("ErhaiTouch: firmware %02x, %u-bit coordinates\n",info[0],wide?16:12);
     IOSleep(35);
     word(0x130950,0x017b,2);
-    for (unsigned n=0; n<10; ++n) { IOSleep(10); read(0x130950,&state,1); if (!state) return true; }
+    for (unsigned n=0; n<10; ++n) { IOSleep(10); read(0x130950,&state,1); if (!state) {penKnown=false;applyPenScan();return true;} }
     return readFailed("pen mailbox", &state, 1);
 }
 
 void ErhaiTouchHID::report() {
     uint8_t frame[120];
     read(0x130900,frame,sizeof(frame));
+    if(penApplied){
+        pianotouch::stylus::PenSample sample;
+        if(penCodec.decode(frame,sizeof(frame),sample)){
+            if(!penReport[1])penAngle=__atomic_load_n(&rotation.requested,__ATOMIC_RELAXED);
+            if(sample.axes.flags & pianotouch::stylus::kInRange){
+                sample=pianotouch::stylus::mapSensorPen(sample,penAngle);
+                pianotouch::stylus::packPenReport(sample,0,penReport,sizeof(penReport));sendPen();
+            } else releasePen();
+        } else releasePen();
+    }
     uint8_t sum=0;
     for (unsigned i=0; i<65; ++i) sum+=frame[i];
     if (sum) return;
@@ -309,6 +373,11 @@ void ErhaiTouchHID::report() {
 
 void ErhaiTouchHID::tick(OSObject *owner, IOTimerEventSource *source) {
     auto *dev=static_cast<ErhaiTouchHID *>(owner);
+    const bool want=__atomic_load_n(&dev->penWanted,__ATOMIC_ACQUIRE);
+    // Requests are consumed only here, serializing all SPI transfers on frameLoop.
+    if(!dev->penKnown || want!=dev->penApplied){
+        if(!dev->applyPenScan())__atomic_store_n(&dev->penWanted,dev->penApplied?1u:0u,__ATOMIC_RELEASE);
+    }
     if (dev->interrupt.regs[3]&1) {
         dev->interrupt.regs[3]=0;
         ++dev->edges;
@@ -325,6 +394,7 @@ void ErhaiTouchHID::releaseBus() {
         frameLoop->removeEventSource(timer);
         timerAdded=false;
     }
+    if(pen){releasePen();pen->terminate(kIOServiceSynchronous);pen->release();pen=nullptr;}
     OSSafeReleaseNULL(timer);
     OSSafeReleaseNULL(frameLoop);
     if (configured) {
@@ -366,6 +436,11 @@ bool ErhaiTouchHID::start(IOService *provider) {
     setProperty(PAT_PROPERTY, 0ULL, 32);
     setProperty("Built-In",true);
     if (!IOHIDDevice::start(provider)) { releaseBus(); return false; }
+    pen=new ErhaiStylusHID;
+    if(!pen || !pen->init()){OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
+    if(!pen->attach(this)){OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
+    if(!pen->start(this)){pen->detach(this);OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
+    pen->registerService();
     frameLoop=IOWorkLoop::workLoop();
     timer=IOTimerEventSource::timerEventSource(this,tick);
     timerAdded=timer && frameLoop && frameLoop->addEventSource(timer)==kIOReturnSuccess;
