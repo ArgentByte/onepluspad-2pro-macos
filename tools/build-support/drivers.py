@@ -204,7 +204,7 @@ def usb_host():
             'tooling/k27/k27_tree.py', 'tooling/k27/kext/PianoUsbHostStackA2.json')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
-        for name in ('erhai-usb-host.patch', 'erhai-usb-host-loan.patch'):
+        for name in ('erhai-usb-host.patch', 'erhai-usb-host-loan.patch', 'session-lifecycle.patch'):
             run('patch', '--batch', '--fuzz=0', '-p1', '-d', stage, '-i', host / name)
         pkg = stage / 'package'
         compile_driver('PianoUsbHost', [pkg / 'PianoUsbHost/PianoUsbHost.cpp'],
