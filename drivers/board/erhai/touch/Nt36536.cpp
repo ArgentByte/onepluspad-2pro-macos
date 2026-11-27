@@ -6,8 +6,13 @@
 // linux0922/UniXNU-erhai@5d1f305549cb2c5376f583e08a628546efca064b.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
-#include <IOKit/IOTimerEventSource.h>
+#include <kern/thread.h>
+// Shared IRQ dispatcher: lenzhang/UniXNU-xiaomipad8pro@3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
+// IRQ and recovery facts: linux-sm8750@91cf63eb6f80c6dec942f7bdc95cb6b031677387,
+// arch/arm64/boot/dts/qcom/sm8750-erhai.dts and drivers/input/touchscreen/nt36536.
+#include <PianoIrq.h>
 #include <IOKit/IOWorkLoop.h>
+#include <IOKit/IOTimerEventSource.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOUserClient.h>
@@ -107,9 +112,15 @@ OSDefineMetaClassAndStructors(ErhaiStylusHID,IOHIDDevice)
 class ErhaiTouchHID : public IOHIDDevice {
     OSDeclareDefaultStructors(ErhaiTouchHID)
     Pin bus[4]{}, interrupt{};
-    IOWorkLoop *frameLoop = nullptr;
-    IOTimerEventSource *timer = nullptr;
-    bool timerAdded = false, configured = false, wide = false;
+    pianoirq::tlmm::Pin irqPin{};
+    volatile uint32_t stopping = 0, running = 0;
+    bool configured = false, wide = false, recoveryPending = false;
+    static void irqThread(void *context, wait_result_t);
+    IOWorkLoop *pollLoop = nullptr;
+    IOTimerEventSource *pollTimer = nullptr;
+    bool pollAdded = false;
+    void serviceReport();
+    static void pollTick(OSObject *owner, IOTimerEventSource *timer);
     uint64_t edges = 0;
     uint32_t age[10]{};
     Gesture gesture{};
@@ -214,7 +225,7 @@ class ErhaiTouchHID : public IOHIDDevice {
     bool download(const uint8_t *image);
     void report();
     void releaseBus();
-    static void tick(OSObject *owner, IOTimerEventSource *timer);
+
 public:
     IOReturn setProperties(OSObject *properties) override;
     IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2,
@@ -250,6 +261,7 @@ IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
         if(IOUserClient::clientHasPrivilege(current_task(),kIOClientPrivilegeAdministrator)!=kIOReturnSuccess &&
            IOUserClient::clientHasPrivilege(current_task(),"console")!=kIOReturnSuccess)return kIOReturnNotPrivileged;
         __atomic_store_n(&penWanted,enabled->isTrue()?1u:0u,__ATOMIC_RELEASE);
+        if (irqPin.ok) pianoirq::kick(&irqPin.s->gen[irqPin.slot]);
         return kIOReturnSuccess;
     }
     auto *value = dict ? dict->getObject(PAT_PROPERTY) : nullptr;
@@ -329,6 +341,14 @@ bool ErhaiTouchHID::download(const uint8_t *image) {
 void ErhaiTouchHID::report() {
     uint8_t frame[120];
     read(0x130900,frame,sizeof(frame));
+    // Linux nt36536.c nvt_fw_recovery: six 0x77 bytes request firmware recovery.
+    bool recovery = true;
+    for (unsigned i = 0; i < 6; ++i) recovery &= frame[i] == 0x77;
+    if (recovery) {
+        recoveryPending = true;
+        // Release every contact before reloading firmware on the same thread.
+        bzero(frame, sizeof frame);
+    }
     if(penApplied){
         pianotouch::stylus::PenSample sample;
         if(penCodec.decode(frame,sizeof(frame),sample)){
@@ -371,36 +391,83 @@ void ErhaiTouchHID::report() {
     }
 }
 
-void ErhaiTouchHID::tick(OSObject *owner, IOTimerEventSource *source) {
-    auto *dev=static_cast<ErhaiTouchHID *>(owner);
-    const bool want=__atomic_load_n(&dev->penWanted,__ATOMIC_ACQUIRE);
-    // Requests are consumed only here, serializing all SPI transfers on frameLoop.
-    if(!dev->penKnown || want!=dev->penApplied){
-        if(!dev->applyPenScan())__atomic_store_n(&dev->penWanted,dev->penApplied?1u:0u,__ATOMIC_RELEASE);
+// Both execution paths serialize SPI transfers on their sole worker.
+void ErhaiTouchHID::serviceReport() {
+    const bool want = __atomic_load_n(&penWanted, __ATOMIC_ACQUIRE);
+    if (!penKnown || want != penApplied) {
+        if (!applyPenScan()) __atomic_store_n(&penWanted, penApplied, __ATOMIC_RELEASE);
     }
-    if (dev->interrupt.regs[3]&1) {
-        dev->interrupt.regs[3]=0;
-        ++dev->edges;
-        if (dev->edges==1 || !(dev->edges%1024))
-            IOLog("ErhaiTouch: latched IRQ edges %llu\n",dev->edges);
-        dev->report();
+    if (irqPin.latched()) {
+        irqPin.mask();
+        irqPin.clear();
+        ++edges;
+        report();
     }
-    source->setTimeoutMS(2);
+    if (recoveryPending) {
+        auto *image = loadImage();
+        const bool ok = image && download(static_cast<const uint8_t *>(image->getBytesNoCopy()));
+        OSSafeReleaseNULL(image);
+        recoveryPending = !ok;
+        setProperty("TouchRecoveryFailed", !ok);
+    }
+}
+
+void ErhaiTouchHID::pollTick(OSObject *owner, IOTimerEventSource *timer) {
+    auto *dev = static_cast<ErhaiTouchHID *>(owner);
+    if (__atomic_load_n(&dev->stopping, __ATOMIC_ACQUIRE)) return;
+    dev->serviceReport();
+    if (!__atomic_load_n(&dev->stopping, __ATOMIC_ACQUIRE))
+        timer->setTimeoutMS(dev->recoveryPending ? 1500 : 2);
+}
+
+// The shared primary handler masks GPIO162; this thread owns all SPI transfers.
+void ErhaiTouchHID::irqThread(void *context, wait_result_t) {
+    auto *dev = static_cast<ErhaiTouchHID *>(context);
+    auto *event = &dev->irqPin.s->gen[dev->irqPin.slot];
+    while (!__atomic_load_n(&dev->stopping, __ATOMIC_ACQUIRE)) {
+        const uint32_t seen = pianoirq::generation(event);
+        dev->serviceReport();
+        if (dev->irqPin.live()) dev->irqPin.arm();
+        if (dev->recoveryPending || !dev->irqPin.live()) {
+            // Firmware recovery uses Linux's ESD interval. A failed summary line
+            // degrades to latch polling without holding the primary interrupt.
+            pianoirq::waitFor(event, seen, dev->recoveryPending ? 1500 : 20);
+            continue;
+        }
+        // No timer in the healthy path. The generation closes the wake-before-wait race.
+        assert_wait((event_t)(uintptr_t)event, THREAD_UNINT);
+        if (__atomic_load_n(&dev->stopping, __ATOMIC_ACQUIRE) ||
+            pianoirq::generation(event) != seen || dev->irqPin.latched())
+            clear_wait(current_thread(), THREAD_AWAKENED);
+        thread_block(THREAD_CONTINUE_NULL);
+    }
+    dev->irqPin.mask();
+    __atomic_store_n(&dev->running, 0u, __ATOMIC_RELEASE);
+    thread_terminate(current_thread());
 }
 
 void ErhaiTouchHID::releaseBus() {
-    if (timerAdded) {
-        timer->cancelTimeout();
-        frameLoop->removeEventSource(timer);
-        timerAdded=false;
+    __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
+    if (pollAdded) {
+        pollTimer->cancelTimeout();
+        pollLoop->removeEventSource(pollTimer);
+        pollAdded = false;
+    }
+    OSSafeReleaseNULL(pollTimer);
+    OSSafeReleaseNULL(pollLoop);
+    if (irqPin.ok) {
+        pianoirq::kick(&irqPin.s->gen[irqPin.slot]);
+        while (__atomic_load_n(&running, __ATOMIC_ACQUIRE)) IOSleep(1);
+        irqPin.mask();
+        // The shared dispatcher retains its slot storage for the life of the kernel.
+        __atomic_store_n(&irqPin.s->gpio1[irqPin.slot], 0u, __ATOMIC_RELEASE);
+        irqPin.ok = false;
     }
     if(pen){releasePen();pen->terminate(kIOServiceSynchronous);pen->release();pen=nullptr;}
-    OSSafeReleaseNULL(timer);
-    OSSafeReleaseNULL(frameLoop);
     if (configured) {
         interrupt.regs[2]=interrupt.intr;
         interrupt.regs[0]=interrupt.control;
-        for (auto &pin : bus) { pin.regs[1]=pin.output; pin.regs[0]=pin.control; }
+        for (auto &pin : bus) { pin.regs[2]=pin.intr; pin.regs[1]=pin.output; pin.regs[0]=pin.control; }
         configured=false;
     }
     OSSafeReleaseNULL(interrupt.map);
@@ -415,7 +482,11 @@ bool ErhaiTouchHID::start(IOService *provider) {
     if (ready) {
         configured=true;
         // Claim the GPIO mux as inputs, preload CS inactive first, then enable outputs.
-        for (unsigned i=0; i<4; ++i) bus[i].configure(i%2?1:2,false);
+        for (unsigned i=0; i<4; ++i) {
+            bus[i].configure(i%2?1:2,false);
+            // GPIO48..51 carry SPI, never an interrupt in this driver.
+            bus[i].regs[2] = bus[i].intr & ~0x81u;
+        }
         __builtin_arm_dsb(0xf);
         bus[cs-miso].set(true); bus[clk-miso].set(false); bus[mosi-miso].set(false);
         bus[cs-miso].configure(1,true);
@@ -441,11 +512,28 @@ bool ErhaiTouchHID::start(IOService *provider) {
     if(!pen->attach(this)){OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
     if(!pen->start(this)){pen->detach(this);OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
     pen->registerService();
-    frameLoop=IOWorkLoop::workLoop();
-    timer=IOTimerEventSource::timerEventSource(this,tick);
-    timerAdded=timer && frameLoop && frameLoop->addEventSource(timer)==kIOReturnSuccess;
-    if (!timerAdded) { releaseBus(); IOHIDDevice::stop(provider); return false; }
-    timer->setTimeoutMS(2);
+    char why[160]{};
+    if (!irqPin.open("ErhaiTouch", irq, reinterpret_cast<uintptr_t>(interrupt.regs),
+                     pianoirq::tlmm::Trigger::falling, why, sizeof why)) {
+        IOLog("ErhaiTouch: IRQ setup failed: %s; falling back to 2 ms polling\n", why);
+        // open() leaves the pin masked with raw-status latching enabled.
+        pollLoop = IOWorkLoop::workLoop();
+        pollTimer = IOTimerEventSource::timerEventSource(this, pollTick);
+        pollAdded = pollLoop && pollTimer && pollLoop->addEventSource(pollTimer) == kIOReturnSuccess;
+        if (!pollAdded) {
+            IOLog("ErhaiTouch: polling worker setup failed\n");
+            releaseBus(); IOHIDDevice::stop(provider); return false;
+        }
+        pollTimer->setTimeoutMS(2);
+        return true;
+    }
+    thread_t worker = nullptr;
+    running = 1;
+    if (kernel_thread_start(irqThread, this, &worker) != KERN_SUCCESS) {
+        running = 0;
+        releaseBus(); IOHIDDevice::stop(provider); return false;
+    }
+    thread_deallocate(worker);
     return true;
 }
 void ErhaiTouchHID::stop(IOService *provider) {

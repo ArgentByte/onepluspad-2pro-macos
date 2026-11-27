@@ -390,7 +390,7 @@ def sensors_driver():
 def touch_driver():
     common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
     touch = DRIVERS / 'board/erhai/touch'
-    compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE], common, touch / 'ErhaiTouch.json')
+    compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE, PACKAGE / 'common'], common, touch / 'ErhaiTouch.json')
 
 
 def extra_driver(name):
