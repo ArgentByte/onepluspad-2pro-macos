@@ -11,9 +11,16 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSSymbol.h>
+#include <pexpert/pexpert.h>
+
+class AppleSmartBatteryPack : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryPack)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
 
 class AppleSmartBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(AppleSmartBattery)
+    AppleSmartBatteryPack *pack = nullptr;
     void property(const char *name, OSObject *value) {
         const OSSymbol *key = OSSymbol::withCString(name);
         if (key && value) setPSProperty(key, value);
@@ -46,6 +53,12 @@ public:
         details->release();
     }
     void apply(const PbmState &b, const PianoChargeContract &c, uint64_t now) {
+        uint32_t wantPack = 0;
+        if (!pack && PE_parse_boot_argn("erhai-battery-pack", &wantPack, sizeof(wantPack)) && wantPack == 1) {
+            pack = OSTypeAlloc(AppleSmartBatteryPack);
+            if (pack && pack->init() && pack->attach(this)) pack->registerService();
+            else OSSafeReleaseNULL(pack);
+        }
         const int32_t *v = b.value;
         const auto p = erhaipower::mapPower(b, c, now);
         const bool online = p.online;
@@ -74,6 +87,10 @@ public:
             adapterNumber(batteryData, "Voltage", (uint32_t)(v[PbmVoltage] / 1000));
             adapterNumber(batteryData, "StateOfCharge", (uint32_t)((v[PbmCapacity] + 50) / 100));
             property("BatteryData", batteryData);
+            if (pack) {
+                pack->setProperty("BatteryData", batteryData);
+                pack->setProperty("Temperature", (uint64_t)v[PbmTemperature], 32);
+            }
             batteryData->release();
         }
         number("DesignCapacity", v[PbmDesign] / 1000);
@@ -118,9 +135,9 @@ bool publish(IOService *owner, const PbmState &b, const PianoChargeContract &c, 
     }
     AppleSmartBattery *battery = OSTypeAlloc(AppleSmartBattery);
     if (!battery || !battery->init()) { OSSafeReleaseNULL(battery); return false; }
+    if (!battery->attach(owner)) { battery->release(); return false; }
     battery->apply(b, c, now);
     battery->updateStatus();
-    if (!battery->attach(owner)) { battery->release(); return false; }
     published = battery;
     battery->registerService();
     return true;
