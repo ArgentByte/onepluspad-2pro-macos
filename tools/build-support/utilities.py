@@ -10,7 +10,8 @@ import tarfile
 
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/piano-torch', 'usr/local/bin/erhai-pen',
-            'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera')
+            'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
+            'usr/local/bin/erhai-bench')
 
 
 def install_entries(directory):
@@ -28,7 +29,8 @@ def _container_compile():
     signer = '/build/graphics-tools/rcodesign'
     for name, folder, frameworks in [('gop-shot', 'gop-shot', ('CoreFoundation', 'CoreGraphics', 'ImageIO')),
                                      ('piano-torch', 'torch', ('CoreFoundation', 'IOKit')),
-                                     ('erhai-pen', 'stylus', ('CoreFoundation', 'IOKit'))]:
+                                     ('erhai-pen', 'stylus', ('CoreFoundation', 'IOKit')),
+                                     ('erhai-bench', 'bench', ('CoreFoundation', 'IOKit'))]:
         source = PROJECT / 'userland' / folder
         obj = work / (name + '.o')
         subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
