@@ -76,7 +76,7 @@ def desktop_recipe(output, recipe, work):
         add(graphics / name, 'Library/PrivilegedHelperTools/' + name, mode=0o755)
     add(PROJECT / 'userland/firmware-loader/org.unixnu.adreno-firmware.plist',
         'Library/LaunchDaemons/org.unixnu.adreno-firmware.plist')
-    add(SUPPORT / 'desktop-rc.sh', 'private/etc/rc.server', mode=0o755)
+    add(PROJECT / 'image/desktop-rc.sh', 'private/etc/rc.server', mode=0o755)
     add(PROJECT / 'image/bringup/erhai-state.sh', 'Library/Scripts/erhai-state.sh', mode=0o755)
 
     for item in options.get('file', []):
