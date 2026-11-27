@@ -145,4 +145,10 @@ bool preparePlaybackHardware() {
     if (!speakerPinsPrepared) IOLog("ErhaiAudio: TDM pin setup failed\n");
     return speakerPinsPrepared;
 }
+void releasePlaybackHardware() {
+    if (speakerPinsPrepared) {
+        tdmPins(false);
+        speakerPinsPrepared = false;
+    }
+}
 }

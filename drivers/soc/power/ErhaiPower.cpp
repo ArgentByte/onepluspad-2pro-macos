@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PMIC GLINK client for the Qualcomm OPLUS battery manager and UCSI PPM.
+// PMIC GLINK client for the Qualcomm OPLUS battery manager, UCSI PPM, and USBC_PAN port notifications.
 // The ADSP service owns the DSP, transport, and charger-domain discovery.
 #include "PowerSource.h"
 #include "ErhaiPowerBoard.h"
 #include "PianoAdspContract.h"
+#include "UsbcObservation.h"
+#include "PortEvents.h"
+#include "UsbcPan.h"
+#include <pexpert/pexpert.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 
 namespace erhaipower {
 constexpr uint32_t pdUp = 0x1fffffff;
-constexpr unsigned slots = 16;
+constexpr unsigned slots = 32;
 struct Frame {
     uint32_t epoch, pd, size;
     uint8_t bytes[PIANO_CONTRACT_REQUEST_MAX];
@@ -24,6 +28,22 @@ struct Runtime {
     Frame inbox[slots];
 };
 static Runtime runtime;
+static bool portEvents;
+static IOLock *snapshotLock;
+static PianoUsbcObservation observation;
+static uint32_t observationGeneration;
+static uint32_t observationPD;
+
+extern "C" void piano_usbc_observation(PianoUsbcObservation *out) {
+    IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
+    *out = {};
+    if (!lock) return;
+    uint32_t pd;
+    if (piano_qrtr_charger_pd(&pd) != pdUp) return;
+    IOLockLock(lock);
+    if (runtime.up && pd == observationPD) *out = observation;
+    IOLockUnlock(lock);
+}
 
 static uint64_t uptimeMs() {
     uint64_t ns;
@@ -43,7 +63,7 @@ static void link(void *, int up) {
 static void receive(void *, const uint8_t *bytes, uint32_t size) {
     if (!bytes || size < 12 || size > sizeof(Frame::bytes)) return;
     uint32_t owner = pbat_le32(bytes), generation;
-    if ((owner != PBM_OWNER && owner != PIANO_CONTRACT_OWNER) ||
+    if ((owner != PBM_OWNER && owner != PIANO_CONTRACT_OWNER && !(portEvents && owner == USBC_PAN_OWNER)) ||
         piano_qrtr_charger_pd(&generation) != pdUp) return;
     IOLockLock(runtime.lock);
     if (runtime.up && runtime.count < slots) {
@@ -61,6 +81,7 @@ struct Session {
     uint64_t deadline, refresh, slowRefresh, contractRefresh;
     PbmState battery;
     PianoChargeContract contract;
+    UsbcPanState port;
 };
 static Session session;
 
@@ -80,6 +101,8 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     piano_contract_allow_firmware_pdos(&session.contract, 1);
     piano_contract_link(&session.contract, ready);
     session.contract.connector = ERHAI_UCSI_CONNECTOR;
+    session.port.enable = ready && portEvents;
+    ++observationGeneration;
     session.subscribe = ready; session.firstQuery = true;
     flag("ChargerServiceReady", ready);
     flag("TelemetryValid", false);
@@ -164,12 +187,19 @@ static void sample(uint64_t now) {
     number("LastRefreshUptimeMS", now, 64);
     if (valid) {
         number("LastValidSampleUptimeMS", now, 64);
-    } else invalidate();
+    }
 }
 
 static void dispatch(const Frame &f, uint64_t now) {
     if (f.epoch != session.epoch || f.pd != session.pd || !session.ready) return;
     PianoChargeContract &c = session.contract;
+    if (pbat_le32(f.bytes) == USBC_PAN_OWNER) {
+        if (usbc_pan_receive(&session.port, f.bytes, f.size) == UsbcPanNotified) {
+            piano_contract_refresh(&c);
+            piano_port_publish(f.bytes, f.size);
+        }
+        return;
+    }
     if (pbat_le32(f.bytes) == PIANO_CONTRACT_OWNER) {
         int change = piano_contract_receive(&c, now, f.bytes, f.size);
         if (change == 2 && c.valid && !(c.features & 16u) && c.pdos)
@@ -198,6 +228,16 @@ static void pump(uint64_t now) {
     PbmState &b = s.battery;
     PianoChargeContract &c = s.contract;
     uint8_t bytes[PIANO_CONTRACT_REQUEST_MAX];
+    if (portEvents) {
+        uint8_t pending = s.port.pending;
+        uint8_t enable = s.port.enable;
+        unsigned n = usbc_pan_next(&s.port, bytes);
+        if (n && piano_adsp_send(runtime.channel, bytes, n)) {
+            s.port.in_flight = 0;
+            s.port.pending = pending;
+            s.port.enable = enable;
+        }
+    }
     if (s.subscribe) {
         unsigned size = pagani_bm_enable_request(bytes);
         if (piano_adsp_send(runtime.channel, bytes, size)) return;
@@ -207,8 +247,8 @@ static void pump(uint64_t now) {
         if (now < s.deadline) return;
         s.awaitingSubscription = false;
     }
-    if (now >= s.refresh) {
-        bool slow = now >= s.slowRefresh;
+    if (now >= s.refresh || !pagani_bm_has(&b, PbmDesign) || !pagani_bm_has(&b, PbmFull)) {
+        bool slow = now >= s.slowRefresh || !pagani_bm_has(&b, PbmDesign) || !pagani_bm_has(&b, PbmFull);
         pagani_bm_refresh(&b, slow);
         s.refresh = now + 5000;
         if (slow) s.slowRefresh = now + 60000;
@@ -263,29 +303,63 @@ static void worker(void *, wait_result_t) {
     for (;;) {
         Frame packet;
         IOLockLock(runtime.lock);
-        bool up = runtime.up, available = runtime.count != 0;
+        bool up = runtime.up;
         uint32_t epoch = runtime.epoch, dropped = runtime.dropped;
-        if (available) {
-            packet = runtime.inbox[runtime.head];
-            runtime.head = (runtime.head + 1) % slots; --runtime.count;
-        }
         IOLockUnlock(runtime.lock);
         uint32_t pd;
         bool ready = piano_qrtr_charger_pd(&pd) == pdUp && up;
         if (session.epoch != epoch || session.pd != pd || session.ready != ready) {
             reset(epoch, pd, ready); flag("PMICChannelUp", up);
         }
-        uint64_t now = uptimeMs();
-        if (ready) {
-            if (available) dispatch(packet, now);
-            pump(now);
+        // Drain every queued reply before running deadline/refresh logic so an answer
+        // received during or right after s2idle is never spuriously timed out.
+        for (;;) {
+            IOLockLock(runtime.lock);
+            if (!runtime.count || runtime.epoch != epoch || runtime.up != up) {
+                IOLockUnlock(runtime.lock);
+                break;
+            }
+            packet = runtime.inbox[runtime.head];
+            runtime.head = (runtime.head + 1) % slots;
+            --runtime.count;
+            IOLockUnlock(runtime.lock);
+            if (ready) dispatch(packet, uptimeMs());
         }
+        uint64_t now = uptimeMs();
+        if (ready) pump(now);
         IOLockLock(runtime.lock);
+        if (portEvents && runtime.epoch == session.epoch) {
+            observation = piano_usbc_observe(&session.contract, true, ready, now);
+            observation.generation = observationGeneration;
+            observationPD = session.pd;
+        }
         if (!runtime.count && !runtime.wake) {
             uint64_t deadline;
             unsigned delay = !ready ? 1000 : session.contract.stage != PianoContractIdle ? 100 : 1000;
+            uint64_t sleepStart = uptimeMs();
             clock_interval_to_deadline(delay, kMillisecondScale, &deadline);
             IOLockSleepDeadline(runtime.lock, &runtime.wake, deadline, THREAD_UNINT);
+            uint64_t wokeAt = uptimeMs();
+            if (wokeAt > sleepStart + delay + 1500) {
+                // mach_absolute_time advances across s2idle retention; shift active
+                // command timestamps by the suspended interval so neither UCSI nor
+                // battery queries falsely time out or quarantine across sleep.
+                uint64_t slept = wokeAt - sleepStart;
+                if (session.deadline) session.deadline += slept;
+                PianoChargeContract &c = session.contract;
+                if (c.sent_ms) c.sent_ms += slept;
+                if (c.command_ms) c.command_ms += slept;
+                if (c.poll_ms) c.poll_ms += slept;
+                if (c.notify_ms) c.notify_ms += slept;
+                if (c.reset_ms) c.reset_ms += slept;
+                if (ready && c.quarantined) {
+                    piano_contract_link(&c, true);
+                    c.connector = ERHAI_UCSI_CONNECTOR;
+                }
+                session.refresh = 0;
+                session.slowRefresh = 0;
+                session.contractRefresh = 0;
+            }
         }
         runtime.wake = false;
         IOLockUnlock(runtime.lock);
@@ -296,6 +370,9 @@ static bool start(IOService *service) {
     if (runtime.service) return false;
     runtime.lock = IOLockAlloc();
     if (!runtime.lock) return false;
+    uint32_t level = 0;
+    PE_parse_boot_argn("piano-usbhost", &level, sizeof(level));
+    portEvents = level == 3 || level == 4;
     runtime.service = service;
     flag("ChargerServiceReady", false); flag("TelemetryValid", false); flag("PMICChannelUp", false);
     thread_t th;
@@ -304,13 +381,14 @@ static bool start(IOService *service) {
     }
     thread_deallocate(th);
     static const PianoAdspClient client = {link, receive};
-    PianoAdspChannel *ch = piano_adsp_channel(ERHAI_PMIC_CHANNEL, 1024, 4, 0, &client, nullptr);
+    PianoAdspChannel *ch = piano_adsp_channel(ERHAI_PMIC_CHANNEL, 1024, 8, 0, &client, nullptr);
     if (ch) service->retain();
     IOLockLock(runtime.lock);
     runtime.channel = ch; runtime.registered = true;
     IOLockWakeup(runtime.lock, &runtime.registered, true);
     IOLockUnlock(runtime.lock);
     if (!ch) return false;
+    __atomic_store_n(&snapshotLock, runtime.lock, __ATOMIC_RELEASE);
     service->registerService();
     return true;
 }

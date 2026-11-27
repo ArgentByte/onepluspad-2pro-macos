@@ -36,6 +36,7 @@ constexpr unsigned pcmDirectionBytes = pcmBytes / 2;
 // Both halves share one device-lifetime physical allocation and SMMU domain.
 bool preparePcmWindow();
 bool preparePlaybackHardware();
+void releasePlaybackHardware();
 void *pcmAt(unsigned offset);
 void dmaClean(void *address, unsigned bytes);
 void dmaInvalidate(void *address, unsigned bytes);

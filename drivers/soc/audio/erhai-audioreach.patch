@@ -1,8 +1,6 @@
-diff --git a/package/PianoAudio/AudioSequence.c b/package/PianoAudio/AudioSequence.c
-index 5c37282..0c9c4ce 100644
 --- a/package/PianoAudio/AudioSequence.c
 +++ b/package/PianoAudio/AudioSequence.c
-@@ -47,9 +47,16 @@ uint32_t ar_seq_next(ArSeq *s, uint8_t *out, uint32_t capacity)
+@@ -47,9 +47,16 @@
              const ArStep *st = &s->steps[s->done];
              if (!st->build) {
                  if (st->local) {
@@ -21,7 +19,7 @@ index 5c37282..0c9c4ce 100644
                  }
                  s->done++;
                  continue;
-@@ -64,8 +71,10 @@ uint32_t ar_seq_next(ArSeq *s, uint8_t *out, uint32_t capacity)
+@@ -64,8 +71,10 @@
              const unsigned i = --s->undo_next;
              const ArStep *st = &s->steps[i];
              if (st->undo_local) {
@@ -33,7 +31,7 @@ index 5c37282..0c9c4ce 100644
                  continue;
              }
              if (!st->undo || s->dsp_down) continue;
-@@ -96,6 +105,10 @@ int ar_seq_receive(ArSeq *s, const uint8_t *in, uint32_t length)
+@@ -96,6 +105,10 @@
      } else if (kind != s->pending_answer) {
          s->ignored++;
          return ArSeqIgnored;
@@ -44,7 +42,7 @@ index 5c37282..0c9c4ce 100644
      } else if (kind == ArMapped) {
          status = 0;
          if (!a.handle) error = ArSeqErrAnswer;
-@@ -136,6 +149,10 @@ void ar_seq_abort(ArSeq *s, int error, int dsp_down)
+@@ -136,6 +149,10 @@
      if (s->state == ArSeqDown || s->state == ArSeqFailed) return;
      if (dsp_down) s->dsp_down = 1;
      if (!error) error = ArSeqErrAbort;
@@ -55,7 +53,70 @@ index 5c37282..0c9c4ce 100644
      if (s->state == ArSeqUnwinding || (s->state == ArSeqWaiting && s->pending_undo)) {
          if (!s->error) s->error = error;
          if (s->state == ArSeqWaiting && dsp_down) s->state = ArSeqUnwinding;   /* no answer will come */
-@@ -215,7 +232,7 @@ void ar_speaker_defaults(ArSpeakerPlan *p)
+@@ -186,22 +203,30 @@
+ #define CMD(name, b, op, ans) name, b, op, ans, 0
+ #define UNDO(b, op, ans) b, op, ans, 0
+ #define NOUNDO 0, 0, 0, 0
++#define SPEAKER_GRAPH_STEPS \
++    {CMD("open speaker device graph", open_dev, AR_OP_GRAPH_OPEN, ArBasicResult), UNDO(close_dev, AR_OP_GRAPH_CLOSE, ArBasicResult), 0}, \
++    {CMD("device logger", dev_log, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
++    {CMD("device MFC 4 x 32-bit FL FR LS RS", dev_mfc, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
++    {CMD("device TDM interface", dev_tdm, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
++    {CMD("open playback stream graph", open_str, AR_OP_GRAPH_OPEN, ArBasicResult), UNDO(close_str, AR_OP_GRAPH_CLOSE, ArBasicResult), 0}, \
++    {CMD("stream shared memory format", str_shmem, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
++    {CMD("stream decoder and converter", str_pcm, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
++    {CMD("stream logger", str_log, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
++    {CMD("map the period buffer", map, AR_OP_MEM_MAP, ArMapped), UNDO(unmap, AR_OP_MEM_UNMAP, ArBasicResult), 0}, \
++    {CMD("prepare device", prep_dev, AR_OP_GRAPH_PREPARE, ArBasicResult), NOUNDO, 0}, \
++    {CMD("prepare stream", prep_str, AR_OP_GRAPH_PREPARE, ArBasicResult), NOUNDO, 0}, \
++    {CMD("start device (bit clock runs)", start_dev, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_dev, AR_OP_GRAPH_STOP, ArBasicResult), 0}, \
++    {CMD("start stream", start_str, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_str, AR_OP_GRAPH_STOP, ArBasicResult), 0}, \
++    {"amplifiers on", 0, 0, 0, amps_on, 0, 0, 0, amps_off, 0}
++
+ static const ArStep kSpeaker[] = {
+     {CMD("tdm bit clock 6.144 MHz", clock_on, AR_OP_PRM_REQUEST, ArPrmDone), UNDO(clock_off, AR_OP_PRM_RELEASE, ArPrmDone), 1},
+-    {CMD("open speaker device graph", open_dev, AR_OP_GRAPH_OPEN, ArBasicResult), UNDO(close_dev, AR_OP_GRAPH_CLOSE, ArBasicResult), 0},
+-    {CMD("device logger", dev_log, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0},
+-    {CMD("device MFC 4 x 32-bit FL FR LS RS", dev_mfc, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0},
+-    {CMD("device TDM interface", dev_tdm, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0},
+-    {CMD("open playback stream graph", open_str, AR_OP_GRAPH_OPEN, ArBasicResult), UNDO(close_str, AR_OP_GRAPH_CLOSE, ArBasicResult), 0},
+-    {CMD("stream shared memory format", str_shmem, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0},
+-    {CMD("stream decoder and converter", str_pcm, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0},
+-    {CMD("stream logger", str_log, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0},
+-    {CMD("map the period buffer", map, AR_OP_MEM_MAP, ArMapped), UNDO(unmap, AR_OP_MEM_UNMAP, ArBasicResult), 0},
+-    {CMD("prepare device", prep_dev, AR_OP_GRAPH_PREPARE, ArBasicResult), NOUNDO, 0},
+-    {CMD("prepare stream", prep_str, AR_OP_GRAPH_PREPARE, ArBasicResult), NOUNDO, 0},
+-    {CMD("start device (bit clock runs)", start_dev, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_dev, AR_OP_GRAPH_STOP, ArBasicResult), 0},
+-    {CMD("start stream", start_str, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_str, AR_OP_GRAPH_STOP, ArBasicResult), 0},
+-    {"amplifiers on", 0, 0, 0, amps_on, 0, 0, 0, amps_off, 0},
++    SPEAKER_GRAPH_STEPS,
++};
++
++static const ArStep kSpeakerHoldClock[] = {
++    {CMD("tdm bit clock 6.144 MHz", clock_on, AR_OP_PRM_REQUEST, ArPrmDone), NOUNDO, 1},
++    SPEAKER_GRAPH_STEPS,
+ };
+ 
+ const ArStep *ar_speaker_steps(unsigned *count)
+@@ -210,12 +235,25 @@
+     return kSpeaker;
+ }
+ 
++const ArStep *ar_speaker_steps_held(int clock_already_on, int keep_clock_on, unsigned *count)
++{
++    if (clock_already_on) {
++        *count = sizeof kSpeaker / sizeof kSpeaker[0] - 1u;
++        return kSpeaker + 1;
++    }
++    if (keep_clock_on) {
++        *count = sizeof kSpeakerHoldClock / sizeof kSpeakerHoldClock[0];
++        return kSpeakerHoldClock;
++    }
++    return ar_speaker_steps(count);
++}
++
+ void ar_speaker_defaults(ArSpeakerPlan *p)
+ {
      for (unsigned i = 0; i < sizeof *p; ++i) ((uint8_t *)p)[i] = 0;
      ar_piano_tdm(&p->tdm);
      p->stream.rate = 48000; p->stream.bits = 16; p->stream.channels = 4;
@@ -64,7 +125,7 @@ index 5c37282..0c9c4ce 100644
      p->stream_id = 0x1001;
  }
  
-@@ -286,7 +303,7 @@ static uint32_t stop_cap(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {re
+@@ -286,7 +324,7 @@
  #define MIC_PREPARED 12u
  #define MIC_DEVICE_STEPS \
      {CMD("open mic device graph", open_mic, AR_OP_GRAPH_OPEN, ArBasicResult), UNDO(close_mic, AR_OP_GRAPH_CLOSE, ArBasicResult), 0}, \
@@ -73,7 +134,7 @@ index 5c37282..0c9c4ce 100644
      {CMD("mic device logger", mic_log, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
      {CMD("open capture stream graph", open_cap, AR_OP_GRAPH_OPEN, ArBasicResult), UNDO(close_cap, AR_OP_GRAPH_CLOSE, ArBasicResult), 0}, \
      {CMD("capture MFC, converter and encoder", cap_cfg, AR_OP_SET_CFG, ArBasicResult), NOUNDO, 0}, \
-@@ -297,6 +314,32 @@ static uint32_t stop_cap(const ArSeq *s, uint8_t *o, uint32_t c, uint32_t t) {re
+@@ -297,6 +335,32 @@
  #define MIC_START_STEPS \
      {CMD("start mic device", start_mic, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_mic, AR_OP_GRAPH_STOP, ArBasicResult), 0}, \
      {CMD("start capture", start_cap, AR_OP_GRAPH_START, ArBasicResult), UNDO(stop_cap, AR_OP_GRAPH_STOP, ArBasicResult), 0}
@@ -106,11 +167,9 @@ index 5c37282..0c9c4ce 100644
  static int va_on(const ArSeq *s) {const ArMicPlan *p = mic(s); return p->va_on ? p->va_on(p->owner) : 0;}
  static int va_off(const ArSeq *s) {const ArMicPlan *p = mic(s); return p->va_off ? p->va_off(p->owner) : 0;}
  static const ArStep kMicLive[] = {
-diff --git a/package/PianoAudio/AudioSequence.h b/package/PianoAudio/AudioSequence.h
-index d536b07..dafe872 100644
 --- a/package/PianoAudio/AudioSequence.h
 +++ b/package/PianoAudio/AudioSequence.h
-@@ -19,6 +19,7 @@ typedef struct ArSeq ArSeq;
+@@ -19,6 +19,7 @@
  typedef uint32_t (*ArBuild)(const ArSeq *s, uint8_t *out, uint32_t capacity, uint32_t token);
  /* A local action: 0 done, else an error. */
  typedef int (*ArLocal)(const ArSeq *s);
@@ -118,7 +177,7 @@ index d536b07..dafe872 100644
  
  typedef struct {
      const char *name;
-@@ -52,7 +53,7 @@ struct ArSeq {
+@@ -52,7 +53,7 @@
      int dsp_down;            /* unwinding without the DSP: only local undos run */
      int timed_out_step;      /* the forward step that may have half run (no answer, a failed local action): undone too, or -1 */
      uint32_t pending_token, pending_opcode, pending_port;
@@ -127,7 +186,15 @@ index d536b07..dafe872 100644
      uint32_t last_status, last_opcode;   /* of the last answer */
      uint32_t error_status;               /* the status of the answer that failed the sequence */
      unsigned answers, ignored, timeouts, undo_errors, locals;
-@@ -130,6 +131,9 @@ const ArStep *ar_mic_live_steps(unsigned *count);
+@@ -89,6 +90,7 @@
+ } ArSpeakerPlan;
+ /* The speaker plan's steps (static, ArSpeakerPlan as the sequence's context) and their number. */
+ const ArStep *ar_speaker_steps(unsigned *count);
++const ArStep *ar_speaker_steps_held(int clock_already_on, int keep_clock_on, unsigned *count);
+ void ar_speaker_defaults(ArSpeakerPlan *p);
+ 
+ /* ---- level 4: the LPASS clocks are the DSP's resources (PRM), requested and released through the sequencer (no context needed):
+@@ -130,6 +132,9 @@
   * no PRM step at all (AR_HOLD_VOTES | AR_HOLD_MCLK); mask 0 is ar_mic_live_steps. Null and 0 steps for an invalid mask. */
  const ArStep *ar_mic_live_steps_held(unsigned mask, unsigned *count);
  void ar_mic_defaults(ArMicPlan *p);
@@ -137,8 +204,6 @@ index d536b07..dafe872 100644
  
  /* ---- the period pump: a running stream keeps up to `depth` periods queued at the DSP, each slot of the mapped buffer written by the
   * owner before its WRITE goes out, refilled as WRITE_DONE returns it. A WRITE_DONE with an error, for an unknown slot, or a period out
-diff --git a/package/PianoAudio/PianoAudioReach.c b/package/PianoAudio/PianoAudioReach.c
-index 2ffdd5a..c89ccdb 100644
 --- a/package/PianoAudio/PianoAudioReach.c
 +++ b/package/PianoAudio/PianoAudioReach.c
 @@ -44,8 +44,8 @@
@@ -152,7 +217,7 @@ index 2ffdd5a..c89ccdb 100644
  #define INTERLEAVED 1u
  #define DEINTERLEAVED_UNPACKED 3u
  
-@@ -137,20 +137,25 @@ static uint32_t graph_open(uint8_t *out, uint32_t capacity, uint32_t port, uint3
+@@ -137,20 +137,25 @@
  
  void ar_piano_tdm(ArTdm *t)
  {
@@ -184,7 +249,7 @@ index 2ffdd5a..c89ccdb 100644
  
  uint32_t ar_open_speaker_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token)
  {
-@@ -250,7 +255,11 @@ uint32_t ar_config_speaker_mfc(uint8_t *out, uint32_t capacity, uint32_t port, u
+@@ -250,7 +255,11 @@
      W w;
      begin(&w, out, capacity, port, AR_APM_IID, token, AR_OP_SET_CFG);
      const uint32_t cmd = cmd_payload_start(&w);
@@ -197,7 +262,7 @@ index 2ffdd5a..c89ccdb 100644
      cmd_payload_end(&w, cmd);
      return finish(&w);
  }
-@@ -268,6 +277,12 @@ uint32_t ar_config_speaker_tdm(uint8_t *out, uint32_t capacity, uint32_t port, u
+@@ -268,6 +277,12 @@
      param_end(&w, at);
      hw_ep_mf(&w, AR_IID_SPK_TDM, f);
      frame_size_factor(&w, AR_IID_SPK_TDM);
@@ -210,7 +275,7 @@ index 2ffdd5a..c89ccdb 100644
      cmd_payload_end(&w, cmd);
      return finish(&w);
  }
-@@ -281,7 +296,7 @@ uint32_t ar_config_mic_device(uint8_t *out, uint32_t capacity, uint32_t port, ui
+@@ -281,7 +296,7 @@
      hw_ep_mf(&w, AR_IID_MIC_DMA, f);
      frame_size_factor(&w, AR_IID_MIC_DMA);
      uint32_t at = param_begin(&w, AR_IID_MIC_DMA, PARAM_CODEC_DMA_INTF);
@@ -219,7 +284,7 @@ index 2ffdd5a..c89ccdb 100644
      param_end(&w, at);
      at = param_begin(&w, AR_IID_MIC_DMA, PARAM_HW_EP_POWER_MODE);
      put32(&w, 0);
-@@ -468,12 +483,15 @@ int ar_parse(const uint8_t *in, uint32_t length, ArAnswer *a)
+@@ -468,12 +483,15 @@
          a->address = le32(d) | (uint64_t)le32(d + 4) << 32; a->handle = le32(d + 8); a->status = le32(d + 12);
          return ArWriteDone;
      case AR_OP_READ_DONE:
@@ -241,8 +306,6 @@ index 2ffdd5a..c89ccdb 100644
          a->timestamp = le32(d + 20) | (uint64_t)le32(d + 24) << 32;
          a->flags = le32(d + 28); a->num_frames = le32(d + 32); a->md_status = le32(d + 36);
          a->md_address = le32(d + 40) | (uint64_t)le32(d + 44) << 32;
-diff --git a/package/PianoAudio/PianoAudioReach.h b/package/PianoAudio/PianoAudioReach.h
-index 9e7012d..1cdf2f8 100644
 --- a/package/PianoAudio/PianoAudioReach.h
 +++ b/package/PianoAudio/PianoAudioReach.h
 @@ -12,6 +12,7 @@
@@ -253,7 +316,7 @@ index 9e7012d..1cdf2f8 100644
  #ifdef __cplusplus
  extern "C" {
  #endif
-@@ -55,22 +56,22 @@ extern "C" {
+@@ -55,22 +56,22 @@
  /* piano's subgraphs and the instance ids the topology gives their modules. */
  #define AR_SG_PLAY 0x4001u
  #define AR_SG_CAPTURE 0x4003u
@@ -283,7 +346,7 @@ index 9e7012d..1cdf2f8 100644
  #define AR_LOG_CODE_DEVICE 0x19abu   /* the topology's logger codes (tap point 1, mode 0) */
  #define AR_LOG_CODE_STREAM 0x19afu
  
-@@ -101,10 +102,10 @@ typedef struct {
+@@ -101,10 +102,10 @@
  /* piano's frame: 48 kHz, 4 x 32-bit slots, mask 0xf, internal long sync, data delay 1, data out enabled (Ubuntu's topology from the
   * stock ACDB). The bit clock is 48000 * 4 * 32 = 6.144 MHz. */
  void ar_piano_tdm(ArTdm *t);

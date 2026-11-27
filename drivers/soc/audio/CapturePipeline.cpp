@@ -4,6 +4,7 @@
 #include "HardwareJobs.h"
 #include "CapturePipeline.h"
 #include "PianoGpr.h"
+#include "PianoPowerContract.h"
 #include "Hardware.h"
 #include "../audio-input/CaptureHardware.h"
 
@@ -24,7 +25,7 @@ ArSeq clocks, graph;
 ArPump pump;
 uint64_t deadline, lastStats;
 uint32_t epoch, openedEpoch, tokenBase;
-bool want, attempted, dspLost, disabled, streaming;
+bool want, attempted, dspLost, disabled, streaming, clocksHeld;
 int16_t fifo[fifoFrames][channels];
 unsigned wr, rd, frames, level=100, starts, stops, dropped, prmReleased;
 bool mute;
@@ -56,16 +57,27 @@ void publishFailure(const ArSeq &s) {
 bool uncertain(const ArSeq &s) {
     return s.undo_errors || s.dsp_down || s.timed_out_step>=0;
 }
-void closeClocks() {
-    if(dspLost) ar_seq_abort(&clocks,ArSeqErrDspDown,1);
-    else ar_seq_stop(&clocks);
-    state(ClockDown,"releasing capture PRM votes");
-}
 void idle() {
     IOLockLock(lock);
     frames=rd=wr=0;
     IOLockUnlock(lock);
     state(Idle,disabled?"capture unavailable":"idle");
+}
+void closeClocks() {
+    if(dspLost) {
+        clocksHeld=false;
+        ar_seq_abort(&clocks,ArSeqErrDspDown,1);
+        state(ClockDown,"releasing capture PRM votes");
+        return;
+    }
+    if(!pianopower::llccIslandReady()) {
+        service->setProperty("CapturePRMHeldForIsland",kOSBooleanTrue);
+        idle();
+        return;
+    }
+    clocksHeld=false;
+    ar_seq_stop(&clocks);
+    state(ClockDown,"releasing capture PRM votes");
 }
 bool stillWanted() {
     IOLockLock(lock);
@@ -88,6 +100,10 @@ void begin() {
     plan.buffer_bytes=pcmDirectionBytes;
     // Each opening has its own control and data token bands, including all unwind steps.
     tokenBase=0x20000000u|((openedEpoch&0x1ffffu)<<10);
+    if(clocksHeld) {
+        startJob(true);
+        return;
+    }
     unsigned count;
     const ArStep *steps=ar_capture_clock_steps(&count);
     ar_seq_init(&clocks,steps,count,AR_PORT_APM,AR_PORT_PRM,tokenBase,&plan);
@@ -205,6 +221,7 @@ bool usable() { return hardwareAvailable && !disabled && !dspLost; }
 void disconnect(bool down) {
     disabled=true;
     dspLost=down;
+    clocksHeld=false;
     if(phase==Graph) { ar_seq_abort(&graph,ArSeqErrDspDown,down); streaming=false; }
     if(phase==ClockUp || phase==ClockDown) ar_seq_abort(&clocks,ArSeqErrDspDown,down);
 }
@@ -245,6 +262,7 @@ void advance(uint64_t now,bool allowCommand) {
         if(!stillWanted() && clocks.state==ArSeqIdle) ar_seq_abort(&clocks,ArSeqErrAbort,0);
         sendStep(clocks,now,allowCommand);
         if(clocks.state==ArSeqUp) {
+            clocksHeld=true;
             if(stillWanted()) startJob(true); else closeClocks();
         } else if(clocks.state==ArSeqFailed) {
             if(clocks.error!=ArSeqErrAbort) publishFailure(clocks);

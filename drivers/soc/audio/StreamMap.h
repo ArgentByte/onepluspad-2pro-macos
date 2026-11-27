@@ -40,8 +40,9 @@ bool findAudioBank(Registers &mmu, Match (&matches)[count], unsigned &nMatches, 
         unsigned slot = freeSlots[--nFree];
         matches[nMatches++] = {slot, mmu.read(smrOffset(slot)), mmu.read(s2crOffset(slot)), 0x80000000u | erhai_audio_sids[i]};
     }
-    // Stage-2-only banks precede the stage-1 banks. Other native clients allocate from the high end.
-    for (unsigned b=(id1 >> 16) & 255; b<banks; ++b) {
+    // Stage-2-only banks precede the stage-1 banks. Allocate from the high end like PianoWifi and PianoSensors.
+    const unsigned firstS1 = (id1 >> 16) & 255;
+    for (unsigned b = banks - 1; b-- > firstS1;) {
         if (used[b] || (mmu.read((pages+b)*4096) & kSctlrM)) continue;
         bank = b; cb = (pages+b)*4096;
         return true;

@@ -11,6 +11,7 @@
 #include "AudioSequence.h"
 #include "PianoGpr.h"
 #include "PianoAdspContract.h"
+#include "PianoPowerContract.h"
 namespace {
 using namespace erhai;
 constexpr unsigned periodFrames=240, periodBytes=periodFrames*4*sizeof(int16_t), depth=4;
@@ -32,7 +33,7 @@ ArPump pump;
 GprSpfProbe probe;
 uint64_t commandDeadline, probeDeadline, healthDeadline;
 unsigned generation, graphStarts, graphStops;
-bool started, streaming, speakerFailed, dspFailed;
+bool started, streaming, speakerFailed, dspFailed, tdmClockHeld, acquiringHeldClock;
 
 void wake() {
     wakeup=true;
@@ -133,7 +134,9 @@ void beginGraph() {
     plan.buffer_phys=pcmIova;
     plan.buffer_bytes=pcmDirectionBytes;
     plan.amps_on=ampsOnJob; plan.amps_off=ampsOffJob;
-    unsigned n; auto *steps=ar_speaker_steps(&n);
+    const bool holdClock=!pianopower::llccIslandReady();
+    acquiringHeldClock=!tdmClockHeld && holdClock;
+    unsigned n; auto *steps=ar_speaker_steps_held(tdmClockHeld?1:0,holdClock?1:0,&n);
     ar_seq_init(&seq,steps,n,AR_PORT_APM,AR_PORT_PRM,0x1000+(generation++%255)*0x200,&plan);
     started=true; streaming=false;
 }
@@ -155,7 +158,7 @@ void advance(uint64_t now,bool output,bool allowCommand) {
             abortGraph(ArSeqErrBuild,false); return;
         }
         pump.token_base=0x4000u+((generation-1)&0xffu)*slots;
-        streaming=true; healthDeadline=now;
+        streaming=true; healthDeadline=now+2000;
         ++graphStarts;
         service->setProperty("PlaybackGraphStarts",graphStarts,32);
         IOLog("ErhaiAudio: speaker graph running, handle %#x, period %u frames, starts %u\n",
@@ -171,19 +174,30 @@ void advance(uint64_t now,bool output,bool allowCommand) {
         }
         if(ar_pump_check(&pump,uint32_t(now))) { abortGraph(ArSeqErrTimeout,false); return; }
         if(now>=healthDeadline) {
-            healthDeadline=now+500;
+            healthDeadline=now+2000;
             if(!ampsHealthy()) { abortGraph(ArSeqErrLocal,false); return; }
         }
     }
     if(seq.state==ArSeqDown || seq.state==ArSeqFailed) {
-        // An uncertain DSP completion keeps both the mapping and its backing pinned.
-        // A successful DSP UNMAP closes this graph's handle; the device still owns its SID domain.
-        if(seq.state==ArSeqFailed || seq.undo_errors || seq.dsp_down || seq.timed_out_step>=0) {
+        if(acquiringHeldClock && seq.done>=1 && !seq.dsp_down) {
+            tdmClockHeld=true;
+            service->setProperty("PlaybackPRMHeldForIsland",kOSBooleanTrue);
+            IOLog("ErhaiAudio: holding TDM PRM clock across closes (LLCC ISLAND1 not reserved)\n");
+        }
+        acquiringHeldClock=false;
+        // An uncertain DSP completion on MEM_MAP/UNMAP keeps both the mapping and its backing pinned.
+        // A pre-map failure whose unwind completed cleanly leaves the SID domain reusable.
+        const bool mapUncertain=seq.dsp_down || seq.undo_errors ||
+            (seq.timed_out_step>=0 && (seq.handle!=0 || !strcmp(ar_seq_step_name(&seq,seq.timed_out_step),"map buffer")));
+        if(mapUncertain) {
             speakerFailed=true;
         } else {
-            ++graphStops;
-            service->setProperty("PlaybackGraphStops",graphStops,32);
-            service->setProperty("PlaybackLastReturnedPeriods",pump.returned,32);
+            if(!tdmClockHeld) releasePlaybackHardware();
+            if(seq.state==ArSeqDown) {
+                ++graphStops;
+                service->setProperty("PlaybackGraphStops",graphStops,32);
+                service->setProperty("PlaybackLastReturnedPeriods",pump.returned,32);
+            }
         }
         IOLog("ErhaiAudio: graph closed error %d step %s status %#x undo errors %u, returned periods %u, starts %u stops %u\n",
               seq.error,ar_seq_step_name(&seq,seq.failed_step),seq.error_status,seq.undo_errors,pump.returned,
@@ -241,6 +255,7 @@ void worker(void *,wait_result_t) {
         if(has) { m=queue[consumer]; consumer=(consumer+1)%queueSize; --queued; }
         IOLockUnlock(lock);
         if(error && !dspFailed) {
+            tdmClockHeld=false; acquiringHeldClock=false;
             if(started) abortGraph(ArSeqErrDspDown,!link);
             erhaicapture::disconnect(!link);
             dspFailed=true;
@@ -309,9 +324,20 @@ void worker(void *,wait_result_t) {
                        (inputAvailable && !erhaicapture::active() && erhaicapture::needsStartLocked());
         if(!wakeup && !queued && !needStart) {
             if(started || erhaicapture::active() || (link && !speakerChecked)) {
+                const unsigned waitMs=(started||erhaicapture::active())?10:100;
+                const uint64_t sleepStart=nowMs();
                 uint64_t deadline;
-                clock_interval_to_deadline((started||erhaicapture::active())?10:100,kMillisecondScale,&deadline);
+                clock_interval_to_deadline(waitMs,kMillisecondScale,&deadline);
                 IOLockSleepDeadline(lock,&wakeup,deadline,THREAD_UNINT);
+                const uint64_t wokeAt=nowMs();
+                if(wokeAt>sleepStart+waitMs+1500) {
+                    const uint64_t slept=wokeAt-sleepStart;
+                    if(commandDeadline) commandDeadline+=slept;
+                    if(probeDeadline) probeDeadline+=slept;
+                    if(healthDeadline) healthDeadline+=slept;
+                    for(unsigned s=0;s<AR_PUMP_MAX_SLOTS;++s)
+                        if(pump.busy[s]) pump.sent_ms[s]+=uint32_t(slept);
+                }
             } else IOLockSleep(lock,&wakeup,THREAD_UNINT);
         }
         wakeup=false; IOLockUnlock(lock);
@@ -341,7 +367,7 @@ public:
         }
         thread_deallocate(th);
         // The contract may notify synchronously and retains registered clients for the boot.
-        PianoAdspChannel *registered=piano_adsp_channel("adsp_apps",GPR_MAX_PACKET,20,0,&client,nullptr);
+        PianoAdspChannel *registered=piano_adsp_channel("adsp_apps",GPR_MAX_PACKET,16,0,&client,nullptr);
         if(registered) retain();
         IOLockLock(lock);
         channel=registered; gChannelRegistrationComplete=true;

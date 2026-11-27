@@ -15,10 +15,29 @@ struct Bus { Pin sda,scl; pianoaudio::BitI2c io; };
 Bus buses[2];
 Pin tdm[4];
 bool force[6];
+bool busMuxed;
 unsigned identified;
+bool foreign(uint32_t ctl) {
+    return (ctl & (1u << 11)) && !(ctl & (1u << 12));
+}
+uint32_t i2cCtl(uint32_t found, bool low) {
+    return (found & ~0x23fu) | 3u | (low ? 0x200u : 0u);
+}
+void delayUs(void *, unsigned us) {
+    uint64_t interval = 0;
+    nanoseconds_to_absolutetime(uint64_t(us) * 1000, &interval);
+    const uint64_t start = mach_absolute_time();
+    while (mach_absolute_time() - start < interval) asm volatile("yield");
+}
 bool mapPin(Pin &pin, unsigned number) {
+    if (pin.reg.map) return true;
     if (!pin.reg.open(ERHAI_AUDIO_TLMM+number*0x1000,4096)) return false;
     pin.ctl=pin.reg.read(0); pin.io=pin.reg.read(4);
+    if (foreign(pin.ctl)) {
+        IOLog("ErhaiAudio: gpio%u is routed to island TLMM (ctl %#x), refusing\n", number, pin.ctl);
+        pin.reg.close();
+        return false;
+    }
     return true;
 }
 void restore(Pin &pin) {
@@ -26,16 +45,39 @@ void restore(Pin &pin) {
     pin.reg.write(4,pin.io&2); pin.reg.write(0,pin.ctl); pin.reg.close();
 }
 void line(Pin &pin,bool high) {
-    unsigned ctl=(pin.ctl & ~0x23fU)|3;
-    if (ctl & (1u<<11)) ctl |= 1u<<12;
-    pin.reg.write(0, high ? ctl : ctl|0x200);
+    pin.reg.write(0, i2cCtl(pin.ctl, !high));
+}
+// Shared i2c_master_hub_0 (0x9c0000) also carries charger_pd's sc8547a and backlight buses;
+// mux GPIO 72/73 and 80/81 only during an I2C burst and restore i2chub0_se4/se9 immediately after.
+void ensureMuxed() {
+    if (busMuxed) return;
+    for (auto &b : buses) {
+        b.sda.reg.write(4, 0);
+        b.scl.reg.write(4, 0);
+        line(b.sda, true);
+        line(b.scl, true);
+    }
+    busMuxed = true;
+    delayUs(nullptr, 12);
+}
+void finishBurst() {
+    if (!busMuxed) return;
+    for (auto &b : buses) {
+        b.sda.reg.write(4, b.sda.io & 2u);
+        b.sda.reg.write(0, b.sda.ctl);
+        b.scl.reg.write(4, b.scl.io & 2u);
+        b.scl.reg.write(0, b.scl.ctl);
+    }
+    busMuxed = false;
 }
 bool read(unsigned n, unsigned reg, unsigned &value) {
+    ensureMuxed();
     uint8_t cmd=reg, bytes[2]={};
     if(buses[n/3].io.writeRead(0x34+n%3,&cmd,1,bytes,2)!=pianoaudio::I2c::ok) return false;
     value=(unsigned(bytes[0])<<8)|bytes[1]; return true;
 }
 bool write(unsigned n,unsigned reg,unsigned value) {
+    ensureMuxed();
     uint8_t bytes[3]={uint8_t(reg),uint8_t(value>>8),uint8_t(value)};
     return buses[n/3].io.write(0x34+n%3,bytes,3)==pianoaudio::I2c::ok;
 }
@@ -101,7 +143,6 @@ bool tdmPins(bool enable) {
         Pin &pin=tdm[i];
         if(!mapPin(pin,erhai_tdm_pins[i])) { tdmPins(false); return false; }
         unsigned cfg=(pin.ctl&~0x3ffu)|(2u<<6)|(1u<<2)|(i==3?1u:0u);
-        if(cfg&(1u<<11)) cfg|=1u<<12;
         pin.reg.write(0,cfg);
         if(pin.reg.read(0)!=cfg) { tdmPins(false); return false; }
     }
@@ -112,12 +153,11 @@ bool ampsProbe() {
     for(unsigned i=0;i<2;++i) {
         auto &b=buses[i];
         if(!mapPin(b.sda,erhai_i2c_pins[2*i])||!mapPin(b.scl,erhai_i2c_pins[2*i+1])) goto failed;
-        line(b.sda,true); line(b.scl,true); b.sda.reg.write(4,0); b.scl.reg.write(4,0);
         b.io.configure({&b,[](void *p,bool h){line(static_cast<Bus*>(p)->sda,h);},
             [](void *p,bool h){line(static_cast<Bus*>(p)->scl,h);},
             [](void *p){return bool(static_cast<Bus*>(p)->sda.reg.read(4)&1);},
             [](void *p){return bool(static_cast<Bus*>(p)->scl.reg.read(4)&1);},
-            [](void *,unsigned us){IODelay(us);}},3,2000);
+            delayUs},3,2000);
     }
     for(unsigned n=0;n<6;++n) {
         unsigned id=0;
@@ -132,10 +172,12 @@ bool ampsProbe() {
         IOSleep(2);
         if(!preset(n)) goto failed;
     }
-    IOLog("ErhaiAudio: all six AW88261 identified, each Music profile and local efuse loaded\n");
+    finishBurst();
+    IOLog("ErhaiAudio: all six AW88261 identified, Music profile loaded, I2C hub pins restored\n");
     return true;
 failed:
     if(programmed) ampsOff(nullptr);
+    finishBurst();
     for(auto &b:buses) { restore(b.sda); restore(b.scl); }
     identified=0;
     return false;
@@ -149,6 +191,7 @@ int ampsOff(void *) {
         bool off=update(n,AW88261_SYSCTRL_REG,~3u,3);
         ok=ok && muted && feedback && off;
     }
+    finishBurst();
     return ok?0:-1;
 }
 int ampsOn(void *) {
@@ -161,12 +204,15 @@ int ampsOn(void *) {
         if(!status(n,true)||!boost(n)||!update(n,AW88261_I2SCTRL3_REG,AW88261_I2STXEN_MASK,AW88261_I2STXEN_ENABLE_VALUE)) goto failure;
     }
     for(unsigned n=0;n<identified;++n) if(!update(n,AW88261_SYSCTRL_REG,~0x4100u,0)) goto failure;
+    finishBurst();
     return 0;
 failure:
     ampsOff(nullptr); return -1;
 }
 bool ampsHealthy() {
-    for(unsigned n=0;n<identified;++n) if(!status(n,false)) return false;
-    return identified==6;
+    bool ok = identified == 6;
+    for(unsigned n=0; ok && n<identified; ++n) if(!status(n,false)) ok = false;
+    finishBurst();
+    return ok;
 }
 }
