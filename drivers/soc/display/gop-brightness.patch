@@ -44,12 +44,10 @@ Origin: lenzhang/UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119, 
      return IOMobileFramebufferLegacy::swap_submit(rec, client, out);
  }
  
-@@ -1471,6 +1484,55 @@
-     fPowerPublished = true;
-     fPowerPublishedOn = on;
+@@ -1473,6 +1486,55 @@
      messageClients(kIOMessageServicePropertyChange, const_cast<char *>("piano-display-power"));
-+}
-+
+ }
+ 
 +// The double as signed 16.16 with integer operations only (kernel code; the same as PianoBacklight's nitsFixedFromDouble, whose
 +// host test covers it): 0 for a negative, zero, NaN or infinite value, saturated at INT32_MAX.
 +static inline int32_t swapNitsFixed(uint64_t bits)
@@ -97,6 +95,44 @@ Origin: lenzhang/UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119, 
 +    }
 +    if (r == kIOReturnSuccess && (fSwapNitsSent <= 8 || fSwapNitsSent % 64 == 0))
 +        GOPLOG("PianoSwapBrightnessV1 swap brightness 16.16 %d to PianoBacklight: %#x (%u sent)\n", fixed, r, fSwapNitsSent);
- }
- 
++}
++
  // piano-backlight=2: every call, with both power states as they are (PianoBacklight logs their raw values, so an intermediate state
+ // WindowServer might use for dimming shows up), only records a request there: nothing waits for the backlight's I2C.
+ void NativeGopDisplay::backlightCallout(bool on)
+@@ -2746,7 +2808,7 @@
+-        if (!(appendString(product, "ManufacturerID", "XMI") && appendNumber(product, "LegacyManufacturerID", 0x61a9) &&
++        if (!(appendString(product, "ManufacturerID", "OPL") && appendNumber(product, "LegacyManufacturerID", 0x3e0c) &&
+               appendNumber(product, "ProductID", fExternal ? pianodp::kFakeProductId : 0x8750) &&
+               appendNumber(product, "SerialNumber", width << 16 | height) &&
+-              appendString(product, "ProductName", fExternal ? pianodp::kFakeProductName : "Xiaomi Pad 8 Pro") &&
++              appendString(product, "ProductName", fExternal ? pianodp::kFakeProductName : "OnePlus Pad 2 Pro") &&
+               appendNumber(product, "WeekOfManufacture", 1) && appendNumber(product, "YearOfManufacture", 2025)))
+             break;
+         if (!(appendDictionary(chromaticity, "Red", point(41943, 21627)) && appendDictionary(chromaticity, "Green", point(19661, 39322)) &&
+@@ -2883,10 +2945,22 @@
+ // stub it was.
+ IOReturn NativeGopDisplay::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, IOMFBColorMatrixFunction function, unsigned int arg)
+ {
+-    if (!fDpuPcc || !matrix)
++    if (!fDpuPcc)
+         return kIOReturnSuccess;
+-    uint64_t raw[9];
+-    memcpy(raw, matrix, sizeof(raw));
++    uint64_t raw[9] = {
++        1ULL << 32, 0, 0,
++        0, 1ULL << 32, 0,
++        0, 0, 1ULL << 32,
++    };
++    if (matrix) {
++#if NATIVE_GOP_IOMFB_ABI == 2
++        // macOS 27.3 s_swap_set_color_matrix passes a 120-byte IOMFBColorFixedMatrix:
++        // pre_offset[3], 3x3 S31.32 matrix at +24 bytes, post_offset[3].
++        memcpy(raw, reinterpret_cast<const uint8_t *>(matrix) + 24, sizeof(raw));
++#else
++        memcpy(raw, matrix, sizeof(raw));
++#endif
++    }
+     const uint32_t f = static_cast<uint32_t>(function), slot = f % kColorFunctions;
+     fColorCalls++;
+     if ((fColorSeen >> slot & 1) && fColorFunction[slot] == f && !memcmp(fColorLast[slot], raw, sizeof(raw)))

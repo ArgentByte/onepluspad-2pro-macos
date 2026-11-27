@@ -154,6 +154,7 @@ class PianoBacklight : public IOService {
     IOLock *lock = nullptr;
     thread_call_t work = nullptr;
     bool ready = false, power = false;
+    bool ambientAllowed = false, ambientEnabled = false, ambientSeen = false;
     unsigned target = 0;
     uint64_t requests = 0;
     uint64_t failures = 0;
@@ -274,6 +275,10 @@ IOReturn PianoBacklight::request(bool powerRequest, int64_t value) {
     else if (value > 0) target = kPanel[nearest(value > INT32_MAX ? INT32_MAX : uint32_t(value), false)].code;
     else if (value == 0) target = 0;
     else { IOLockUnlock(lock); return kIOReturnBadArgument; }
+    if (!powerRequest && ambientAllowed && ambientSeen) {
+        ambientEnabled = false;
+        setProperty("piano-backlight-auto", false);
+    }
     ++requests;
     thread_call_enter(work);
     IOLockUnlock(lock);
@@ -282,8 +287,9 @@ IOReturn PianoBacklight::request(bool powerRequest, int64_t value) {
 
 IOReturn PianoBacklight::setProperties(OSObject *properties) {
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
-    if (!dict || !dict->getObject("brightness-nits")) return IOService::setProperties(properties);
-    OSNumber *value = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"));
+    const bool autoRequest = dict && dict->getObject("piano-backlight-auto");
+    if (!autoRequest && (!dict || !dict->getObject("brightness-nits"))) return IOService::setProperties(properties);
+    OSNumber *value = OSDynamicCast(OSNumber, dict->getObject(autoRequest ? "piano-backlight-auto" : "brightness-nits"));
     if (dict->getCount() != 1 || !value || (value->numberOfBits() != 32 && value->numberOfBits() != 64))
         return kIOReturnBadArgument;
     if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
@@ -291,10 +297,40 @@ IOReturn PianoBacklight::setProperties(OSObject *properties) {
         const char *identity = proc && csproc_get_platform_binary(proc) ? cs_identity_get(proc) : nullptr;
         if (!identity || strcmp(identity, "com.apple.WindowServer")) return kIOReturnNotPrivileged;
     }
+    if (autoRequest) {
+        if (!ambientAllowed) return kIOReturnUnsupported;
+        const uint64_t mode = value->unsigned64BitValue();
+        if (mode > 1) return kIOReturnBadArgument;
+        IOLockLock(lock);
+        ambientEnabled = mode != 0;
+        setProperty("piano-backlight-auto", ambientEnabled);
+        IOLockUnlock(lock);
+        return kIOReturnSuccess;
+    }
     return request(false, value->numberOfBits() == 32 ? int32_t(value->unsigned32BitValue()) : int64_t(value->unsigned64BitValue()));
 }
 
 IOReturn PianoBacklight::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4) {
+    if (name && name->isEqualTo("PianoBacklightAmbient")) {
+        if (!ambientAllowed) return kIOReturnUnsupported;
+        const intptr_t level = reinterpret_cast<intptr_t>(p1);
+        if (level < -1 || level > 1000) return kIOReturnBadArgument;
+        IOLockLock(lock);
+        if (ready && ambientEnabled && level >= 0) {
+            ambientSeen = true;
+            const unsigned code = (level * kPanel[kLastLevel].code + 500) / 1000;
+            target = code < kPanel[kMinLevel].code ? kPanel[kMinLevel].code : code;
+            setProperty("piano-backlight-ambient-permille", uint64_t(level), 32);
+            setProperty("piano-backlight-ambient-lux", uint64_t(uintptr_t(p3)), 32);
+            ++requests;
+            thread_call_enter(work);
+        } else if (level == -1) {
+            removeProperty("piano-backlight-ambient-permille");
+            removeProperty("piano-backlight-ambient-lux");
+        }
+        IOLockUnlock(lock);
+        return kIOReturnSuccess;
+    }
     if (name && name->isEqualTo("PianoBacklightNits")) return request(false, int32_t(uintptr_t(p1)));
     if (name && name->isEqualTo("PianoBacklightDisplay")) return request(true, uintptr_t(p1) != 0);
     return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
@@ -304,6 +340,10 @@ bool PianoBacklight::start(IOService *provider) {
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("piano-backlight", &enabled, sizeof(enabled)) || enabled != 2) return false;
     if (!IOService::start(provider)) return false;
+    unsigned automatic = 0;
+    PE_parse_boot_argn("piano-backlight-auto", &automatic, sizeof(automatic));
+    ambientAllowed = ambientEnabled = automatic == 1;
+    setProperty("piano-backlight-auto", ambientEnabled);
     lock = IOLockAlloc();
     work = thread_call_allocate_with_options(applyCall, this, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
     Lamp::State s[2]{};
