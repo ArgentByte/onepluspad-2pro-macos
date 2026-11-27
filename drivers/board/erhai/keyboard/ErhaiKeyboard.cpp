@@ -8,6 +8,8 @@
 #include "KeyboardUart.h"
 #include "ChargerService.h"
 #include <IOKit/IOService.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -71,6 +73,7 @@ struct Session {
     uint64_t lastRx;
 };
 Session session;
+static volatile uint32_t sleepWant, sleepDone;
 // Publish the output generation and its bit together, including concurrent HID callers.
 uint64_t requestedCaps;
 uint64_t capsRequest(){return __atomic_load_n(&requestedCaps,__ATOMIC_ACQUIRE);}
@@ -114,6 +117,11 @@ namespace {
 ErhaiCoverHID *devices[2];
 void phase(const char *name) {
     session.owner->setProperty("CoverPhase",name);
+}
+void setCoverAttached(bool attached) {
+    session.owner->setProperty("CoverConnected",attached?kOSBooleanTrue:kOSBooleanFalse);
+    session.owner->setProperty("piano-keyboard-attached",attached?kOSBooleanTrue:kOSBooleanFalse);
+    session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("piano-keyboard-attached"));
 }
 void count(const char *name,uint64_t v){session.owner->setProperty(name,v,64);}
 void counts() {
@@ -236,11 +244,11 @@ void frame(const uint8_t *f) {
     if(cmd==0x2f && n>=3 && d[1]==2 && (d[0]==1 || d[0]==5)) {
         ++session.syncs;
         if(!session.synced) {
-            session.synced=true;session.owner->setProperty("CoverConnected",kOSBooleanTrue);
+            session.synced=true;setCoverAttached(true);
             count("CoverSyncUptimeMS",session.lastRx);
             if(!session.charger.ready)session.owner->setProperty("CoverControlPhase","waiting for ADSP charger domain");
             // Publish before processing the next frame in the same RX completion.
-            if(!publishHids())phase("HID publication failed");
+            if(!session.online && !publishHids())phase("HID publication failed");
         }
         if(d[0]==1 && session.heartbeat){
             session.restarted=true;session.heartbeat=false;
@@ -476,7 +484,7 @@ bool leds(uint64_t generation,bool target,bool output) {
 }
 void worker(void *,wait_result_t) {
     if(!erhaiuart::setupPins()){phase("connector registers unavailable");return;}
-    session.owner->setProperty("CoverConnected",kOSBooleanFalse);
+    setCoverAttached(false);
     session.owner->setProperty("ChargerReady",kOSBooleanFalse);
     bool watching=erhaicharger::subscribe();
     session.owner->setProperty("ChargerSubscription",watching?kOSBooleanTrue:kOSBooleanFalse);
@@ -490,6 +498,16 @@ void worker(void *,wait_result_t) {
     phase("waiting for unpowered attach sense");
     for(;;) {
         unsigned seen=erhaiuart::generation();uint64_t now=erhaiuart::milliseconds();
+        if(__atomic_load_n(&sleepWant,__ATOMIC_ACQUIRE)){
+            if(powered){
+                releaseInput();
+                erhaiuart::power(false);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
+                erhaiuart::stop();
+                powered=false;recheck=false;senseKnown=false;highs=lows=0;
+            }
+            __atomic_store_n(&sleepDone,1u,__ATOMIC_RELEASE);
+            erhaiuart::wait(seen,200);continue;
+        }
         if(erhaicharger::refresh(session.charger)){
             handshakeAttempted=false;
             clearControls(session.charger.ready?"waiting for cover sync":"waiting for ADSP charger domain");
@@ -508,7 +526,14 @@ void worker(void *,wait_result_t) {
             if(low){highs=0;if(lows<12)++lows;}
             else {
                 lows=0;if(highs<20)++highs;
-                if(highs>=(recheck?20u:3u))recheck=false;
+                if(highs>=(recheck?20u:3u)){
+                    recheck=false;
+                    if(session.online){
+                        removeHids();
+                        setCoverAttached(false);
+                        clearControls("disconnected");
+                    }
+                }
             }
             if(lows>=(recheck?12u:6u)){
                 ++session.powerCycles;phase("configuring SE0");
@@ -543,7 +568,7 @@ void worker(void *,wait_result_t) {
         now=erhaiuart::milliseconds();
         if(now-poweredAt>=2000 && now-session.lastRx>=500){
             if(session.online)removeHids();
-            session.owner->setProperty("CoverConnected",kOSBooleanFalse);clearControls("disconnected");
+            setCoverAttached(false);clearControls("disconnected");
             erhaiuart::power(false);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
             if(!erhaiuart::stop()){phase("DMA quiescence unconfirmed");counts();return;}
             powered=false;recheck=true;senseKnown=false;highs=lows=0;
@@ -564,7 +589,33 @@ public:
         session.traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;
         session.owner=this;thread_t t=THREAD_NULL;
         if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS){session.owner=nullptr;return false;}
-        thread_deallocate(t);retain();registerService();return true;
+        thread_deallocate(t);retain();
+        static IOPMPowerState states[2]={
+            {kIOPMPowerStateVersion1,0,0,0,0,0,0,0,0,0,0,0},
+            {kIOPMPowerStateVersion1,kIOPMPowerOn|kIOPMDeviceUsable,kIOPMPowerOn,kIOPMPowerOn,0,0,0,0,0,0,0,0},
+        };
+        PMinit();
+        if(auto *plat=IOService::getPlatform())plat->PMRegisterDevice(provider,this);
+        if(registerPowerDriver(this,states,2)==kIOReturnSuccess)changePowerStateTo(1);
+        registerService();return true;
+    }
+    IOReturn setPowerState(unsigned long state,IOService *) override {
+        if(state==0){
+            __atomic_store_n(&sleepDone,0u,__ATOMIC_RELEASE);
+            __atomic_store_n(&sleepWant,1u,__ATOMIC_RELEASE);
+            erhaiuart::notify();
+            bool ack=false;
+            for(unsigned i=0;i<50;++i){
+                if(__atomic_load_n(&sleepDone,__ATOMIC_ACQUIRE)){ack=true;break;}
+                IOSleep(10);
+            }
+            IOLog("ErhaiKeyboard: sleep %s\n",ack?"parked":"timeout");
+        } else {
+            __atomic_store_n(&sleepWant,0u,__ATOMIC_RELEASE);
+            erhaiuart::notify();
+            IOLog("ErhaiKeyboard: wake\n");
+        }
+        return kIOPMAckImplied;
     }
 };
 OSDefineMetaClassAndStructors(ErhaiKeyboard,IOService)

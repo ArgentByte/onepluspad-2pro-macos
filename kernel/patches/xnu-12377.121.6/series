@@ -90,3 +90,4 @@ local/0088-window-outside-per-page-adoption.patch
 local/0089-discontiguous-ddr-and-allocation-check.patch
 local/0090-arm64-configurable-rtc-sdam-and-sleep-wake-gpios.patch
 local/0091-libkern-resolve-virtual-thunks-in-ptmf2ptf.patch
+local/0092-arm64-bound-s2idle-when-piano-reset-after-is-set.patch
