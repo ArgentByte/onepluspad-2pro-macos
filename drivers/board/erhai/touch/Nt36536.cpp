@@ -10,12 +10,14 @@
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOUserClient.h>
 #include <kern/clock.h>
 #include <sys/vnode.h>
 #include <sys/proc.h>
 #include <libkern/crypto/sha2.h>
 #include "ErhaiBoard.h"
 #include "TouchGesture.h"
+#include "TouchRotation.h"
 
 using namespace erhai;
 using namespace pianotouch;
@@ -93,6 +95,9 @@ class ErhaiTouchHID : public IOHIDDevice {
     uint64_t edges = 0;
     uint32_t age[10]{};
     Gesture gesture{};
+    PatRotation rotation{};
+    bool contactsDown = false;
+    IOReturn requestRotation(uint64_t degrees);
     // Mode 0: bound both clock phases independently, including on fast CPUs.
     static constexpr unsigned halfCycleNs = (500000000u + spiMaxHz - 1) / spiMaxHz;
     void begin() { bus[cs-miso].set(false); IODelay(2); }
@@ -165,6 +170,9 @@ class ErhaiTouchHID : public IOHIDDevice {
     void releaseBus();
     static void tick(OSObject *owner, IOTimerEventSource *timer);
 public:
+    IOReturn setProperties(OSObject *properties) override;
+    IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2,
+                                  void *p3, void *p4) override;
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     IOReturn newReportDescriptor(IOMemoryDescriptor **d) const override {
@@ -178,6 +186,33 @@ public:
     OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(kProductId, 32); }
 };
 OSDefineMetaClassAndStructors(ErhaiTouchHID, IOHIDDevice)
+
+IOReturn ErhaiTouchHID::requestRotation(uint64_t degrees) {
+    if (degrees > 270 || !pat_valid(degrees)) return kIOReturnBadArgument;
+    lockForArbitration();
+    bool published = setProperty(PAT_PROPERTY, degrees, 32);
+    if (published) pat_request(&rotation, degrees);
+    unlockForArbitration();
+    return published ? kIOReturnSuccess : kIOReturnNoMemory;
+}
+
+IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
+    auto *dict = OSDynamicCast(OSDictionary, properties);
+    auto *value = dict ? dict->getObject(PAT_PROPERTY) : nullptr;
+    if (!value) return IOHIDDevice::setProperties(properties);
+    auto *number = OSDynamicCast(OSNumber, value);
+    if (!number || dict->getCount() != 1) return kIOReturnBadArgument;
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess &&
+        IOUserClient::clientHasPrivilege(current_task(), "console") != kIOReturnSuccess)
+        return kIOReturnNotPrivileged;
+    return requestRotation(number->unsigned64BitValue());
+}
+
+IOReturn ErhaiTouchHID::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2,
+                                             void *p3, void *p4) {
+    if (name && name->isEqualTo(PAT_FUNCTION)) return requestRotation(reinterpret_cast<uintptr_t>(p1));
+    return IOHIDDevice::callPlatformFunction(name, wait, p1, p2, p3, p4);
+}
 
 bool ErhaiTouchHID::download(const uint8_t *image) {
     // The active GOP panel owns the rails and the shared reset GPIO.
@@ -245,6 +280,7 @@ void ErhaiTouchHID::report() {
     if (sum) return;
     GestureContact contacts[10];
     unsigned count=0, mask=0;
+    PatPoint point = pat_rotate(rotation.shown, 0, 0, height, width);
     for (unsigned slot=0; slot<10; ++slot) {
         const auto *p=frame+6*slot;
         unsigned id=p[0]>>3, status=p[0]&7;
@@ -253,16 +289,19 @@ void ErhaiTouchHID::report() {
         int y=wide ? ((p[3]<<8)|p[4])/10 : (p[2]<<4)|(p[3]&15);
         if (x>=width || y>=height) continue;
         mask |= 1u<<(id-1);
-        contacts[count++]={uint8_t(id),false,y,width-1-x,++age[id-1]};
+        if (!contactsDown && !count) pat_latch(&rotation, true);
+        point = pat_rotate(rotation.shown, y, width-1-x, height, width);
+        contacts[count++]={uint8_t(id),false,point.x,point.y,++age[id-1]};
     }
     for (unsigned i=0; i<10; ++i) if (!(mask & (1u<<i))) age[i]=0;
+    contactsDown = count != 0;
     GestureOut out{};
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
     gestureUpdate(gesture,contacts,count,ns/1000000,out);
     for (unsigned i=0; i<out.n; ++i) {
         uint8_t bytes[kMaxReportBytes];
-        auto n=pointerReport(out.r[i],height,width,false,bytes);
+        auto n=pointerReport(out.r[i],point.width,point.height,false,bytes);
         auto *data=IOBufferMemoryDescriptor::withBytes(bytes,n,kIODirectionNone);
         if (data) { handleReport(data); data->release(); }
     }
@@ -324,6 +363,7 @@ bool ErhaiTouchHID::start(IOService *provider) {
     interrupt.regs[2]=(interrupt.intr & ~0x1fu) | 0x1a;
     interrupt.regs[3]=0;
     gesture.cfg.minFrames=1;
+    setProperty(PAT_PROPERTY, 0ULL, 32);
     setProperty("Built-In",true);
     if (!IOHIDDevice::start(provider)) { releaseBus(); return false; }
     frameLoop=IOWorkLoop::workLoop();

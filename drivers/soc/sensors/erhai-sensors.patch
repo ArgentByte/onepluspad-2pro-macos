@@ -1,0 +1,471 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
+--- a/package/PianoSensors/PianoSensors.cpp
++++ b/package/PianoSensors/PianoSensors.cpp
+@@ -67,6 +67,7 @@
+ volatile int32_t piano_sensors_stage = 0;
+ }
+ #include "SmmuStream.h"
++#include <Sm8750SmmuLock.h>
+ 
+ namespace {
+ 
+@@ -236,7 +237,7 @@
+ inline void wr32(uintptr_t a, uint32_t v) { __asm__ volatile("str %w0, [%1]" ::"r"(v), "r"(a) : "memory"); }
+ inline void dsb() { __asm__ volatile("dsb sy" ::: "memory"); }
+ 
+-constexpr uint64_t kSmmu = 0x15000000, kSmmuBytes = 0x100000;   // the apps SMMU (arm-smmu-500), as PianoWifi's WifiHw.h
++constexpr uint64_t kSmmu = PS_SMMU_BASE, kSmmuBytes = PS_SMMU_BYTES;   // the apps SMMU (arm-smmu-500), as PianoWifi's WifiHw.h
+ IOMemoryMap *gSmmuMap;
+ uintptr_t gSmmuVa;
+ uint32_t smmuRead(uint32_t off) { return rd32(gSmmuVa + off); }
+@@ -257,11 +258,12 @@
+ // required (Pagani's planner does the same for its bank 4).
+ void streamsOf(uint32_t bank, uint16_t out[4])
+ {
+-  const uint16_t base = uint16_t(0x1000 + bank);
++  const uint16_t base = uint16_t(PS_STREAM_A + bank - PS_CONTEXT_BANK);
++  const uint16_t second = uint16_t(PS_STREAM_B + bank - PS_CONTEXT_BANK);
+   out[0] = base;
+-  out[1] = uint16_t(base + 0x80);
+-  out[2] = uint16_t(base + 0x40);
+-  out[3] = uint16_t(base + 0x60);
++  out[1] = uint16_t(base | PS_STREAM_A_MASK);
++  out[2] = second;
++  out[3] = uint16_t(second | PS_STREAM_B_MASK);
+ }
+ 
+ // Read request uses only the existing permanent mapping. It never calls mapSmmu/applySmmu.
+@@ -304,6 +306,8 @@
+ {
+   if (!gArgs.smmu) {note("SMMU: left alone (piano-sensors-smmu=0): the streams must bypass already"); return 0;}
+   if (!mapSmmu()) return -12;
++  Sm8750AppsSmmuGuard guard(0x53454e31u);
++  if (!guard.held) return -16;
+   uint16_t sids[4];
+   streamsOf(gArgs.bank, sids);
+   int required = -19;
+@@ -737,6 +741,8 @@
+       }
+     }
+     sendAmbient(*o, {seq, light.revision, uint32_t(light.curve)});
++  } else if (gArgs.backlightAuto == 1 && lightChange) {
++    sendAmbient(*o, {seq, 0, uint32_t(light.curve)});
+   }
+   gSelf->setProperty("piano-sensors-seq", o->seq, 64);
+   if (o->changed & SS_OUT_EDGE) gSelf->messageClients(kIOMessageServicePropertyChange);   // piano-rotated's interest notification
+@@ -760,14 +766,16 @@
+   unsigned lookups;
+   IONotifier *interest;
+ };
+-Watched gDisplay = {"NativeGopDisplay", nullptr, 0, 0, nullptr}, gKeyboard = {"PianoKeyboard", nullptr, 0, 0, nullptr},
++Watched gDisplay = {"NativeGopDisplay", nullptr, 0, 0, nullptr}, gKeyboard = {"ErhaiKeyboard", nullptr, 0, 0, nullptr},
+         gBacklight = {"PianoBacklight", nullptr, 0, 0, nullptr};
+ 
++IOService *watched(Watched &w, uint64_t now);
+ void sendAmbient(const SsOutputs &out, const pianoauto::AmbientVersion &version)
+ {
+-  if (!gBacklight.service) return;  // the immutable registry snapshot is also available to the consumer
++  IOService *lamp = watched(gBacklight, nowMs());
++  if (!lamp) return;  // the immutable registry snapshot is also available to the consumer
+   const intptr_t target = out.light_valid && !out.light_fault ? out.target : -1;
+-  gBacklight.service->callPlatformFunction(pianoauto::kFunctionAmbient, false, reinterpret_cast<void *>(target),
++  lamp->callPlatformFunction(pianoauto::kFunctionAmbient, false, reinterpret_cast<void *>(target),
+       const_cast<char *>("PianoSensors"), reinterpret_cast<void *>(uintptr_t(out.lux)),
+       const_cast<pianoauto::AmbientVersion *>(&version));
+ }
+@@ -845,8 +853,8 @@
+       (gArgs.als == 1 || (gArgs.als >= 2 && gArgs.backlightAndroid)) ? watched(gBacklight, now) : nullptr;
+   if (backlight && gArgs.backlightAndroid) selectLightCurve(backlight);
+   c.display = int(property(display, "piano-display-power", -1));   // unknown (not yet published) counts as on
+-  c.lid = int(property(keyboard, "piano-keyboard-hall", -1));
+-  c.attached = property(keyboard, "piano-keyboard-attached", 0) == 1;
++  c.lid = -1;   // ErhaiKeyboard reports attachment; display power gates the light stream.
++  c.attached = property(keyboard, "CoverConnected", 0) == 1;
+   // The light: PianoBacklight's automatic mode takes the targets (piano-backlight=2, piano-backlight-auto=1), unless the user chose a
+   // level (its published piano-backlight-auto false after a target was taken: manual by choice, until set to 1 again).
+   if (gArgs.als == 0) {
+@@ -859,9 +867,9 @@
+     c.light_consumer = 0;
+     gLightWhy = "no automatic brightness (piano-backlight=2 piano-backlight-auto=1)";
+   } else if (backlight) {
+-    c.light_consumer = property(backlight, "piano-backlight-auto-requested", 0) == 1 &&
+-                       property(backlight, "piano-backlight-control", 0) == 1;
+-    gLightWhy = c.light_consumer ? "PianoBacklight requests automatic light" : "PianoBacklight manual or control fault";
++    const bool manual = property(backlight, "piano-backlight-auto", -1) == 0;
++    c.light_consumer = !manual;
++    gLightWhy = manual ? "PianoBacklight is in manual mode" : "PianoBacklight's automatic mode";
+   } else {
+     c.light_consumer = 0;
+     gLightWhy = "no PianoBacklight service";
+@@ -950,7 +958,7 @@
+   if (!IOService::start(provider)) return false;
+   note("start: piano-sensors=%u delay=%u settle=%u bank=%u smmu=%u rpc-pa=%#llx nopack=%u channel=%u log=%u", gArgs.level,
+        gArgs.delay, gArgs.settle, gArgs.bank, gArgs.smmu, (unsigned long long)gArgs.rpcPa, gArgs.nopack, gArgs.channel, gArgs.log);
+-  note("a client of PianoPower's DSP (PianoAdspContract.h): it never starts, stops or restarts the DSP");
++  note("a client of ErhaiAdsp's DSP (PianoAdspContract.h): it never starts, stops or restarts the DSP");
+   if (gArgs.level >= 2)
+     note("file service: rpc-frame=%u (%s) ladder=%u deadline=%u s: a session that is not listening by then is released", gArgs.rpcFrame,
+          ssr_frame_name(gArgs.rpcFrame), gArgs.rpcLadder, gArgs.rpcDeadline);
+@@ -985,7 +993,7 @@
+   if (gArgs.channel || gArgs.level >= 2) {
+     static const PianoAdspClient client = {channelState, channelReceive};
+     gChannel = piano_adsp_channel(PS_GLINK_CHANNEL, 512, 16, 0 /* the DSP opens it */, &client, this);
+-    note("channel %s: %s", PS_GLINK_CHANNEL, gChannel ? "registered (the DSP's open is answered by PianoPower)" : "NOT registered (taken or no slot)");
++    note("channel %s: %s", PS_GLINK_CHANNEL, gChannel ? "registered (the DSP's open is answered by ErhaiAdsp)" : "NOT registered (taken or no slot)");
+   }
+   gPort = piano_qrtr_open(PS_QMI_SNS, PIANO_QRTR_ANY, &kSnsClient, const_cast<uint32_t *>(&kSources[0]));
+   note("QRTR port for service %#x: %d", PS_QMI_SNS, gPort);
+--- a/package/PianoSensors/SensorsLoad.c
++++ b/package/PianoSensors/SensorsLoad.c
+@@ -57,7 +57,7 @@
+ {
+     uint32_t bits = 0;
+     if (ssp_find(pack, "/vendor/etc/sensors/sns_reg_config") >= 0) bits |= SL_HAS_REG_CONFIG;
+-    if (ssp_find(pack, "/odm/etc/sensors/config/json.lst") >= 0) bits |= SL_HAS_JSON_LIST;
++    if (ssp_find(pack, "/odm/etc/sensor/config/json_list") >= 0) bits |= SL_HAS_JSON_LIST;
+     if (has_prefix(pack, "/mnt/vendor/persist/sensors/registry/registry/")) bits |= SL_HAS_REGISTRY;
+     if (ssp_find(pack, "/sys/devices/soc0/soc_id") >= 0) bits |= SL_HAS_SOC0;
+     return bits;
+--- a/package/PianoSensors/SensorsLoad.h
++++ b/package/PianoSensors/SensorsLoad.h
+@@ -12,9 +12,7 @@
+ extern "C" {
+ #endif
+ 
+-#define SL_PARTITION "esp"                   /* GPT partition 37 on LUN 0, FAT32 with 4096-byte sectors (persistent-boot.md) */
+-#define SL_PATH "EFI/UniXNU/piano-sensors.pack"   /* where tooling/persist/build-esp.py --sensor-pack puts it (a long name:
+-                                                * FAT keeps its case) */
++#include "ErhaiSensorsBoard.h"
+ #define SL_MAX_BYTES (4u << 20)              /* a pack is a few hundred KiB; more is refused */
+ enum {SL_OK = 0, SL_NOT_FAT = 1, SL_NOT_FOUND = 2, SL_TOO_BIG = 3, SL_READ = 4, SL_INVALID = 5};
+ 
+--- a/package/PianoSensors/SensorsPolicy.c
++++ b/package/PianoSensors/SensorsPolicy.c
+@@ -3,67 +3,10 @@
+ /* Piano's sensor policies: see SensorsPolicy.h. */
+ #include "SensorsPolicy.h"
+ 
+-/* The users of low DRAM: every reserved-memory region of the live DT below 4 GiB but the CDSP carveout
+- * (docs/hyp-evidence/memory-map-running-dt.txt), the firmware's holes in it, the UEFI regions natively still in use (pianoPkg
+- * MemoryMapLib.c: the firmware volume with its stacks and heaps, the boot image's "Kernel" area, the DXE heap, Piano_Log,
+- * Display_Demura), and the CDSP carveout's slices that are not the sensors' (PianoDspMemory.h). Ranges may overlap; the first match
+- * names the user. */
+ const PsRange ps_reserved[] = {
+-    {0x80000000ull, 0x1200000ull, "gunyah-hyp"},
+-    {0x81200000ull, 0x200000ull, "cpucp"},
+-    {0x81400000ull, 0x560000ull, "a firmware hole"},
+-    {0x81a00000ull, 0x40000ull, "xbl-dtlog"},
+-    {0x81c00000ull, 0x60000ull, "aop-image"},
+-    {0x81c60000ull, 0x20000ull, "aop-cmd-db"},
+-    {0x81c80000ull, 0x74000ull, "aop-tme-uefi-merged"},
+-    {0x81cf4000ull, 0x1000ull, "display-dump"},
+-    {0x81d00000ull, 0x200000ull, "smem"},
+-    {0x81f00000ull, 0x100000ull, "pdp-ns-shared"},
+-    {0x82000000ull, 0x380000ull, "cpucp-scandump"},
+-    {0x82380000ull, 0x20000ull, "adsp-mhi (the DSP's)"},
+-    {0x823a0000ull, 0x40000ull, "soccp-sdi"},
+-    {0x823e0000ull, 0x80000ull, "pmic-minii-dump"},
+-    {0x824a0000ull, 0x100000ull, "pvmfw"},
+-    {0x825a0000ull, 0x60000ull, "a firmware hole"},
+-    {0x82600000ull, 0x100000ull, "global-sync"},
+-    {0x82700000ull, 0x100000ull, "tz-stat"},
+-    {0x82800000ull, 0x2000000ull, "qdss"},
+-    {0x84a00000ull, 0x4900000ull, "dsm-partition-1"},
+-    {0x89300000ull, 0xa80000ull, "dsm-partition-2"},
+-    {0x8ba00000ull, 0xf600000ull, "mpss (disabled, but the UEFI's PIL_Reserved)"},
+-    {0x9b000000ull, 0x80000ull, "q6-mpss-dtb"},
+-    {0x9b080000ull, 0x10000ull, "ipa-fw"},
+-    {0x9b090000ull, 0xa000ull, "ipa-gsi"},
+-    {0x9b09a000ull, 0x2000ull, "gpu-micro-code (the GPU's ZAP)"},
+-    {0x9b09c000ull, 0x4000ull, "reserved@9b09c000"},
+-    {0x9b0a0000ull, 0x1e0000ull, "spss"},
+-    {0x9b280000ull, 0x40000ull, "spu-tz-shared"},
+-    {0x9b2c0000ull, 0x40000ull, "spu-modem-shared"},
+-    {0x9b300000ull, 0x800000ull, "camera"},
+-    {0x9bb00000ull, 0x800000ull, "camera-2"},
+-    {0x9c300000ull, 0x800000ull, "video (PianoVideo's firmware)"},
+-    {0x9cb00000ull, 0x700000ull, "cvp (the native console mailbox)"},
+-    {PIANO_DSP_MEMORY_AUDIO, PIANO_DSP_MEMORY_AUDIO_BYTES, "the CDSP carveout's audio slice (PianoDspMemory.h)"},
+-    {PIANO_DSP_MEMORY_SPARE, PIANO_DSP_MEMORY_SPARE_BYTES, "the CDSP carveout's spare slice (PianoDspMemory.h)"},
+-    {0x9eb00000ull, 0x80000ull, "q6-cdsp-dtb"},
+-    {0x9eb80000ull, 0x80000ull, "reserved@9eb80000"},
+-    {0x9ec00000ull, 0x180000ull, "soccp"},
+-    {0x9ed80000ull, 0x80000ull, "q6-adsp-dtb (the DSP's)"},
+-    {0xa3500000ull, 0x2c80000ull, "Display_Demura / ramoops"},
+-    {0xa7000000ull, 0x1000000ull, "the UEFI firmware volume, its stacks and heaps"},
+-    {0xa8000000ull, 0x10000000ull, "the UEFI's Kernel area (the boot image)"},
+-    {0xb8000000ull, 0x200000ull, "xbl-ramdump"},
+-    {0xb8200000ull, 0x5780000ull, "adspslpi (the DSP's image)"},
+-    {0xbd930000ull, 0x1a5d0000ull, "the UEFI's DXE heap"},
+-    {0xd4e23000ull, 0x2dd000ull, "hwfence-shbuf"},
+-    {0xd7f00000ull, 0x100000ull, "Piano_Log"},
+-    {0xd8000000ull, 0x600000ull, "tz-merged"},
+-    {0xd8600000ull, 0xb120000ull, "a firmware hole"},
+-    {0xf3800000ull, 0x5000000ull, "trust-ui-vm"},
+-    {0xf8800000ull, 0x3800000ull, "oem-vm"},
+-    {0xfc000000ull, 0x400000ull, "vm-shared"},
+-    {0xfc800000ull, 0x2b00000ull, "the splash framebuffer"},
+-    {0xff800000ull, 0x800000ull, "llcc-lpi"},
++    PS_RESERVED_RANGES,
++    {PIANO_DSP_MEMORY_AUDIO, PIANO_DSP_MEMORY_AUDIO_BYTES, "audio slice"},
++    {PIANO_DSP_MEMORY_SPARE, PIANO_DSP_MEMORY_SPARE_BYTES, "spare slice"},
+ };
+ const unsigned ps_reserved_count = sizeof ps_reserved / sizeof ps_reserved[0];
+ 
+@@ -75,6 +18,8 @@
+     else if (pa + bytes > 0x100000000ull || pa + bytes < pa) reason = "not below 4 GiB (the DSP takes 32-bit addresses)";
+     for (unsigned i = 0; !reason && i < ps_reserved_count; ++i)
+         if (pa < ps_reserved[i].base + ps_reserved[i].bytes && ps_reserved[i].base < pa + bytes) reason = ps_reserved[i].owner;
++    if (!reason && (pa < PS_ARENA_DEFAULT || pa + bytes > PS_ARENA_DEFAULT + PIANO_DSP_MEMORY_SENSORS_BYTES))
++        reason = "outside sensor allocation";
+     if (why) *why = reason;
+     return reason ? -1 : 0;
+ }
+--- a/package/PianoSensors/SensorsPolicy.h
++++ b/package/PianoSensors/SensorsPolicy.h
+@@ -18,29 +18,19 @@
+ #define PS_GLINK_CHANNEL "fastrpcglink-apps-dsp"   /* sm8750.dtsi fastrpc node; the DSP opens it natively (run 2026-11-11) */
+ #define PS_QMI_SNS 0x190u                           /* the sensor client service (SSC/QSH), QMI over QRTR */
+ #define PS_PD_SENSORS 2u                            /* Linux fastrpc.c SENSORS_PD; FASTRPC_IOCTL_INIT_ATTACH_SNS */
+-#define PS_CONTEXT_BANK 3u                          /* compute-cb@3 (reg 3), the first session Linux hands out on piano's DT */
+-#define PS_STREAM_A 0x1003u                         /* compute-cb@3 iommus: 0x1003 mask 0x80, 0x1043 mask 0x20 */
+-#define PS_STREAM_A_MASK 0x80u
+-#define PS_STREAM_B 0x1043u
+-#define PS_STREAM_B_MASK 0x20u
+-#define PS_TYPE_ACCEL "accel"                       /* ST LSM6DSO (odm config lsm6dso_0) */
+-#define PS_TYPE_GYRO "gyro"                         /* the same LSM6DSO */
+-#define PS_TYPE_MAG "mag"                           /* QST QMC6308 (qmc6308_0): unused on macOS */
+-#define PS_TYPE_LIGHT "ambient_light"               /* Sensortek STK3BCX front (stk3bcx_0); SIP1328 rear is ambient_light_back */
+-#define PS_TYPE_PROXIMITY "proximity"               /* the STK3BCX's: unused on macOS */
+-#define PS_TYPE_REGISTRY "registry"                 /* present once the sensor PD has its registry (libssc's readiness probe) */
+-/* The accelerometer in the panel's frame (landscape, camera edge up = "top"), in SensorsFixed's axis-map text, applied after
+- * sfx_accel_ios's sign reversal: Ubuntu's mount matrix (x, y, z) = (y, -x, z) with iio-sensor-proxy 3.9's orientation rule, i.e. the
+- * cover-docked position (SSC +x up) is the normal one. Inferred: Ubuntu never ran the four-edge test either (piano-sensors-axes). */
+-#define PS_ACCEL_AXES "a+y+x+z"
++#include "ErhaiSensorsBoard.h"
++#define PS_TYPE_ACCEL "accel"
++#define PS_TYPE_GYRO "gyro"
++#define PS_TYPE_MAG "mag"
++#define PS_TYPE_LIGHT "ambient_light"
++#define PS_TYPE_PROXIMITY "proximity"
++#define PS_TYPE_REGISTRY "registry"
+ 
+-/* ---- the DSP-addressable arena (sensors.md section 5): physical, page aligned, below 4 GiB (the DSP's 32-bit addresses through a
+- * bypassed stream), in DRAM and outside every range known to be someone else's. XNU's own memory is above 4 GiB. The default is
+- * the sensors' slice of the CDSP carveout (PianoDspMemory.h: no-map, its loader disabled on piano, UEFI's PIL_Reserved); another
+- * address (piano-sensors-rpc-pa) is taken only when it overlaps none of the users below: every reserved-memory region of the live DT
+- * (the console mailbox in cvp, the GPU's ZAP, PianoVideo's carveout, the ADSP's carveouts, ...), the firmware's holes, the UEFI
+- * regions still in use, and the CDSP carveout's other slices. ---- */
++/* The disabled CDSP carveout is shared with audio. */
+ #include <PianoDspMemory.h>
++#if PS_CDSP_BASE != PIANO_DSP_MEMORY_BASE || PS_CDSP_BYTES != PIANO_DSP_MEMORY_BYTES
++#error "DSP slice layout must match the board carveout"
++#endif
+ #define PS_ARENA_DEFAULT PIANO_DSP_MEMORY_SENSORS
+ typedef struct {
+     uint64_t base, bytes;
+--- a/package/PianoSensors/tests/bringup.c
++++ b/package/PianoSensors/tests/bringup.c
+@@ -136,7 +136,7 @@
+     }
+     static uint8_t copy[0x10000];
+     CHECK(length <= sizeof copy);
+-    memcpy(copy, blob, length);
++    if (length) memcpy(copy, blob, length);
+     uint8_t *out[4] = {0};
+     uint32_t at = 0;
+     for (unsigned i = 0; i < k->out_count; ++i) {
+--- a/package/PianoSensors/tests/load.c
++++ b/package/PianoSensors/tests/load.c
+@@ -3,6 +3,7 @@
+ // SensorsLoad.c over FatVolume.c on a FAT32 image made by mtools as build-esp.py makes the ESP (4096-byte sectors, one per cluster),
+ // holding a pack from tools/make-sensor-pack.py at SL_PATH, a damaged copy, a directory and a file too big:
+ //   load IMAGE
++#define _POSIX_C_SOURCE 200809L
+ #define _DARWIN_C_SOURCE
+ #include <stdio.h>
+ #include <sys/stat.h>
+@@ -33,14 +34,14 @@
+     CHECK(sl_load(&v, SL_PATH, buf, sizeof buf, &size, &pack) == SL_OK && size > SSP_HEADER && pack.count > 0);
+     CHECK(sl_contents(&pack) == (SL_HAS_REG_CONFIG | SL_HAS_JSON_LIST | SL_HAS_REGISTRY | SL_HAS_SOC0));
+     CHECK(ssp_find(&pack, "/vendor/etc/sensors/sns_reg_config") >= 0);
+-    CHECK(sl_load(&v, "efi/unixnu/PIANO-SENSORS.PACK", buf, sizeof buf, &size, &pack) == SL_OK);   // any case, as FAT does
++    CHECK(sl_load(&v, "efi/darwin/ERHAI-SENSORS.PACK", buf, sizeof buf, &size, &pack) == SL_OK);   // any case, as FAT does
+     CHECK(sl_load(&v, SL_PATH, buf, 64, &size, &pack) == SL_TOO_BIG && size == 0);
+-    CHECK(sl_load(&v, "EFI/UniXNU/missing-sensors.pack", buf, sizeof buf, &size, &pack) == SL_NOT_FOUND);
+-    CHECK(sl_load(&v, "EFI/UniXNU", buf, sizeof buf, &size, &pack) == SL_NOT_FOUND);
+-    CHECK(sl_load(&v, "EFI/UniXNU/piano-sensors.pack/x", buf, sizeof buf, &size, &pack) == SL_NOT_FOUND);
+-    CHECK(sl_load(&v, "EFI/UniXNU/bad-sensors.pack", buf, sizeof buf, &size, &pack) == SL_INVALID);
+-    CHECK(sl_load(&v, "EFI/UniXNU/short-sensors.pack", buf, sizeof buf, &size, &pack) == SL_INVALID);
+-    CHECK(sl_load(&v, "EFI/UniXNU/big-sensors.pack", buf, sizeof buf, &size, &pack) == SL_TOO_BIG);
++    CHECK(sl_load(&v, "EFI/DARWIN/missing-sensors.pack", buf, sizeof buf, &size, &pack) == SL_NOT_FOUND);
++    CHECK(sl_load(&v, "EFI/DARWIN", buf, sizeof buf, &size, &pack) == SL_NOT_FOUND);
++    CHECK(sl_load(&v, "EFI/DARWIN/erhai-sensors.pack/x", buf, sizeof buf, &size, &pack) == SL_NOT_FOUND);
++    CHECK(sl_load(&v, "EFI/DARWIN/bad-sensors.pack", buf, sizeof buf, &size, &pack) == SL_INVALID);
++    CHECK(sl_load(&v, "EFI/DARWIN/short-sensors.pack", buf, sizeof buf, &size, &pack) == SL_INVALID);
++    CHECK(sl_load(&v, "EFI/DARWIN/big-sensors.pack", buf, sizeof buf, &size, &pack) == SL_TOO_BIG);
+     SspPack empty = {0, 0, 0, 0};
+     CHECK(sl_contents(&empty) == 0);
+     for (int e = 0; e <= SL_INVALID; ++e) CHECK(strcmp(sl_error_name(e), "?"));
+--- a/package/PianoSensors/tests/orient.c
++++ b/package/PianoSensors/tests/orient.c
+@@ -3,6 +3,7 @@
+ // Host tests of SensorsOrient.c: each state from the gravity vector, the hold, the hysteresis around the diagonal, the dead zones
+ // (nothing reported), shaking and free fall ignored, noise, the extremes of the input, and a sweep of every direction of the sphere
+ // against the floating point geometry (the angles the header promises).
++#define _XOPEN_SOURCE 700
+ #include <math.h>
+ #include "check.h"
+ #include "../SensorsOrient.h"
+--- a/package/PianoSensors/tests/piano.c
++++ b/package/PianoSensors/tests/piano.c
+@@ -855,11 +855,11 @@
+     CHECK(ps_arena_check(PS_ARENA_DEFAULT + 0x1000, SSR_ARENA_BYTES, &why) && strstr(why, "audio slice"));
+     CHECK(ps_arena_check(PIANO_DSP_MEMORY_SPARE, 0x1000, &why) && strstr(why, "spare slice"));
+     // the users named in the task: the console mailbox, the GPU's ZAP, PianoVideo, the ADSP's carveouts
+-    CHECK(ps_arena_check(0x9cb00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "console mailbox"));
+-    CHECK(ps_arena_check(0x9d1ff000ull, 0x2000, &why) && strstr(why, "console mailbox"));   // the page below the default
+-    CHECK(ps_arena_check(0x9b09a000ull, 0x1000, &why) && strstr(why, "ZAP"));
+-    CHECK(ps_arena_check(0x9c300000ull, SSR_ARENA_BYTES, &why) && strstr(why, "PianoVideo"));
+-    CHECK(ps_arena_check(0xb9000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
++    CHECK(ps_arena_check(0x9cb00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "cvp"));
++    CHECK(ps_arena_check(0x9d1ff000ull, 0x2000, &why) && strstr(why, "cvp"));   // the page below the default
++    CHECK(ps_arena_check(0x9b09a000ull, 0x1000, &why) && strstr(why, "gpu-micro-code"));
++    CHECK(ps_arena_check(0x9c300000ull, SSR_ARENA_BYTES, &why) && strstr(why, "video"));
++    CHECK(ps_arena_check(0x9ee00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
+     CHECK(ps_arena_check(0x9ed80000ull, 0x1000, &why) && strstr(why, "q6-adsp-dtb"));
+     CHECK(ps_arena_check(0x82380000ull, 0x1000, &why) && strstr(why, "adsp-mhi"));
+     // and the rest of the table
+@@ -869,12 +869,12 @@
+     CHECK(ps_arena_check(0x8c0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "4 GiB"));
+     CHECK(ps_arena_check(0x80800000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "gunyah-hyp"));
+     CHECK(ps_arena_check(0xfc000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "vm"));
+-    CHECK(ps_arena_check(0xfd000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "splash"));
+-    CHECK(ps_arena_check(0xa7000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "firmware volume"));
+-    CHECK(ps_arena_check(0xa9000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "Kernel area"));
++    CHECK(ps_arena_check(0xf3900000ull, SSR_ARENA_BYTES, &why) && strstr(why, "trust-ui-vm"));
++    CHECK(ps_arena_check(0xa7000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "outside sensor allocation"));
++    CHECK(ps_arena_check(0xa9000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "outside sensor allocation"));
+     CHECK(ps_arena_check(0x9b300000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "camera"));
+-    CHECK(ps_arena_check(0xe0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "firmware hole"));
+-    CHECK(ps_arena_check(0xa0000000ull, SSR_ARENA_BYTES, &why) == 0);   // RAM in the DT and no known user: the owner's risk
++    CHECK(ps_arena_check(0xe0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "outside sensor allocation"));
++    CHECK(ps_arena_check(0xa0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
+     for (unsigned i = 0; i < ps_reserved_count; ++i) {          // each entry refuses its own first page, and none touches the default
+         CHECK(ps_arena_check(ps_reserved[i].base & ~0xfffull, 0x1000, &why) && why);
+         CHECK(ps_reserved[i].base + ps_reserved[i].bytes <= PS_ARENA_DEFAULT || ps_reserved[i].base >= PS_ARENA_DEFAULT + SSR_ARENA_BYTES);
+--- a/package/PianoSensors/tests/rpc.c
++++ b/package/PianoSensors/tests/rpc.c
+@@ -94,7 +94,11 @@
+     memcpy(to, pack_bytes + offset, length);
+     return 0;
+ }
+-static void *op_alloc(void *x, uint32_t bytes) {(void)x; return malloc(bytes);}
++static void *op_alloc(void *x, uint32_t bytes) {
++    static uint8_t pool[65536]; static size_t used;
++    (void)x; if (bytes > sizeof pool - used) return NULL;
++    void *p = pool + used; used += (bytes + 7u) & ~7u; return p;
++}
+ 
+ /* The clock runs on while the service waits for something that is no next2; a next2 waits for the DSP's turn. */
+ static void op_wait(void *x, uint32_t ms)
+@@ -964,7 +968,7 @@
+         seed = seed * 1103515245u + 12345u;
+         const uint32_t method = methods[(seed >> 16) % (sizeof methods / sizeof methods[0])];
+         seed = seed * 1103515245u + 12345u;
+-        const uint32_t sc = (method > 30 ? 31u : method) << 24 | ((seed >> 8) & 7) << 16 | ((seed >> 12) & 7) << 8 | ((seed >> 20) & 31) == 0;
++        const uint32_t sc = (method > 30 ? 31u : method) << 24 | ((seed >> 8) & 7) << 16 | ((seed >> 12) & 7) << 8 | (((seed >> 20) & 31) == 0);
+         const uint32_t handle = (seed >> 16) & 3;
+         release_next2(0, blob, n, handle, sc);
+         CHECK(await_next2());
+--- a/package/PianoSensors/tests/run-host-tests.py
++++ b/package/PianoSensors/tests/run-host-tests.py
+@@ -81,8 +81,8 @@
+         member(tar, 'vendor/etc/sensors/alias.json', link='config/a.json')
+         member(tar, 'vendor/etc/sensors/escape', link='/etc/passwd')
+     with tarfile.open(d / 'odm-etc-sensors.tar', 'w') as tar:
+-        member(tar, 'odm/etc/sensors/config/json.lst', b'b.json\n')
+-        member(tar, 'odm/etc/sensors/config/b.json', b'{"b":1}')
++        member(tar, 'odm/etc/sensor/config/json_list', b'b.json\n')
++        member(tar, 'odm/etc/sensor/config/b.json', b'{"b":1}')
+     with tarfile.open(d / 'persist-sensors.tar', 'w') as tar:
+         member(tar, 'mnt/vendor/persist/sensors/registry/registry/sensors_registry', b'calib')
+     (d / 'soc0.txt').write_text('soc_id=618\nhw_platform=MTP\n')
+@@ -113,8 +113,8 @@
+     (d / 'vendor').mkdir(exist_ok=True)
+     (d / 'odm/config').mkdir(parents=True, exist_ok=True)
+     bodies = {'vendor/sns_reg_config': b'version=1\n', 'odm/config/json.lst': b'b.json\n', 'odm/config/b.json': b'{"b":1}'}
+-    sources = {'vendor/sns_reg_config': 'vendor/etc/sensors/sns_reg_config', 'odm/config/json.lst': 'odm/etc/sensors/config/json.lst',
+-               'odm/config/b.json': 'odm/etc/sensors/config/b.json'}
++    sources = {'vendor/sns_reg_config': 'vendor/etc/sensors/sns_reg_config', 'odm/config/json.lst': 'odm/etc/sensor/config/json_list',
++               'odm/config/b.json': 'odm/etc/sensor/config/b.json'}
+     if outside:
+         sources['odm/config/b.json'] = 'odm/etc/init/b.json'
+     files = []
+@@ -133,7 +133,7 @@
+     pack = scratch / 'pack.bin'
+     done = tool('--dump', d, '--out', pack, '--library-path', '/vendor/dsp/sensors;/x', '--add', f'/vendor/extra/added={d / "added"}',
+                 '--list')
+-    if done.returncode or 'skipped vendor/etc/sensors/escape' not in done.stderr or '/odm/etc/sensors/config/json.lst' not in done.stdout:
++    if done.returncode or 'skipped vendor/etc/sensors/escape' not in done.stderr or '/odm/etc/sensor/config/json_list' not in done.stdout:
+         sys.exit(f'FAIL: make-sensor-pack: {done.stdout}{done.stderr}')
+     if pack.stat().st_mode & 0o077:
+         sys.exit('FAIL: make-sensor-pack: the pack is readable by others')
+@@ -169,7 +169,7 @@
+     for path, body in (('/mnt/vendor/persist/sensors/registry/registry/group_a', b'made-up group a'),
+                        ('/mnt/vendor/persist/sensors/registry/registry/sub/group_b', b'made-up group b'),
+                        ('/mnt/vendor/persist/sensors/registry/sns_reg_version', b'1\n'),
+-                       ('/vendor/etc/sensors/sns_reg_config', b'version=1\n'), ('/odm/etc/sensors/config/json.lst', b'b.json\n')):
++                       ('/vendor/etc/sensors/sns_reg_config', b'version=1\n'), ('/odm/etc/sensor/config/json_list', b'b.json\n')):
+         if path.encode() + b'\0' not in blob or body not in blob:
+             sys.exit(f'FAIL: make-sensor-pack (local sources): {path} missing')
+     for label, args, expect in (
+@@ -196,15 +196,15 @@
+     image = out / 'esp.img'
+     mtools = lambda *a: subprocess.run(list(a), check=True, capture_output=True)
+     mtools('mformat', '-C', '-F', '-S', '5', '-M', '4096', '-T', '70000', '-h', '1', '-s', '1', '-c', '1', '-i', str(image), '::')
+-    mtools('mmd', '-i', str(image), '::/EFI', '::/EFI/UniXNU')
++    mtools('mmd', '-i', str(image), '::/EFI', '::/EFI/DARWIN')
+     data = pack.read_bytes()
+     bad = bytearray(data)
+     bad[40] ^= 0xff                                   # inside the table: the sum no longer holds
+-    files = {'piano-sensors.pack': data, 'bad-sensors.pack': bytes(bad), 'short-sensors.pack': data[:16],
++    files = {'erhai-sensors.pack': data, 'bad-sensors.pack': bytes(bad), 'short-sensors.pack': data[:16],
+              'big-sensors.pack': data[:32] + bytes(5 << 20)}
+     for name, body in files.items():
+         (out / name).write_bytes(body)
+-        mtools('mcopy', '-i', str(image), str(out / name), f'::/EFI/UniXNU/{name}')
++        mtools('mcopy', '-i', str(image), str(out / name), f'::/EFI/DARWIN/{name}')
+     return image
+ 
+ 
+--- a/package/PianoSensors/tools/make-sensor-pack.py
++++ b/package/PianoSensors/tools/make-sensor-pack.py
+@@ -18,7 +18,7 @@
+                        printed, only their count.
+   --rom-config DIR     the stock ROM's sensor configuration with its manifest DIR/source.json ({"stock_build", "files": [{"path",
+                        "source", "sha256"}]}, as xiaomipad-8pro-mainline's firmware/sensors): every file is checked against its sha256 and
+-                       served at /<source> (only under /vendor/etc/sensors/ and /odm/etc/sensors/).
++                       served at /<source> (only under /vendor/etc/sensors/ and /odm/etc/sensor/).
+   --dump DIR           archives whose member names are the DSP's paths (made on a tablet that runs Linux; docs/drivers/sensors.md 5b):
+                        vendor-etc-sensors.tar, odm-etc-sensors.tar, persist-sensors.tar, dsp-libs.tar (only with --libs), soc0.txt
+   --soc0 FILE          name=value lines of /sys/devices/soc0 (also DIR/soc0.txt of --dump), each served as /sys/devices/soc0/NAME; only
+@@ -37,7 +37,7 @@
+ SOC0_NAMES = ('soc_id', 'revision', 'machine', 'family', 'platform_subtype', 'platform_subtype_id', 'platform_version', 'hw_platform')
+ ARCHIVES = ('vendor-etc-sensors.tar', 'odm-etc-sensors.tar', 'persist-sensors.tar')
+ REGISTRY = '/mnt/vendor/persist/sensors/registry/'
+-ROM_PREFIXES = ('vendor/etc/sensors/', 'odm/etc/sensors/')
++ROM_PREFIXES = ('vendor/etc/sensors/', 'odm/etc/sensor/')
+ REPO = Path(__file__).resolve().parents[3]     # package/PianoSensors/tools/ -> the checkout
+ 
+ MAX_ENTRIES = 8192
+@@ -227,7 +227,7 @@
+         files['/.pagani/library_path'] = args.library_path.encode()
+     if not files:
+         fail('nothing to pack (give --registry-tar, --rom-config or --dump)')
+-    for needed in ('/vendor/etc/sensors/sns_reg_config', '/odm/etc/sensors/config/json.lst'):
++    for needed in ('/vendor/etc/sensors/sns_reg_config', '/odm/etc/sensor/config/json_list'):
+         if needed not in files:
+             print(f'make-sensor-pack: warning: no {needed}: the sensor PD will not find its registry configuration', file=sys.stderr)
+     if not any(name.startswith(REGISTRY) for name in files):
