@@ -6,6 +6,11 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from project_identity import bundle
+
+
+APP_CONFIG = {'copyright': ''}
 
 
 def build(output):
@@ -22,8 +27,9 @@ def build(output):
     cli = output / 'install/usr/local/bin/erhai-camera'
     cli.parent.mkdir(parents=True, exist_ok=True)
     info = dict(CFBundleIdentifier='org.unixnu.ErhaiCamera', CFBundleExecutable='ErhaiCamera',
-                CFBundleName='Erhai Camera', CFBundlePackageType='APPL', CFBundleVersion='1',
-                CFBundleShortVersionString='1.0', LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True)
+                CFBundleName='Erhai Camera', CFBundlePackageType='APPL',
+                LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True)
+    bundle(info, APP_CONFIG)
     (app / 'Info.plist').write_bytes(plistlib.dumps(info))
     entitlement = output / 'camera-entitlements.plist'
     entitlement.write_bytes(plistlib.dumps({'com.unixnu.piano-camera.client': True}))

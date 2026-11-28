@@ -200,3 +200,9 @@ The paired Erhai KTZ8868 controllers use the bundled C.34 model luminance table 
 ## Keyboard cover
 
 Desktop builds include the keyboard cover driver and its shared ADSP dependency. The cover retains its own MCU firmware; users do not need to extract or flash it. Common ADSP firmware is bundled with the project. When upgrading an existing Data volume, install the same ADSP files described under internal speaker firmware above. The driver handles firmware service startup, cover attachment and control responses, exposing the keyboard, media keys, Caps state and basic touchpad to the system.
+
+## Version identity
+
+The root `VERSION` supplies the project version; builds read the revision from Git HEAD. XNU, the KC, the camera App and Data seed share this source. Users can inspect it with `ioreg`, `uname -v` and `/Library/Application Support/onepluspad-2pro-macos/VERSION`; see [System version and licenses](SYSTEM-IDENTITY.en.md).
+
+Project bundle attribution comes from the required `copyright` field in each driver JSON descriptor. When link descriptors remain in pinned upstream sources, the local same-name JSON owns only bundle metadata. The camera uses the same field in `APP_CONFIG`. An explicit empty string denotes original project code; the build appends the project copyright. Missing or non-string fields fail the build.

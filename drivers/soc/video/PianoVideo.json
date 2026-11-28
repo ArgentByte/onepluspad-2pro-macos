@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 UniXNU contributors; Copyright © 2026 Leo Zhang; Copyright © 2026 NativeAdreno contributors; Copyright © 2026 UniXNU-droidvm contributors",
   "SPDX-License-Identifier": "BSD-2-Clause-Patent",
   "name": "PianoVideo",
   "bundle": "com.unixnu.driver.PianoVideo",

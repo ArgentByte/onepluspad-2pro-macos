@@ -104,12 +104,18 @@ def build_kernel(incremental=False):
               '-DXNU_OWNER_BOOT_MANIFEST=1 -DXNU_OWNER_CACHE_STARTUP=1 -ffile-prefix-map=/build/builder/=')
     firehose = X / 'fakeroot/usr/local/lib/kernel-arm64e'
     linker = f'-Wl,-no_fixup_chains -Wl,-threaded_starts_section -Wl,-oso_prefix,{WORK}/ -L{firehose} -lfirehose_kernel'
-    env = dict(os.environ, XNU_ARCH='arm64e', XNU_OBJ='native', XNU_ARM_DT_PLATFORM='1',
+    identity = runpy.run_path(str(PROJECT / 'tools/project_identity.py'))
+    xnu_version = tomllib.loads((PROJECT / 'pins/kernel.lock.toml').read_text())['xnu']['version']
+    env = dict(os.environ, KERNEL_BUILDER='yzddmr6',
+               KERNEL_BUILD_OBJROOT=f"onepluspad-2pro-macos-{identity['version']()}/{xnu_version}",
+               XNU_ARCH='arm64e', XNU_OBJ='native', XNU_ARM_DT_PLATFORM='1',
                XNU_ARMCPU='1', XNU_TREE='../k27/xnu', KDK='kdk', XNU_SOURCE_CORECRYPTO14='0',
                CCC_OVERRIDE_OPTIONS='+-Wno-error=missing-designated-field-initializers',
                XNU_DEPLOYMENT_TARGET_FLAGS='-miphoneos-version-min=26.0 -DXNU_TARGET_OS_OSX',
                XNU_EXTRA_CFLAGS=cflags, XNU_LD_ARCHIVES=linker,
                XNU_KC_SEGADDRS=f'-Wl,-rename_section,__TEXT,__cstring,__TEXT_EXEC,__cstring {layout}')
+    # VERSION is outside the XNU tree, so make cannot track this input itself.
+    (obj / 'DEVELOPMENT_ARM64_BCM2837/version.c').unlink(missing_ok=True)
     command = ['bash', WORK / 'k27/x12377/build-kernel.sh']
     # The first link lacks these two archives. Its object recipes compile their sources.
     if not incremental:

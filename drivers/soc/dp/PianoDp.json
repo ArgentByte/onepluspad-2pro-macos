@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang; Copyright © 2022 Qualcomm Innovation Center, Inc.; Copyright © 2023 Linaro Ltd.; Copyright © 2017 The Linux Foundation",
   "name": "PianoDp",
   "bundle": "com.unixnu.driver.PianoDp",
   "version": "1.0.0",

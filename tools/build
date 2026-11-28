@@ -114,7 +114,8 @@ def storage_version():
     # Both storage drivers consume shared headers. Update already-built collections
     # when local source changes, including headers newly introduced by a board fix.
     files = [REPO / 'tools/build-support/drivers.py', REPO / 'tools/build-support/collection.py',
-             REPO / 'kernel/config/desktop-kc-keep.txt']
+             REPO / 'kernel/config/desktop-kc-keep.txt', REPO / 'VERSION', REPO / 'tools/project_identity.py']
+    files += sorted((REPO / 'drivers').rglob('*.json'))
     for folder in ('drivers/common', 'drivers/soc/ufs'):
         files += sorted(f for f in (REPO / folder).rglob('*') if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp'))
     digest = hashlib.sha256()
@@ -525,6 +526,7 @@ def kernel_version():
     for path in [root / 'series', *sorted(root.rglob('*.patch'))]:
         state.update(path.read_bytes())
     state.update((REPO / 'tools/build-support/kernel.py').read_bytes())
+    state.update((REPO / 'VERSION').read_bytes())
     return state.hexdigest()
 
 

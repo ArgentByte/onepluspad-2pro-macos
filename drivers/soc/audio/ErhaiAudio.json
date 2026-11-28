@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang; Copyright © 2026 UniXNU contributors; Copyright © 2023 awinic Technology CO., LTD; Copyright © 2018–2021 The Linux Foundation; Copyright © 2022–2023 Qualcomm Innovation Center, Inc.; Copyright © 2023 Linaro Limited",
   "name": "ErhaiAudio",
   "bundle": "org.erhai.driver.ErhaiAudio",
   "version": "1.0.0",

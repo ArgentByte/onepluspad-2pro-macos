@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "PianoTorch",
   "bundle": "com.unixnu.driver.PianoTorch",
   "version": "1.0.0",

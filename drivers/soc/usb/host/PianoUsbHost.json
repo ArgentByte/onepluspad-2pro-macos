@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "PianoUsbHost",
   "bundle": "com.unixnu.driver.PianoUsbHost",
   "version": "1.0.0",

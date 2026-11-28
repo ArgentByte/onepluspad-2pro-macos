@@ -51,6 +51,12 @@ def desktop_recipe(output, recipe, work):
     def add(source, target, volume='Data', mode=0o644):
         files.append(dict(source=str(source), path=target, volume=volume, mode=mode))
 
+    identity = runpy.run_path(str(PROJECT / 'tools/project_identity.py'))
+    identity_root = work / 'identity'
+    for file in sorted(identity['stage'](identity_root).rglob('*')):
+        if file.is_file():
+            add(file, str(file.relative_to(identity_root)))
+
     wifi = output / 'wifi/install'
     entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
     for file, mode in entries:

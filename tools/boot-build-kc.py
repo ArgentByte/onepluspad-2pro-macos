@@ -3,6 +3,7 @@
 """Package a fileset KC and its board ADT for a temporary v2 boot."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import runpy
@@ -14,6 +15,8 @@ import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
+
+from project_identity import firmware
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "boards/erhai"
@@ -111,13 +114,16 @@ def split_boot_args(text):
 
 
 def write_identity_with_tail(src, dst, tail):
-    """Copy board.toml and inject /chosen/piano-boot-args under [adt.chosen.string]."""
+    """Copy board identity and inject firmware versions plus optional boot arguments."""
     text = src.read_text()
-    escaped = tail.replace("\\", "\\\\").replace('"', '\\"')
+    values = firmware()
+    if tail:
+        values['piano-boot-args'] = tail
     needle = "[adt.chosen.string]\n"
     if needle not in text:
         raise ValueError(f"missing {needle.strip()} section in {src}")
-    dst.write_text(text.replace(needle, f'{needle}piano-boot-args = "{escaped}"\n', 1))
+    injected = ''.join(f'{key} = {json.dumps(value)}\n' for key, value in values.items())
+    dst.write_text(text.replace(needle, needle + injected, 1))
 
 
 def main():
@@ -169,10 +175,8 @@ def main():
             command, boot_args_tail = split_boot_args(args.boot_args)
         except ValueError as err:
             parser.error(str(err))
-        identity_path = config_path
-        if boot_args_tail:
-            identity_path = work / "board-identity.toml"
-            write_identity_with_tail(config_path, identity_path, boot_args_tail)
+        identity_path = work / "board-identity.toml"
+        write_identity_with_tail(config_path, identity_path, boot_args_tail)
         (device / "board.toml").symlink_to(identity_path)
         (device / "dts/piano.dts").write_text(dts)
         (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")

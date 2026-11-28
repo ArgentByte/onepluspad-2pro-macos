@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "PianoWifiEthernet",
   "bundle": "com.unixnu.driver.PianoWifiEthernet",
   "version": "1.0.0",

@@ -95,3 +95,4 @@ sm8750/k27/0075-k27-user-va-47-bit.patch
 sm8750/k27/0076-k27-export-merged-piano-boot-args.patch
 local/0093-vm-bound-opt-in-shared-region-unnest-backtraces.patch
 local/0094-vm-share-native-fixed-key-auth-cache.patch
+local/0095-build-version-identity.patch

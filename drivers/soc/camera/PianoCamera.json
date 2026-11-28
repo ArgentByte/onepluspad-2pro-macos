@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang; Copyright © Qualcomm Innovation Center, Inc.; Copyright © 2015, 2018 MediaTek Inc.; Copyright © 2011–2015 The Linux Foundation; Copyright © 2016–2018 Linaro Ltd.",
   "name": "PianoCamera",
   "bundle": "com.unixnu.driver.PianoCamera",
   "version": "1.0.0",

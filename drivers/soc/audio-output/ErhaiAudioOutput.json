@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "ErhaiAudioOutput",
   "bundle": "org.erhai.driver.ErhaiAudioOutput",
   "version": "1.0.0",

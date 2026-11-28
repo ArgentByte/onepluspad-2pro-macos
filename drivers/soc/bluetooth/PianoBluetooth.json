@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang; Copyright © 2026 UniXNU contributors",
   "name": "PianoBluetooth",
   "bundle": "com.unixnu.driver.PianoBluetooth",
   "version": "1.0.0",

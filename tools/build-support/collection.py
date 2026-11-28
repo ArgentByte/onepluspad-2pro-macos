@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,27 @@ def readback(path, expected, codeless):
     print(f'{len(collection.entries)} entries and {len(segments)} private segments; all requested bundles present')
 
 
+def load_copyrights(specs, driver_root):
+    # Local descriptors own bundle attribution, including imported drivers whose
+    # code and link descriptors are staged separately from pinned sources.
+    metadata = {}
+    for path in driver_root.rglob('*.json'):
+        descriptor = json.loads(path.read_text())
+        if 'bundle' in descriptor:
+            metadata[descriptor['bundle']] = descriptor
+    copyrights = {}
+    for path in specs:
+        identifier = json.loads(path.read_text())['bundle']
+        try:
+            authors = metadata[identifier]['copyright']
+        except KeyError:
+            raise ValueError(f'{identifier}: missing copyright in local driver descriptor') from None
+        if not isinstance(authors, str):
+            raise ValueError(f'{identifier}: copyright must be a string')
+        copyrights[identifier] = {'copyright': authors}
+    return copyrights
+
+
 def main():
     native = INPUTS / 'native'
     persistent = sys.argv[1:] == ['--persistent-data']
@@ -52,6 +74,7 @@ def main():
     keep = KEEP.read_text().split()
     specs = [(Path('/build/persistent-kexts') if persistent and name == 'NativeUfs' else OBJECTS) /
              (name + '.json') for name in MODULES]
+    copyrights = load_copyrights(specs, Path('/project/drivers'))
     kernel = WORK / 'out/k27/kernel.macho'
     base = INPUTS / 'desktop_collection.bin'
     with tempfile.TemporaryDirectory(dir='/build') as temp:
@@ -71,6 +94,28 @@ def main():
         del bluetooth['patch_personalities']['com.apple.iokit.IOUSBHostFamily']
         specs[index] = staging / 'PianoBluetooth.json'
         specs[index].write_text(json.dumps(bluetooth))
+        # Stamp every locally linked descriptor, including codeless bundles.
+        identity = runpy.run_path('/project/tools/project_identity.py')
+        descriptors = [json.loads(path.read_text()) for path in specs]
+        identifiers = {spec['bundle'] for spec in descriptors}
+        for index, spec in enumerate(descriptors):
+            spec['copyright'] = copyrights[spec['bundle']]['copyright']
+            spec['version'] = identity['version']()
+            for dependency in spec.get('libraries', {}):
+                if dependency in identifiers:
+                    spec['libraries'][dependency] = identity['version']()
+            specs[index] = staging / (spec['name'] + '.json')
+            specs[index].write_text(json.dumps(spec))
+        # Add attribution before the linker sizes and serializes __PRELINK_INFO.
+        linker = builder / 'scripts/kc-build.py'
+        source = linker.read_text()
+        marker = "    plist['_PrelinkInfoDictionary'] = entries"
+        if source.count(marker) != 1:
+            raise ValueError('Unsupported KC metadata serializer')
+        source = source.replace(marker,
+            "    import runpy\n    runpy.run_path('/project/tools/project_identity.py')['kext_entries'](entries, "
+            + repr(copyrights) + ")\n" + marker)
+        linker.write_text(source)
         layout = staging / 'segments.json'
         subprocess.run(['python3', builder / 'k27/kc27-layout.py', normalized, kernel,
                         '--natives', OBJECTS], check=True)

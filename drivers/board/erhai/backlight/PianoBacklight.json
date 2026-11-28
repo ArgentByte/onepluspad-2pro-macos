@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "PianoBacklight",
   "bundle": "org.erhai.driver.Backlight",
   "version": "1.0.0",

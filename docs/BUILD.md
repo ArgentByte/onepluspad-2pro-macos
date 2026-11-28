@@ -200,3 +200,9 @@ Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存�
 ## 键盘盖
 
 桌面构建自动包含键盘盖驱动及其共享 ADSP 依赖。键盘盖自身的 MCU 固件保留在外设中，无须用户提取或另外刷写；ADSP 通用固件已随仓提供。升级已有 Data 时，按上面的内置扬声器固件说明安装同一组 ADSP 文件即可。驱动处理固件服务启动、键盘连接与控制应答，系统可直接使用键盘、媒体键、Caps 状态及基础触控板。
+
+## 版本标识
+
+项目版本从根目录 `VERSION` 读取，提交号在构建时读取 Git HEAD。XNU、KC、相机 App 和 Data 种子共用此来源。用户可通过 `ioreg`、`uname -v` 及 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 查版本；参见[系统版本与许可](SYSTEM-IDENTITY.md)。
+
+项目 bundle 的版权来自各驱动 JSON 描述文件的必填 `copyright` 字段；外部描述文件仍从钉住源码取得时，本地同名 JSON 只声明 bundle 元数据。相机使用 `APP_CONFIG` 中的同名字段。纯原创组件显式写空字符串，构建追加项目版权；缺字段或字段非字符串会失败。

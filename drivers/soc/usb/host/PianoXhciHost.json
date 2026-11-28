@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "PianoXhciHost",
   "bundle": "com.unixnu.driver.PianoXhciHost",
   "version": "1.0.0",

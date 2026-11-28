@@ -1,4 +1,5 @@
 {
+  "copyright": "Copyright © 2026 Leo Zhang",
   "name": "PianoWifi",
   "bundle": "com.unixnu.driver.PianoWifi",
   "version": "1.0.0",
