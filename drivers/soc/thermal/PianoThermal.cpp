@@ -30,12 +30,12 @@ int reboot_kernel(int howto, char *message);
 namespace {
 // Configuration is atomic; only the workloop owns the SCMI channel.
 // 0 restores the boot level, 1 fixes the requested kHz, 2 follows busiest-core load.
-int cpuMode=2, fixed0=0, fixed1=0, cap0=0, cap1=0;
+int cpuMode=2, fixed0=0, fixed1=0, cap0=0, cap1=0, allClusters=1;
 int config SYSCTL_HANDLER_ARGS {
     int value=__atomic_load_n(static_cast<int *>(arg1),__ATOMIC_RELAXED);
     int error=sysctl_handle_int(oidp,&value,0,req);
     if (error || !req->newptr) return error;
-    if (value<0 || (arg1==&cpuMode && value>2)) return EINVAL;
+    if (value<0 || (arg1==&cpuMode && value>2) || (arg1==&allClusters && value>1)) return EINVAL;
     __atomic_store_n(static_cast<int *>(arg1),value,__ATOMIC_RELAXED);
     return 0;
 }
@@ -43,13 +43,15 @@ SYSCTL_NODE_MANUAL(_kern, OID_AUTO, erhai_cpu, CTLFLAG_RW, 0, "CPU frequency pol
 #define CPU_CTL(name, ptr, description) \
     SYSCTL_OID_MANUAL(_kern_erhai_cpu, OID_AUTO, name, CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED, ptr, 0, config, "I", description)
 CPU_CTL(mode,&cpuMode,"0 boot, 1 fixed, 2 load governor");
+CPU_CTL(all_clusters,&allClusters,"Allow utility/background thread groups on all CPU clusters");
 CPU_CTL(fixed0_khz,&fixed0,"Domain 0 fixed kHz; 0 firmware maximum");
 CPU_CTL(fixed1_khz,&fixed1,"Domain 1 fixed kHz; 0 firmware maximum");
 CPU_CTL(cap0_khz,&cap0,"Domain 0 ceiling; 0 firmware maximum");
 CPU_CTL(cap1_khz,&cap1,"Domain 1 ceiling; 0 firmware maximum");
 struct sysctl_oid *controls[]={&sysctl__kern_erhai_cpu,&sysctl__kern_erhai_cpu_mode,
     &sysctl__kern_erhai_cpu_fixed0_khz,&sysctl__kern_erhai_cpu_fixed1_khz,
-    &sysctl__kern_erhai_cpu_cap0_khz,&sysctl__kern_erhai_cpu_cap1_khz};
+    &sysctl__kern_erhai_cpu_cap0_khz,&sysctl__kern_erhai_cpu_cap1_khz,
+    &sysctl__kern_erhai_cpu_all_clusters};
 uint64_t nowUs(void *) {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -101,6 +103,9 @@ class PianoThermal : public IOService {
     int saved[2]={-1,-1}, applied[2]={-1,-1};
     struct Load { uint32_t ticks[CPU_STATE_MAX]{}; bool valid=false; } loads[64];
     unsigned busy[2]{}, sampleMs=100;
+    uint64_t boostSamples[2]{};
+    int appliedClassPolicy=-1;
+    void applyClassPolicy();
     void readLoad();
     unsigned active[3]{}, gpuKhz=0, xoStage=0;
     bool parked=false, halting=false, attached=false;
@@ -144,6 +149,13 @@ void PianoThermal::initScmi() {
             for (unsigned i=0;i<domains[d].count;++i) levels[i]=domains[d].levels[i].khz;
             setProperty(name,levels,domains[d].count*sizeof(uint32_t));
         }
+        if (domains[d].count) {
+            char name[48];
+            snprintf(name,sizeof(name),"cpu%u-max-khz",d);
+            setProperty(name,domains[d].levels[domains[d].count-1].khz,32);
+            snprintf(name,sizeof(name),"cpu%u-can-set",d);
+            setProperty(name,domains[d].canSet);
+        }
         IOLog("PianoThermal: SCMI domain %u levels %u status %d\n",d,domains[d].count,r);
     }
 }
@@ -160,6 +172,19 @@ void PianoThermal::initAdc() {
     if (adc.survey(survey)!=Err::none) return;
     adc.enableWrites();
     adcReady=true;
+}
+
+void PianoThermal::applyClassPolicy() {
+    const int value=__atomic_load_n(&allClusters,__ATOMIC_RELAXED);
+    if (value==appliedClassPolicy) return;
+    // The native platform supplies no Apple performance controller. AMP's
+    // static default otherwise confines utility/background work to E cores,
+    // even with a runnable queue and idle P cores (processor.c).
+    // Follow the thread group's recommendation; QoS priorities stay in force.
+    sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_UTILITY,value!=0);
+    sched_perfcontrol_inherit_recommendation_from_tg(PERFCONTROL_CLASS_BACKGROUND,value!=0);
+    appliedClassPolicy=value;
+    setProperty("all-clusters",value!=0);
 }
 
 void PianoThermal::readLoad() {
@@ -209,6 +234,9 @@ void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
     if (cap) { unsigned ceiling=scmi::fastestAtMost(dom,cap); if (target>ceiling) target=ceiling; }
     if (pressure==2) target=0;
     else if (pressure==1 && target) --target;
+    char name[48];
+    snprintf(name,sizeof(name),"cpu%u-target-khz",d); setProperty(name,dom.levels[target].khz,32);
+    snprintf(name,sizeof(name),"cpu%u-thermal-pressure",d); setProperty(name,pressure,32);
     if (dom.canSet && (current<0 || target!=unsigned(current))) {
         status=scmi::levelSet(channel,dom,d,target);
         if (!status) applied[d]=target;
@@ -216,7 +244,8 @@ void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
         if (!status) status=scmi::levelGet(channel,dom,d,current);
     }
     if (!status && current<0) status=-2;
-    char name[48];
+    if (!status && current==int(dom.count-1) && busy[d]>=900) ++boostSamples[d];
+    snprintf(name,sizeof(name),"cpu%u-boost-samples",d); setProperty(name,boostSamples[d],64);
     snprintf(name,sizeof(name),"cpu%u-current-khz",d);
     if (!status && current>=0) setProperty(name,dom.levels[current].khz,32);
     else removeProperty(name);
@@ -226,6 +255,7 @@ void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
 
 void PianoThermal::poll() {
     const bool log=!(polls++%600);
+    applyClassPolicy();
     readLoad();
     bool critical=false;
     for (unsigned c=0; c<4; ++c) {
@@ -323,6 +353,7 @@ bool PianoThermal::start(IOService *provider) {
     if (!attached || !shutdownCall) { cleanup(); return false; }
     for (auto *oid:controls) sysctl_register_oid(oid);
     initScmi();
+    applyClassPolicy();
     initAdc();
     IOLog("PianoThermal: XO conversion %s\n",adcReady?"available":"unavailable");
     timer->setTimeoutMS(1);
