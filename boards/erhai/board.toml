@@ -316,7 +316,7 @@ hall_gpio = 97
 # GPIO_ACTIVE_LOW in the Linux board description: raw 1 is open.
 hall_active_low = true
 # Off until the open reading is confirmed on the device; then on by default.
-lid_enabled = false
+lid_enabled = true
 kbd_gpio = 96
 
 [video]
