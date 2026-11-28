@@ -19,8 +19,11 @@ SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 # loginwindow keeps the password delay after display sleep or the screen saver as the keybag grace
 # period. Without a keybag it derives the delay from com.apple.screensaver askForPassword on each
 # lock request while its oneTimeSSMigrationComplete default reads false, else it uses 0 (immediate).
+# ManagedClient rebuilds /Library/Managed Preferences from directory MCX settings at startup and login,
+# so the forced false lives in the local directory: on the "guest" computer record, which applies to a
+# machine without a record of its own, and on the account.
 SCREEN_LOCK = 'Library/Preferences/com.apple.screensaver.plist'
-LOCK_MIGRATION = 'Library/Managed Preferences/com.apple.loginwindow.plist'
+COMPUTERS = 'private/var/db/dslocal/nodes/Default/computers'
 SCREEN_SAVER = 'file:///System/Library/Screen%20Savers/FloatingMessage.saver'
 SKIP_PANES = (
     'Accessibility AdditionalPrivacySettings Appearance AppleID AppStore Biometric Diagnostics '
@@ -70,9 +73,20 @@ def still_wallpaper(home, uid, login_ids, built):
         yield directory + '/Metadata.plist', plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
 
 
+def forced(domain, values):
+    """Directory MCX that ManagedClient composites into forced (managed) preferences."""
+    settings = {'mcx_application_data': {domain: {'Forced': [{'mcx_preference_settings': values}]}}}
+    return {'mcx_settings': [plistlib.dumps(settings).decode()],
+            'mcx_flags': [plistlib.dumps({'has_mcx_settings': True}).decode()]}
+
+
+UNLOCKED_WAKE = forced('com.apple.loginwindow', {'oneTimeSSMigrationComplete': False})
+
+
 def unlocked_wake(home, uid):
     """With a password-less boot, wake to the desktop; locking from the menu still asks for the password."""
-    yield LOCK_MIGRATION, plistlib.dumps({'oneTimeSSMigrationComplete': False}, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
+    guest = dict(name=['guest'], generateduid=[str(uuid.uuid4()).upper()], **UNLOCKED_WAKE)
+    yield COMPUTERS + '/guest.plist', plistlib.dumps(guest, fmt=plistlib.FMT_BINARY), 0o600, 0, 0
     # The machine default; an administrator can set askForPassword and askForPasswordDelay here.
     yield SCREEN_LOCK, plistlib.dumps({'askForPassword': 0}, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
     # Replace the user template copy (askForPassword 1, askForPasswordDelay 300) so the machine default
@@ -149,6 +163,8 @@ def files(settings, originals):
                   shell=['/bin/zsh'], generateduid=[str(uuid.uuid4()).upper()], passwd=['********'],
                   authentication_authority=[';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'],
                   ShadowHashData=[shadow])
+    if settings.get('auto_login'):
+        record.update(UNLOCKED_WAKE)
     yield updated(f'{USERS}/{name}.plist', record, 0o600)
     # The only account is an administrator, as the first account Setup Assistant creates on a Mac;
     # without it nobody can approve installs or locked System Settings panes.

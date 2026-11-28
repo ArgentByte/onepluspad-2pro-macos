@@ -15,6 +15,8 @@ import seed_settings as seed
 HOME = 'Users/erhai'
 INDEX = HOME + '/Library/Application Support/com.apple.wallpaper/Store/Index.plist'
 USER_SAVER = HOME + '/Library/Preferences/com.apple.screensaver.plist'
+GUEST = 'private/var/db/dslocal/nodes/Default/computers/guest.plist'
+ACCOUNT = 'private/var/db/dslocal/nodes/Default/users/erhai.plist'
 
 
 def seeded(**settings):
@@ -51,9 +53,22 @@ class WallpaperStore(unittest.TestCase):
 
 
 class ScreenLock(unittest.TestCase):
+    def assertForcesMigrationOff(self, record):
+        flags, = record['mcx_flags']
+        self.assertEqual(plistlib.loads(flags.encode()), {'has_mcx_settings': True})
+        settings, = record['mcx_settings']
+        self.assertTrue(settings.startswith('<?xml'))
+        forced = plistlib.loads(settings.encode())['mcx_application_data']['com.apple.loginwindow']['Forced']
+        self.assertEqual(forced, [{'mcx_preference_settings': {'oneTimeSSMigrationComplete': False}}])
+
     def test_password_less_boot_wakes_unlocked(self):
         entries = seeded(auto_login=True)
-        self.assertEqual(entries[seed.LOCK_MIGRATION], ({'oneTimeSSMigrationComplete': False}, 0o644, 0, 0))
+        guest, mode, uid, gid = entries[GUEST]
+        self.assertEqual((mode, uid, gid), (0o600, 0, 0))
+        self.assertEqual(guest['name'], ['guest'])
+        self.assertForcesMigrationOff(guest)
+        self.assertForcesMigrationOff(entries[ACCOUNT][0])
+        self.assertFalse(any(path.startswith('Library/Managed Preferences/com.apple.loginwindow') for path in entries))
         default, mode, uid, gid = entries[seed.SCREEN_LOCK]
         self.assertEqual((mode, uid, gid), (0o644, 0, 0))
         self.assertIs(type(default['askForPassword']), int)
@@ -64,8 +79,9 @@ class ScreenLock(unittest.TestCase):
 
     def test_password_boot_keeps_system_lock(self):
         entries = seeded(auto_login=False)
-        for path in (seed.LOCK_MIGRATION, seed.SCREEN_LOCK, USER_SAVER):
+        for path in (GUEST, seed.SCREEN_LOCK, USER_SAVER):
             self.assertNotIn(path, entries)
+        self.assertFalse({'mcx_settings', 'mcx_flags'} & set(entries[ACCOUNT][0]))
         self.assertIn(INDEX, entries)
 
 
