@@ -47,7 +47,9 @@ DESKTOP_DISABLED = (
 
 
 def still_wallpaper(home, uid, login_ids, built):
-    stock = {'relative': 'file:///System/Library/CoreServices/DefaultDesktop.heic'}
+    # DefaultDesktop.heic links to DefaultAerial.heic, the still of an aerial video that the lock screen
+    # then plays (software HEVC decoding, 2-4 cores). Mac Blue is a plain picture.
+    stock = {'relative': 'file:///System/Library/Desktop%20Pictures/Mac%20Blue.heic'}
     config = plistlib.dumps({'type': 'imageFile', 'url': stock}, fmt=plistlib.FMT_BINARY)
     choice = {'Provider': 'com.apple.wallpaper.choice.image', 'Files': [stock], 'Configuration': config}
     # An image cannot be a screen saver, so WallpaperAgent would fall back to the default aerial video
