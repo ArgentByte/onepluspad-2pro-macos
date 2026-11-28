@@ -659,13 +659,16 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
 
 
 def volatile_data_mib(memory_map):
-    """RAM budget for a volatile Data volume: a quarter of the memory the firmware grants macOS.
+    """RAM budget for a volatile Data volume: a quarter of the granted memory, at most 1536 MiB.
 
-    A desktop session writes 1.5-1.8 GiB to Data in its first minutes (first-boot caches and the
-    user home); a 1 GiB budget filled within 50 s and every later write failed (2026-11-28).
-    The kernel's former 2 GiB ceiling is gone with k27 0065."""
+    A desktop session writes 1.5-1.8 GiB to Data in its first ten minutes (first-boot caches, the user
+    home, the Spotlight index); a 1 GiB budget filled within 50 s and every later write failed. The
+    volatile pool holds its pages in kernel-mapped chunks from kmem's data range, about 2.6 GiB with
+    the 13 GiB window: past about 2 GiB held, other kernel mappings failed (decmpfs ubc_upl_map
+    KERN_NO_SPACE, so compressed system files could not be read; 2026-11-29). 1536 MiB keeps the
+    chunks below that; a RAM session of about 15 minutes fits."""
     granted = json.loads(memory_map.read_text())['granted']
-    return sum(end - start for start, end in granted) // 4 // 2**20
+    return min(sum(end - start for start, end in granted) // 4 // 2**20, 1536)
 
 
 def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None):
