@@ -1,0 +1,135 @@
+From: yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
+Subject: [PATCH] vm: share authenticated cache mappings with fixed native PAC keys
+SPDX-License-Identifier: APSL-2.0
+
+Native generic ARM64 does not switch user PAC keys at context switch. Keep
+AUTH fixups in the shared pager using the existing hardware key, instead of
+remapping identical signed pages into every task and destroying pmap nesting.
+Diversified/paravirtualized PAC platforms retain their per-task auth pagers.
+Counters distinguish private auth remaps from ordinary copy-on-write unnests.
+
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -79,6 +79,18 @@
+ #include <arm/cpu_data_internal.h>
+ #include <arm/misc_protos.h>
+ #endif
++
++/* Native generic ARM64 keeps one hardware user PAC key set (cswitch.s).
++ * Its JOP IDs do not select different keys. Sign AUTH mappings once in the
++ * shared map, retaining both PAC fixups and copy-on-write protection. */
++#if defined(BCM2837) && !XNU_VM_GUEST && !HAS_PARAVIRTUALIZED_PAC
++#define SHARED_REGION_COMMON_AUTH 1
++#else
++#define SHARED_REGION_COMMON_AUTH 0
++#endif
++
++uint64_t shared_region_auth_remaps;
++uint64_t shared_region_common_auth_mappings;
+ 
+ /*
+  * the following codes are used in the  subclass
+@@ -1348,6 +1360,7 @@
+ 		    tmp_entry->used_for_tpro &&
+ 		    task_has_tpro(task));
+ 
++		__atomic_fetch_add(&shared_region_auth_remaps, 1, __ATOMIC_RELAXED);
+ 		map_addr = si->si_slid_address;
+ 		kr = mach_vm_map_kernel(task->map,
+ 		    vm_sanitize_wrap_addr_ref(&map_addr),
+@@ -2038,7 +2051,8 @@
+ 	 * need to allocate storage needed for any sr_auth_sections
+ 	 */
+ 	for (i = 0; i < mappings_to_slide_cnt; ++i) {
+-		if (shared_region->sr_cpu_type == CPU_TYPE_ARM64 &&
++		if (!SHARED_REGION_COMMON_AUTH &&
++		    shared_region->sr_cpu_type == CPU_TYPE_ARM64 &&
+ 		    shared_region->sr_cpu_subtype == CPU_SUBTYPE_ARM64E &&
+ 		    !(mappings_to_slide[i]->sms_max_prot & VM_PROT_NOAUTH)) {
+ 			++shared_region->sr_num_auth_section;
+@@ -2697,12 +2711,13 @@
+ 	if (sr->sr_cpu_type == CPU_TYPE_ARM64 &&
+ 	    sr->sr_cpu_subtype == CPU_SUBTYPE_ARM64E &&
+ 	    !(prot & VM_PROT_NOAUTH)) {
++		si->si_ptrauth = TRUE;
++#if !SHARED_REGION_COMMON_AUTH
+ 		if (sr->sr_next_auth_section == sr->sr_num_auth_section) {
+ 			printf("Too many auth/private sections for shared region!!\n");
+ 			kr = KERN_INVALID_ARGUMENT;
+ 			goto done;
+ 		}
+-		si->si_ptrauth = TRUE;
+ 		sr->sr_auth_section[sr->sr_next_auth_section++] = si;
+ 		/*
+ 		 * Remember the shared region, since that's where we'll
+@@ -2712,9 +2727,11 @@
+ 		si->si_shared_region = sr;
+ 		kr = KERN_SUCCESS;
+ 		goto done;
++#endif
++	} else {
++		si->si_ptrauth = FALSE;
+ 	}
+ 	si->si_shared_region = NULL;
+-	si->si_ptrauth = FALSE;
+ #endif /* __has_feature(ptrauth_calls) */
+ 
+ 	/*
+@@ -2739,7 +2756,11 @@
+ 	 */
+ 
+ 	/* create a "shared_region" sliding pager */
+-	sr_pager = shared_region_pager_setup(VME_OBJECT(tmp_entry), VME_OFFSET(tmp_entry), si, 0);
++	uint64_t pager_jop_key = 0;
++#if SHARED_REGION_COMMON_AUTH && __has_feature(ptrauth_calls)
++	pager_jop_key = si->si_ptrauth ? ml_default_jop_pid() : 0;
++#endif
++	sr_pager = shared_region_pager_setup(VME_OBJECT(tmp_entry), VME_OFFSET(tmp_entry), si, pager_jop_key);
+ 	if (sr_pager == MEMORY_OBJECT_NULL) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto done;
+@@ -2783,6 +2804,11 @@
+ 	    (uint64_t) tmp_entry->vme_start,
+ 	    tmp_entry);
+ 
++#if SHARED_REGION_COMMON_AUTH && __has_feature(ptrauth_calls)
++	if (si->si_ptrauth) {
++		__atomic_fetch_add(&shared_region_common_auth_mappings, 1, __ATOMIC_RELAXED);
++	}
++#endif
+ 	/* success! */
+ 	kr = KERN_SUCCESS;
+ 
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -744,6 +744,17 @@
+  * 3+	- unthrottled logging of all unnesting events
+  */
+ int shared_region_unnest_logging = 1;
++static uint64_t shared_region_unnest_events, shared_region_unnest_unexpected;
++extern uint64_t shared_region_auth_remaps, shared_region_common_auth_mappings;
++SYSCTL_QUAD(_vm, OID_AUTO, shared_region_unnest_events, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &shared_region_unnest_events, "Shared region pmap unnest operations");
++SYSCTL_QUAD(_vm, OID_AUTO, shared_region_unnest_unexpected, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &shared_region_unnest_unexpected, "Unnests below the first writable mapping");
++SYSCTL_QUAD(_vm, OID_AUTO, shared_region_auth_remaps, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &shared_region_auth_remaps, "Per-task authenticated cache remaps");
++SYSCTL_QUAD(_vm, OID_AUTO, shared_region_common_auth_mappings, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &shared_region_common_auth_mappings, "Authenticated mappings signed in the shared map");
++
+ 
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
+     &shared_region_unnest_logging, 0, "");
+@@ -821,6 +832,10 @@
+ {
+ 	struct timeval  tv;
+ 
++	__atomic_fetch_add(&shared_region_unnest_events, 1, __ATOMIC_RELAXED);
++	if (s < lowest_unnestable_addr) {
++		__atomic_fetch_add(&shared_region_unnest_unexpected, 1, __ATOMIC_RELAXED);
++	}
+ 	if (shared_region_unnest_logging == 0) {
+ 		return;
+ 	}
