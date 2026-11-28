@@ -16,7 +16,7 @@ from dataclasses import asdict, replace
 
 from layout import CFG, GIB, SECTOR, TYPES, Partition, Table, commands, need, parse, plan, show, validate
 from sparse import encode, empty_overlay, logical_size
-from transport import Fastboot, Serial, quote
+from transport import Fastboot, Serial, preflight, quote
 
 TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
 
@@ -62,6 +62,8 @@ class Installer:
         if not self.args.installer_image:
             self.verify_files(['installer'])
         image = self.args.installer_image or self.file('installer')
+        if self.channel is None:
+            preflight()
         self.fb.run('boot', image)
         if self.channel is None:
             self.channel = Serial(self.args.port)

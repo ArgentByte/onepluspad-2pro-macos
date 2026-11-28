@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Lets the logged-in user open the RAM installer's USB serial port without root.
+# The product string is set by boot/installer/init.
+SUBSYSTEM=="tty", ATTRS{product}=="Erhai RAM installer", MODE="0660", GROUP="plugdev", TAG+="uaccess"

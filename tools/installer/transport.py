@@ -2,18 +2,41 @@
 """POSIX USB ACM transport; Python standard library only, Linux and macOS."""
 import base64
 import glob
+import grp
 import os
 from pathlib import Path
 import select
 import shlex
 import subprocess
+import sys
 import termios
 import time
 import tty
 
 
+RULE = '70-onepluspad-2pro-macos-installer.rules'
+RULE_DIRS = ('/etc/udev/rules.d', '/usr/lib/udev/rules.d', '/lib/udev/rules.d')
+ACCESS_HELP = ('This user cannot open the installer USB serial port. Install the udev rule once, then retry:\n'
+               f'  sudo install -m 644 tools/installer/{RULE} /etc/udev/rules.d/\n'
+               '  sudo udevadm control --reload')
+
+
 def quote(value):
     return shlex.quote(str(value))
+
+
+def preflight():
+    """Stop before booting the tablet when a Linux user would be refused the serial port."""
+    if sys.platform != 'linux' or os.geteuid() == 0:
+        return
+    if any(Path(d, RULE).exists() for d in RULE_DIRS):
+        return
+    try:
+        dialout = grp.getgrnam('dialout').gr_gid
+    except KeyError:
+        return
+    if dialout not in os.getgroups():
+        raise PermissionError(ACCESS_HELP)
 
 
 class Serial:
@@ -29,7 +52,10 @@ class Serial:
             if time.monotonic() >= deadline:
                 raise TimeoutError('Installer USB serial did not appear')
             time.sleep(1)
-        self.fd = os.open(paths[0], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            self.fd = os.open(paths[0], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except PermissionError:
+            raise PermissionError(ACCESS_HELP) from None
         tty.setraw(self.fd)
         settings = termios.tcgetattr(self.fd)
         settings[4] = settings[5] = termios.B115200

@@ -3,7 +3,7 @@
 
 [中文](INSTALL.md)
 
-`tools/install` supports an unlocked OnePlus Pad 2 Pro (OPD2413, 512 GB, active slot A) without Ubuntu preinstalled. The installation host runs Linux or macOS with Python 3.11+, fastboot and permission to access USB serial devices. Generate the local bundle following [BUILD](BUILD.en.md#standalone-installer-and-bundle). It contains Apple inputs and may contain device calibration; do not distribute it publicly. Start with the tablet in bootloader fastboot, not fastbootd.
+`tools/install` supports an unlocked OnePlus Pad 2 Pro (OPD2413, 512 GB, active slot A) without Ubuntu preinstalled. The installation host runs Linux or macOS with Python 3.11+, fastboot and permission to access USB serial devices (on Linux, install the udev rule once: `sudo install -m 644 tools/installer/70-onepluspad-2pro-macos-installer.rules /etc/udev/rules.d/ && sudo udevadm control --reload`; without it the tool stops before booting the tablet). Generate the local bundle following [BUILD](BUILD.en.md#standalone-installer-and-bundle). It contains Apple inputs and may contain device calibration; do not distribute it publicly. Start with the tablet in bootloader fastboot, not fastbootd.
 
 ## 1. Read-only preview and backups
 
