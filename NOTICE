@@ -33,6 +33,9 @@ UniXNU-xiaomipad8pro (Leo Zhang), revision 2438556, BSD-2-Clause-Patent
   image/seed_settings.py follows the image-choice plist layout documented by
   tooling/k27/still-wallpaper.py and the native desktop job selection in
   tooling/k27/build-desktop-images.sh. Both are adapted for the RAM Data seed.
+  userland/usb-shell/build.py builds tooling/native/pianousb-shell from this
+  revision and adds the ERHAI_USB_SHELL_READY transport readiness banner.
+  The launch daemon and shell source retain their upstream licences.
 
 UniXNU contributors, revision 8542980, BSD-2-Clause-Patent
   image/seed_settings.py uses the Setup Assistant pane identifiers from

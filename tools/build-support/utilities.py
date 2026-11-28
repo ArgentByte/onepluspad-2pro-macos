@@ -7,11 +7,12 @@ import runpy
 import subprocess
 import sys
 import tarfile
+import tomllib
 
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/piano-torch', 'usr/local/bin/erhai-pen',
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
-            'usr/local/bin/erhai-bench')
+            'usr/local/bin/erhai-bench', 'usr/local/libexec/pianousb-shell')
 
 
 def install_entries(directory):
@@ -43,11 +44,19 @@ def _container_compile():
                         'com.unixnu.' + name, binary], check=True)
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'userland/usb-shell/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
 
 
 def artifacts(output, inputs, build):
     work = output / 'utilities'
     work.mkdir(exist_ok=True)
+    native = output / 'driver-inputs/native'
+    if not native.is_dir():
+        native.parent.mkdir(exist_ok=True)
+        lock = tomllib.loads((PROJECT / 'pins/kernel.lock.toml').read_text())
+        pin = next(o for o in lock['origin'] if o['name'] == 'native')
+        build['checkout']('native', pin, inputs, native)
     signer = output / 'graphics-tools/rcodesign'
     if not signer.is_file():
         signer.parent.mkdir(exist_ok=True)
