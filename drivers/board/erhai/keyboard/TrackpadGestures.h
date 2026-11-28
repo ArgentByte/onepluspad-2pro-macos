@@ -6,7 +6,7 @@ namespace erhaiwire {
 // in the cover's 23 counts/mm coordinate space, not hardware limits.
 struct TrackpadGestures {
     PointerState pointer{};
-    struct Output { uint8_t mouse[7]{}; bool send=false; uint8_t click=0,key=0,modifier=0; };
+    struct Output { uint8_t mouse[7]{}; bool send=false,valid=true; uint8_t click=0,key=0,modifier=0; };
     unsigned count=0,peak=0,mask=0,mode=0;
     int startX=0,startY=0,startSpan=0,lastSpan=0,carry=0;
     uint64_t began=0,lastTap=0;
@@ -17,15 +17,10 @@ struct TrackpadGestures {
     Output update(const uint8_t *data,unsigned length,uint64_t now,bool enabled=true) {
         Output out;
         if(length<2 || data[length-2]>5 || 5u*data[length-2]+2>length) {
-            release();out.send=true;return out;
+            release();out.send=true;out.valid=false;return out;
         }
-        // Validate IDs before the incremental contact decoder mutates its state.
-        unsigned seen=0;
-        for(unsigned i=0;i<data[length-2];++i){
-            unsigned id=data[i*5]>>4;
-            if(id>=5 || (seen&(1u<<id))){release();out.send=true;return out;}
-            seen|=1u<<id;
-        }
+        // Match the Linux incremental decoder: ignore out-of-range slots and
+        // apply repeated IDs in wire order; neither invalidates other contacts.
         const bool wasDrag=drag;
         out.send=pointer.update(data,length,out.mouse);
         const uint8_t wheel=out.mouse[5],pan=out.mouse[6];

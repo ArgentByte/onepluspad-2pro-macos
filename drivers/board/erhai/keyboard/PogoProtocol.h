@@ -29,6 +29,7 @@ inline unsigned little16(const uint8_t *p) { return p[0]|unsigned(p[1])<<8; }
 struct Parser {
     uint8_t frame[265];
     unsigned used,sync,crcErrors,badTail;
+    unsigned touchHeaders,touchCrcErrors,touchBadTail;
     void reset() { used=sync=0; }
     bool push(uint8_t b) {
         if(!used) {
@@ -37,10 +38,12 @@ struct Parser {
             sync=0; return false;
         }
         frame[used++]=b;
+        const bool touch=used>=5 && frame[1]==cover && frame[2]==host && frame[3]==3;
+        if(used==5 && touch)++touchHeaders;
         if(used<5 || used<10u+frame[4]) return false;
         const unsigned n=5+frame[4]; used=0;
-        if(frame[n+2]!=0xfe || frame[n+3]!=0xaa || frame[n+4]!=0xaa) { ++badTail; return false; }
-        if(crc16(frame,n)!=(unsigned(frame[n])<<8|frame[n+1])) { ++crcErrors; return false; }
+        if(frame[n+2]!=0xfe || frame[n+3]!=0xaa || frame[n+4]!=0xaa) { ++badTail; if(touch)++touchBadTail; return false; }
+        if(crc16(frame,n)!=(unsigned(frame[n])<<8|frame[n+1])) { ++crcErrors; if(touch)++touchCrcErrors; return false; }
         return true;
     }
 };

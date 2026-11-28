@@ -61,6 +61,8 @@ struct Session {
     bool synced,heartbeat,restarted,online,capsSeen;
     unsigned frames,syncs,heartbeats,keyPackets,touchPackets,reports,echoes,replies,attachments;
     unsigned rxBytes,failedReports,ledEchoes,ledFailures,powerCycles;
+    unsigned touchOffline,touchRejected,touchSuppressed,pointerReports,pointerMotionReports,pointerFailures,pointerMissing;
+    uint8_t rejectedTouch[255]; unsigned rejectedTouchLength;
     unsigned hostFrames,unmatchedHost,passthroughFrames,versionFrames,generalFrames,awakeFrames,otherFrames,txAttempts,txCompleted;
     ControlReceipt control[6];
     unsigned receipts, publishedReceipts, lastCommand;
@@ -143,6 +145,18 @@ void counts() {
     count("ControlTXFailures",session.controlTxFailures);count("ControlEchoTimeouts",session.controlEchoTimeouts);
     count("ControlReplyTimeouts",session.controlReplyTimeouts);
     count("CommandEchoes",session.echoes);count("CommandReplies",session.replies);count("KeyboardReports",session.keyPackets);
+    count("TouchpadHeaders",session.parser.touchHeaders);
+    count("TouchpadCrcErrors",session.parser.touchCrcErrors);count("TouchpadBadTrailers",session.parser.touchBadTail);
+    count("TouchpadOfflineFrames",session.touchOffline);count("TouchpadRejectedFrames",session.touchRejected);
+    count("TouchpadSuppressedFrames",session.touchSuppressed);
+    count("PointerMotionReports",session.pointerMotionReports);
+    count("PointerHIDReports",session.pointerReports);count("PointerHIDFailures",session.pointerFailures);
+    count("PointerHIDMissing",session.pointerMissing);
+    session.owner->setProperty("PointerHIDPublished",devices[1]?kOSBooleanTrue:kOSBooleanFalse);
+    auto *opened=devices[1]?devices[1]->copyProperty("DeviceOpenedByEventSystem"):nullptr;
+    session.owner->setProperty("PointerOpenedByEventSystem",opened?opened:kOSBooleanFalse);
+    if(opened)opened->release();
+    if(session.touchRejected)session.owner->setProperty("TouchpadLastRejectedPayload",session.rejectedTouch,session.rejectedTouchLength);
     count("TouchpadReports",session.touchPackets);count("DeliveredHIDReports",session.reports);
     count("CapsLedEchoes",session.ledEchoes);count("CapsLedFailures",session.ledFailures);
     count("FailedHIDReports",session.failedReports);count("UARTInterrupts",erhaiuart::irqCount());
@@ -176,10 +190,15 @@ void counts() {
     }
 }
 void deliver(unsigned which,const uint8_t *data,unsigned length) {
-    if(!devices[which])return;
+    if(!devices[which]){if(which==1)++session.pointerMissing;return;}
     auto *r=IOBufferMemoryDescriptor::withBytes(data,length,kIODirectionNone);
-    if(r && devices[which]->handleReport(r)==kIOReturnSuccess)++session.reports;
-    else ++session.failedReports;
+    if(r && devices[which]->handleReport(r)==kIOReturnSuccess){
+        ++session.reports;
+        if(which==1){
+            ++session.pointerReports;
+            if(length==7 && (data[1] || data[2] || data[3] || data[4]))++session.pointerMotionReports;
+        }
+    } else {++session.failedReports;if(which==1)++session.pointerFailures;}
     if(r)r->release();
 }
 void sendKeys() {
@@ -276,12 +295,16 @@ void frame(const uint8_t *f) {
         }
         return;
     }
-    if(!session.online)return;
+    if(!session.online){if(cmd==3)++session.touchOffline;return;}
     if(cmd==1 && n>=8){++session.keyPackets;session.keys.keyboard(d);sendKeys();}
     else if(cmd==2 && n>=4){++session.keyPackets;session.keys.consumer(d);sendKeys();}
     else if(cmd==3){
         ++session.touchPackets;
         auto out=session.gestures.update(d,n,erhaiuart::milliseconds(),__atomic_load_n(&gesturesWanted,__ATOMIC_ACQUIRE));
+        if(!out.valid){
+            ++session.touchRejected;session.rejectedTouchLength=n;
+            memcpy(session.rejectedTouch,d,n);
+        } else if(!out.send && !out.click && !out.key && !out.modifier)++session.touchSuppressed;
         uint8_t keys[9],media[5];session.keys.reports(keys,media);
         uint8_t injected[9];memcpy(injected,keys,sizeof(keys));
         injected[1]|=out.modifier;
