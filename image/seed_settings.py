@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import re
 import struct
+import tomllib
 import uuid
 import zlib
 
@@ -134,6 +135,9 @@ def files(settings, originals):
         })
     if settings.get('skip_setup', bool(settings.get('user'))):
         yield 'private/var/db/.AppleSetupDone', b'', 0o644, 0, 0
+        board = tomllib.loads((Path(__file__).resolve().parents[1] / 'boards/erhai/board.toml').read_text())
+        yield updated('Library/Preferences/com.apple.keyboardtype.plist',
+                      {'keyboardtype': dict(board['desktop']['keyboard_types'])})
         yield updated(SETUP, {'SkipSetupItems': SKIP_PANES})
     name = settings.get('user')
     if not name:
