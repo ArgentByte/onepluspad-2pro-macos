@@ -298,9 +298,77 @@ static void traceFramework(pid_t pid)
     fprintf(stderr, "METAL-PROBE fs_usage pid=%d matches=%u wait_status=%d\n", pid, matches, status);
 }
 
+// gpu-hang: a compute job that never ends, so the kernel's hang watchdog restarts the GPU with this process as the culprit and the
+// jobs other processes have in flight (the window server's) as victims. Then this process's own device must serve again: a recovered
+// Metal device keeps working after a GPU restart. Prints the hung command buffer's answer and that of a checked job after it.
+static int gpuHang(void)
+{
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+        fprintf(stderr, "METAL-PROBE gpu-hang no device\n");
+        return 1;
+    }
+    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void spin(device atomic_uint *flag [[buffer(0)]], device uint *out [[buffer(1)]]) {\n"
+        "    uint n = 0;\n"
+        "    while (atomic_load_explicit(flag, memory_order_relaxed) == 0u) n++;\n"
+        "    out[0] = n;\n"
+        "}\n"
+        "kernel void fill(device uint *out [[buffer(0)]], uint i [[thread_position_in_grid]]) { out[i] = i * 3u + 1u; }\n";
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+    id<MTLComputePipelineState> spin = library ?
+        [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"spin"] error:&error] : nil;
+    id<MTLComputePipelineState> fill = spin ?
+        [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"fill"] error:&error] : nil;
+    if (!fill) {
+        fprintf(stderr, "METAL-PROBE gpu-hang setup error=%s\n", text(error.description));
+        return 1;
+    }
+    enum { Count = 1024 };
+    id<MTLBuffer> flag = [device newBufferWithLength:4 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out = [device newBufferWithLength:Count * 4 options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    memset(flag.contents, 0, 4);
+
+    id<MTLCommandBuffer> hung = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> encoder = [hung computeCommandEncoder];
+    [encoder setComputePipelineState:spin];
+    [encoder setBuffer:flag offset:0 atIndex:0];
+    [encoder setBuffer:out offset:0 atIndex:1];
+    [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    [hung commit];
+    [hung waitUntilCompleted];
+    fprintf(stderr, "METAL-PROBE gpu-hang hung status=%ld error=%s after %llu ms\n", (long)hung.status,
+            text(hung.error.description), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1000000ull);
+
+    // The same device and queue again: the first command buffer after a restart may still be answered as the restart's victim.
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        memset(out.contents, 0, Count * 4);
+        id<MTLCommandBuffer> after = [queue commandBuffer];
+        encoder = [after computeCommandEncoder];
+        [encoder setComputePipelineState:fill];
+        [encoder setBuffer:out offset:0 atIndex:0];
+        [encoder dispatchThreads:MTLSizeMake(Count, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [encoder endEncoding];
+        [after commit];
+        [after waitUntilCompleted];
+        const uint32_t *words = out.contents;
+        unsigned good = 0;
+        for (unsigned i = 0; i < Count; ++i) good += words[i] == i * 3u + 1u;
+        fprintf(stderr, "METAL-PROBE gpu-hang after attempt=%d status=%ld error=%s good=%u/%u\n", attempt, (long)after.status,
+                text(after.error.description), good, (unsigned)Count);
+        if (after.status == MTLCommandBufferStatusCompleted && good == Count) return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "gpu-hang")) return gpuHang();
         if (argc == 1) {
             fprintf(stderr, "METAL-PROBE start uid=%u\n", geteuid());
             pid_t framework = spawnPhase(argv[0], "framework");
