@@ -156,7 +156,7 @@ def plan(table, layout, root_bytes, data_bytes):
         add('linux_rootfs', root_blocks)
         add('linux_data', linux_blocks - root_blocks)
     add('macos_esp', GIB // SECTOR)
-    add('macos_root', align(root_bytes // SECTOR))
+    add('macos_root', max(align(root_bytes // SECTOR), CFG['macos_root_gib'] * GIB // SECTOR))
     add('macos_data', table.last + 1 - cursor)
     blocks = (data_bytes + SECTOR - 1) // SECTOR
     required = SECTOR * (1 + (blocks + 32767) // 32768 + blocks)
