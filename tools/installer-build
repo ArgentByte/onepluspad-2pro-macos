@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import stat
@@ -35,6 +36,27 @@ def newc(root, target):
         record('TRAILER!!!', 0, b'', 0)
 
 
+def runnable(root):
+    """Refuse an image whose programs the kernel could not start: every file in
+    bin/ executable, its loader present and executable, its libraries present."""
+    libs = root / 'lib/aarch64-linux-gnu'
+    for path in sorted((root / 'bin').iterdir()):
+        target = path.resolve()
+        if not target.stat().st_mode & 0o111:
+            raise ValueError(f'{path.name} is not executable')
+        if target.read_bytes()[:4] != b'\x7fELF':
+            continue
+        report = subprocess.run(['aarch64-linux-gnu-readelf', '-ldW', target], check=True,
+                                capture_output=True, text=True).stdout
+        for interp in re.findall(r'program interpreter: (\S+)\]', report):
+            loader = root / interp.lstrip('/')
+            if not loader.exists() or not loader.resolve().stat().st_mode & 0o111:
+                raise ValueError(f'{path.name}: loader {interp} missing or not executable')
+        for needed in re.findall(r'\(NEEDED\)\s+Shared library: \[([^]]+)\]', report):
+            if not (libs / needed).exists():
+                raise ValueError(f'{path.name}: library {needed} missing')
+
+
 def native(work):
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
     sysroot = work / 'sysroot'
@@ -52,7 +74,10 @@ def native(work):
                  'libstdc++.so.6', 'libuuid.so.1', 'libpopt.so.0')
     for name in libraries:
         source = next(sysroot.rglob(name)).resolve()
-        shutil.copyfile(source, root / 'lib/aarch64-linux-gnu' / name)
+        target = root / 'lib/aarch64-linux-gnu' / name
+        shutil.copyfile(source, target)
+        # The kernel execs the loader itself, so it needs execute permission.
+        target.chmod(0o755 if name.startswith('ld-linux') else 0o644)
     (root / 'lib/ld-linux-aarch64.so.1').symlink_to('aarch64-linux-gnu/ld-linux-aarch64.so.1')
     # Retain distribution copyright/license notices in the resulting RAM image.
     for notice in sysroot.glob('usr/share/doc/*/copyright'):
@@ -67,6 +92,7 @@ def native(work):
     seconds = json.loads((work / 'options.json').read_text())['session_seconds']
     (root / 'etc/installer-board').write_text(
         f'DISK={config["disk"]}\nUSB_VENDOR={config["usb_vendor"]}\nUSB_PRODUCT={config["usb_product"]}\nSESSION_SECONDS={seconds}\n')
+    runnable(root)
     newc(root, work / 'initramfs.cpio.gz')
     (work / 'initramfs.list').write_text('\n'.join(str(p.relative_to(root)) for p in sorted(root.rglob('*'))) + '\n')
     coexist = runpy.run_path(str(REPO / 'tools/boot-build-coexist.py'))
