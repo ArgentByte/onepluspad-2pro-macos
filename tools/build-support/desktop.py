@@ -8,10 +8,12 @@ from pathlib import Path
 import plistlib
 import re
 import runpy
-import secrets
 import struct
 import sys
 import tomllib
+
+DEFAULT_USER = 'erhai'
+DEFAULT_PASSWORD = 'yzddmr6'
 
 PROJECT = Path(__file__).resolve().parents[2]
 SUPPORT = PROJECT / 'tools/build-support'
@@ -42,11 +44,8 @@ def desktop_recipe(output, recipe, work):
     options = tomllib.loads(recipe.read_text()) if recipe else {}
     settings = options.get('settings', {})
     if not recipe:
-        credentials = work / 'account.txt'
-        if not credentials.exists():
-            save_private(credentials, 'erhai\n' + secrets.token_urlsafe(24) + '\n')
-        user, password = credentials.read_text().splitlines()
-        settings = dict(user=user, password=password, auto_login=True, accessibility_keyboard=True, skip_setup=True)
+        # The published default account: users log in automatically and change the password later.
+        settings = dict(user=DEFAULT_USER, password=DEFAULT_PASSWORD, auto_login=True, accessibility_keyboard=True, skip_setup=True)
 
     files = []
     def add(source, target, volume='Data', mode=0o644):

@@ -28,7 +28,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --persisten
 
 产物为 `boot-persistent.img`、专用系统分区的 `desktop/volumes/root.img` 和初始 Data 的 `desktop/volumes/scratch-data.img`。启动镜像已包含压紧的 Data 种子及其对应的 `graphics.trustcache`。持久配置单独编译打开 Data 写入的 UFS 驱动并设置对应启动参数。驱动同时核对 Apple APFS 类型和本板 `macos_data` 分区名。省略 `--persistent-data` 则得到 `boot.img`，使用易失 Data 与只读 UFS 驱动。
 
-默认私有配方创建本地账户 `erhai`，启用自动登录，随机密码保存在 `desktop/account.txt`（权限 0600）。指定自己的账户设置或其他文件可传入 `--recipe /path/to/private.toml`。输出含账户数据，以及本地组装的 Apple 和原厂组件，请保存在本地。构建仅生成主机文件，不操作平板。
+默认配方创建本地账户 `erhai`，初始密码 `yzddmr6`，启用自动登录并跳过系统设置助理，开机直接进入桌面。指定自己的账户设置或其他文件可传入 `--recipe /path/to/private.toml`。输出含账户数据，以及本地组装的 Apple 和原厂组件，请保存在本地。构建仅生成主机文件，不操作平板。
 
 ## 从 ESP 加载桌面
 

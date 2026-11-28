@@ -28,7 +28,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --persisten
 
 The results are `boot-persistent.img`, `desktop/volumes/root.img` for the dedicated system partition and `desktop/volumes/scratch-data.img` for initial Data. The boot image embeds this packed seed and its matching `graphics.trustcache`. The persistent variant compiles a separate UFS driver with Data writes enabled and selects the matching boot arguments. The driver accepts the Apple APFS type and the board's `macos_data` partition. Omit `--persistent-data` for `boot.img` with volatile Data and a read-only UFS driver.
 
-The default private profile creates the local account `erhai`, enables automatic login and records its randomly generated password in `desktop/account.txt` (mode 0600). To supply account options or additional files, pass `--recipe /path/to/private.toml`. The output contains account data and locally assembled Apple and vendor components. Keep it private. The build creates files on the host and performs no device operations.
+The default profile creates the local account `erhai` with the initial password `yzddmr6`, enables automatic login and skips Setup Assistant, so the tablet starts straight into the desktop. To supply account options or additional files, pass `--recipe /path/to/private.toml`. The output contains account data and locally assembled Apple and vendor components. Keep it private. The build creates files on the host and performs no device operations.
 
 ## Load the desktop from the ESP
 
