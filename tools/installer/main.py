@@ -11,8 +11,10 @@ from pathlib import Path
 import re
 import shlex
 import sys
+import uuid
+from dataclasses import asdict, replace
 
-from layout import CFG, GIB, SECTOR, TYPES, commands, need, parse, plan, show, validate
+from layout import CFG, GIB, SECTOR, TYPES, Partition, Table, commands, need, parse, plan, show, validate
 from sparse import encode, empty_overlay, logical_size
 from transport import Fastboot, Serial, quote
 
@@ -173,9 +175,12 @@ class Installer:
 
     def install(self):
         self.validate_bundle()
+        need(self.manifest.get('layout', self.args.layout) == self.args.layout,
+             'Bundle was built for a different layout')
         new = plan(self.table, self.args.layout, self.manifest['root_bytes'], self.manifest['data_bytes'])
         print('Proposed layout (all Android, Linux and macOS user data will be lost):')
         show(new)
+        new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
         cmd = commands(self.table, new)
         boot_role = 'boot_' + self.args.layout
         self.file(boot_role)
@@ -199,6 +204,7 @@ class Installer:
                 self.preview('base64 ' + remote + ' -> ' + str(self.work / 'backup/android' / (name + '.img')))
                 self.preview('sha256sum ' + remote)
             self.preview('umount /run/linux')
+        self.preview('sync; reboot-bootloader; fastboot erase boot_a; fastboot boot installer.img')
         self.preview('installer-device inspect')
         self.preview('blockdev --setrw ' + CFG['disk'])
         self.preview(shlex.join(cmd))
@@ -210,7 +216,8 @@ class Installer:
         for name in ('userdata', 'metadata'):
             self.preview(shlex.join([*self.fb.base, 'erase', name]))
         for name, file in [('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
-                           ('macos_data', self.work / 'data-init.sparse'), ('boot_a', self.file(boot_role))]:
+                           ('macos_data', self.work / 'data-init.sparse')] + (
+                               [('boot_a', self.file(boot_role))] if self.args.layout == 'macos' else []):
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(file)]))
         if not self.apply:
             print('Read-only plan. Add --erase-android to execute this destructive installation.')
@@ -224,28 +231,93 @@ class Installer:
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
         empty_overlay(self.work / 'data-init.sparse')
         self.backup(live_sizes)
+        self.state = dict(serial=self.args.serial, layout=self.args.layout,
+                          manifest_sha256=digest(self.bundle / 'install.json'),
+                          table=asdict(new), completed=[])
+        self.save_state()
+        # Erase is defined over the entire partition, including the AVB footer;
+        # flashing a short unsealed image could leave the old footer intact.
+        self.channel.reboot_bootloader()
+        need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
+        self.fb.run('erase', 'boot_a')
+        original = self.table
+        self.reconnect()
         # Compare the complete live GPT after potentially long backup transfers.
-        need(parse(self.channel.run('installer-device inspect')) == self.table, 'GPT changed since planning')
+        need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
         self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.channel.run(shlex.join(cmd))
         checked = self.channel.run('sgdisk --verify ' + CFG['disk'])
         need('No problems found' in checked, 'GPT verification failed; keep backup and stop')
         actual = parse(self.channel.run('installer-device inspect'))
-        need(actual.parts[:15] == new.parts[:15] and
-             [(p.number, p.first, p.last, p.name, p.kind) for p in actual.parts[15:]] ==
-             [(p.number, p.first, p.last, p.name, p.kind) for p in new.parts[15:]], 'Written GPT differs from plan')
+        need(actual == new, 'Written GPT differs from plan')
+        self.finish_install(new)
+
+    def reconnect(self):
+        self.channel.close()
+        self.channel = None
+        self.connect()
+
+    def save_state(self):
+        path = self.work / 'install-state.json'
+        temporary = path.with_suffix('.tmp')
+        with temporary.open('w') as stream:
+            json.dump(self.state, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+        fd = os.open(self.work, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def resume(self):
+        self.validate_bundle()
+        self.state = json.loads((self.work / 'install-state.json').read_text())
+        need(self.state['serial'] == self.args.serial and
+             self.state['manifest_sha256'] == digest(self.bundle / 'install.json'),
+             'Resume requires the original tablet and bundle')
+        self.args.layout = self.state['layout']
+        saved = self.state['table']
+        new = Table(saved['sectors'], saved['last'], saved['guid'],
+                    [Partition(**p) for p in saved['parts']])
+        need(self.table == new, 'Live GPT differs from saved plan; restore GPT before continuing')
+        need('No problems found' in self.channel.run('sgdisk --verify ' + CFG['disk']),
+             'Live GPT is invalid')
+        show(new)
+        if not self.apply:
+            print('Read-only resume plan. Add --erase-android to finish installation.')
+            return
+        self.verify_files(['root', 'esp', 'boot_' + self.args.layout])
+        encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
+        empty_overlay(self.work / 'data-init.sparse')
+        self.finish_install(new)
+
+    def finish_install(self, new):
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
         for part in new.parts[14:]:
             size = int(self.fb.variable('partition-size:' + part.name), 16)
             need(size == part.size, f'Fastboot has stale geometry for {part.name}')
-        for name in ('userdata', 'metadata'):
-            self.fb.run('erase', name)
-        for name, file in [('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
-                           ('macos_data', self.work / 'data-init.sparse'), ('boot_a', self.file(boot_role))]:
-            self.fb.flash(name, file)
+        actions = [('erase', name, None) for name in ('userdata', 'metadata')]
+        actions += [('flash', name, file) for name, file in [
+            ('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
+            ('macos_data', self.work / 'data-init.sparse')]]
+        if self.args.layout == 'macos':
+            actions.append(('flash', 'boot_a', self.file('boot_macos')))
+        for operation, name, file in actions:
+            key = operation + ':' + name
+            if key in self.state['completed']:
+                continue
+            if operation == 'erase':
+                self.fb.run('erase', name)
+            else:
+                self.fb.flash(name, file)
+            self.state['completed'].append(key)
+            self.save_state()
         print('Installation written. Keep the complete host backup.')
         if self.args.layout == 'dual':
+            print('boot_a remains erased; resets return to fastboot until Linux is installed.')
             self.linux_next()
         else:
             self.fb.run('reboot')
@@ -359,13 +431,19 @@ class Installer:
             need(path.stat().st_size == record['android'][name]['bytes'] and
                  digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
         show(original)
+        self.preview('sync; reboot-bootloader; fastboot erase boot_a; fastboot boot installer.img')
         self.preview('upload saved gpt.bin to RAM; sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
-        for name in TRIPLET:
+        self.preview('fastboot erase userdata; fastboot erase metadata')
+        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(backup / 'android' / (name + '.img'))]))
-        self.preview('fastboot erase userdata; fastboot erase metadata; fastboot reboot')
+        self.preview('fastboot reboot')
         if not self.apply:
             print('Read-only recovery plan. Add --erase-android to restore and erase Android data.')
             return
+        self.channel.reboot_bootloader()
+        need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
+        self.fb.run('erase', 'boot_a')
+        self.reconnect()
         self.channel.upload(backup / 'gpt.bin', '/run/restore-gpt.bin')
         need(self.channel.run('sha256sum /run/restore-gpt.bin').split()[0] == record['gpt_sha256'], 'GPT transfer mismatch')
         self.channel.run('blockdev --setrw ' + CFG['disk'])
@@ -374,10 +452,10 @@ class Installer:
         need(parse(self.channel.run('installer-device inspect')) == original, 'Restored GPT differs')
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
-            self.fb.flash(name, backup / 'android' / (name + '.img'))
         for name in ('userdata', 'metadata'):
             self.fb.run('erase', name)
+        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
+            self.fb.flash(name, backup / 'android' / (name + '.img'))
         self.fb.run('reboot')
         print('Original Android boot and saved GPT restored. Complete Android setup again.')
         print('This does not recover erased files or old Linux/macOS filesystems. Keep the bootloader unlocked.')
@@ -385,7 +463,7 @@ class Installer:
 
 def cli(argv=None):
     p = argparse.ArgumentParser(description='Standalone Erhai installer. Default: read-only plan.')
-    p.add_argument('action', nargs='?', choices=('inspect', 'install', 'update', 'restore-android'), default='install')
+    p.add_argument('action', nargs='?', choices=('inspect', 'install', 'resume', 'update', 'restore-android'), default='install')
     p.add_argument('--serial', required=True)
     p.add_argument('--bundle', type=Path, help='Local bundle produced by tools/installer-pack')
     p.add_argument('--layout', choices=('macos', 'dual'), default='macos')
@@ -398,7 +476,7 @@ def cli(argv=None):
     p.add_argument('--fastboot', default='fastboot', help='Fastboot executable')
     p.add_argument('--erase-android', action='store_true', help='Execute the printed transaction (install/restore destroy data)')
     args = p.parse_args(argv)
-    if args.action in ('install', 'update') and not args.bundle:
+    if args.action in ('install', 'resume', 'update') and not args.bundle:
         p.error('--bundle is required')
     if args.action == 'inspect' and not (args.bundle or args.installer_image):
         p.error('inspect needs --installer-image or --bundle')

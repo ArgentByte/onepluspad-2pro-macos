@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shlex
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools/installer'))
 import main
-from layout import ALIGN, CFG, GIB, SECTOR, Partition, Table, commands, parse, plan, validate
+from layout import ALIGN, CFG, GIB, SECTOR, Partition, Table, commands, parse, plan, validate, data_capacity_mib
 from sparse import empty_overlay, logical_size, MAGIC
 
 SERIAL = 'FIXTURE'
@@ -65,6 +66,15 @@ def stock_table():
     return replace(table, parts=table.parts[:14] + [replace(table.part('userdata'), last=table.last)])
 
 
+def sealed_boot(data):
+    return (data + bytes(4096))[:4032] + b'AVBf' + bytes(60)
+
+
+def abl_target(boot):
+    # Model the board's missing-AVB-footer rejection, not signature verification.
+    return 'system' if boot[-64:-60] == b'AVBf' else 'fastboot'
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -77,7 +87,7 @@ class FakeSerial:
         self.files = {}
         self.version = version
         self.fail_backup = fail_backup
-        self.live = {n: (n.encode() + bytes(4096))[:4096] for n in main.TRIPLET}
+        self.live = {n: sealed_boot(n.encode()) for n in main.TRIPLET}
         for n in main.TRIPLET:
             self.files['/dev/disk/by-partlabel/' + n] = self.live[n]
             self.files['/run/linux/var/lib/erhai/switch/android/' + n.removesuffix('_a') + '.img'] = self.live[n]
@@ -165,6 +175,10 @@ class FakeFastboot:
             if name.startswith('partition-size:'):
                 value = hex(self.channel.table.part(name.split(':', 1)[1]).size)
             return f'(bootloader) {name}: {value}\nOKAY'
+        if args == ('erase', 'boot_a'):
+            self.channel.live['boot_a'] = bytes(4096)
+        if 'flash' in args and args[-2] == 'boot_a':
+            self.channel.live['boot_a'] = Path(args[-1]).read_bytes()
         return 'OKAY'
 
     def variable(self, name):
@@ -198,7 +212,7 @@ class Acceptance(unittest.TestCase):
                 path.write_bytes(struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, 4096, 48 * GIB // 4096,
                                              1, 0, 0xCAC2, 0, 48 * GIB // 4096, 16, 0))
             else:
-                path.write_bytes((role.encode() + bytes(4096))[:4096] if role.startswith('boot_') else role.encode())
+                path.write_bytes(sealed_boot(role.encode()) if role.startswith('boot_') else role.encode())
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
         self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
                              root_sha256='f' * 64, files=files)
@@ -212,7 +226,9 @@ class Acceptance(unittest.TestCase):
         version = dict(version='test-old', root_sha256=self.manifest['root_sha256'], data_bytes=8 * GIB)
         serial = FakeSerial(table or original_table(), version=version, fail_backup=fail)
         fb = FakeFastboot(serial)
-        return main.Installer(args, fb, serial)
+        app = main.Installer(args, fb, serial)
+        app.reconnect = app.connect
+        return app
 
     def run_app(self, app):
         with contextlib.redirect_stdout(self.log):
@@ -250,6 +266,106 @@ class Acceptance(unittest.TestCase):
         linux = replace(table, parts=table.parts[:16] + [replace(table.part('linux_data'), last=table.last)])
         validate(linux)
 
+    def test_maximum_data_capacity(self):
+        for layout, expected in [('dual', 177130), ('macos', 404435)]:
+            self.assertEqual(data_capacity_mib(layout, 48 * GIB), expected)
+            raw = self.root / 'root.img'
+            with raw.open('wb') as stream:
+                stream.truncate(48 * GIB)
+            result = subprocess.run([sys.executable, str(REPO / 'tools/installer-pack'),
+                '--root', str(raw), '--layout', layout, '--print-data-size-mib'],
+                check=True, capture_output=True, text=True)
+            self.assertEqual(int(result.stdout), expected)
+            for root in (48 * GIB, 23 * GIB + SECTOR):
+                capacity = data_capacity_mib(layout, root)
+                plan(original_table(), layout, root, capacity * 1024 ** 2)
+                with self.assertRaisesRegex(ValueError, 'Data overlay'):
+                    plan(original_table(), layout, root, (capacity + 1) * 1024 ** 2)
+
+    def test_reset_and_resume_at_each_post_gpt_operation(self):
+        # Crash after every serial/fastboot operation from the GPT write through
+        # the data flash, including geometry checks and either erase. A reset
+        # loses the host's ACK and may therefore repeat the interrupted action.
+        # Image conversion and digests are exercised by the ordinary install
+        # cases; fault injection here isolates transaction ordering.
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(main, 'encode', return_value=None))
+            stack.enter_context(patch.object(main.Installer, 'verify_files', return_value=None))
+            self.addCleanup(stack.pop_all().close)
+        class Reset(Exception):
+            pass
+        for layout in ('dual', 'macos'):
+            reference = self.app(apply=True, layout=layout)
+            events = []
+            def instrument(app, crash_at=None):
+                active = False
+                count = 0
+                def wrap(original):
+                    def call(*args, **kwargs):
+                        nonlocal active, count
+                        result = original(*args, **kwargs)
+                        command = str(args[0]) if args else ''
+                        if command.startswith('sgdisk --set-alignment='):
+                            active = True
+                        if active:
+                            # ABL model: a sealed final boot can start only after
+                            # every data operation is durable on the device.
+                            boot = app.channel.live['boot_a']
+                            if abl_target(boot) != 'fastboot':
+                                self.assertEqual(app.state['completed'][:5], [
+                                    'erase:userdata', 'erase:metadata', 'flash:macos_esp',
+                                    'flash:macos_root', 'flash:macos_data'])
+                                active = False
+                            else:
+                                count += 1
+                                if crash_at is None:
+                                    events.append(args)
+                                elif count == crash_at:
+                                    raise Reset()
+                        return result
+                    return call
+                app.channel.run = wrap(app.channel.run)
+                app.channel.reboot_bootloader = wrap(app.channel.reboot_bootloader)
+                app.fb.run = wrap(app.fb.run)
+            instrument(reference)
+            self.run_app(reference)
+            print(f'{layout}: {len(events)} reset boundaries', file=sys.stderr)
+            import shutil
+            shutil.rmtree(reference.work)
+            for point in range(1, len(events) + 1):
+                with self.subTest(layout=layout, point=point):
+                    app = self.app(apply=True, layout=layout)
+                    instrument(app, point)
+                    with self.assertRaises(Reset):
+                        self.run_app(app)
+                    self.assertEqual(abl_target(app.channel.live['boot_a']), 'fastboot')
+                    resumed = self.app(action='resume', apply=True, table=app.channel.table)
+                    resumed.args.work = app.work
+                    resumed.work = app.work
+                    resumed.channel.live['boot_a'] = bytes(4096)
+                    self.run_app(resumed)
+                    expected = bytes(4096) if layout == 'dual' else resumed.file('boot_macos').read_bytes()
+                    self.assertEqual(resumed.channel.live['boot_a'], expected)
+                    self.assertFalse(any('--delete=' in c for c in resumed.channel.commands))
+                    self.assertFalse(any('DOWNLOAD' in c for c in resumed.channel.commands))
+                    shutil.rmtree(app.work)
+
+    def test_resume_rejects_changed_table_and_bundle(self):
+        app = self.app(apply=True, layout='dual')
+        self.run_app(app)
+        for table in (original_table(), replace(app.channel.table, guid='BAD')):
+            resumed = self.app(action='resume', apply=True, table=table)
+            resumed.work = app.work
+            with self.assertRaisesRegex(ValueError, 'Live GPT differs'):
+                self.run_app(resumed)
+            self.assertFalse(self.writes(resumed))
+        (self.bundle / 'install.json').write_text(json.dumps(self.manifest) + ' ')
+        resumed = self.app(action='resume', apply=True, table=app.channel.table)
+        resumed.work = app.work
+        with self.assertRaisesRegex(ValueError, 'original tablet and bundle'):
+            self.run_app(resumed)
+        self.assertFalse(self.writes(resumed))
+
     def test_reject_unknown_and_wrong_guids(self):
         table = original_table()
         for bad in (replace(table, sectors=table.sectors + 1),
@@ -275,6 +391,8 @@ class Acceptance(unittest.TestCase):
         self.assertIn('installer-device android-archive', app.channel.commands)
         self.assertNotIn(('reboot',), app.fb.commands)
         self.assertIn('--phase install --erase-linux', self.log.getvalue())
+        self.assertEqual(app.channel.live['boot_a'], bytes(4096))
+        self.assertFalse(any('flash' in c and c[-2] == 'boot_a' for c in app.fb.commands))
 
     def test_backup_failure_stops_all_writes(self):
         app = self.app(apply=True, fail=True)

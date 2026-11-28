@@ -16,23 +16,40 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
 from main import digest
 from sparse import encode, logical_size, MAGIC
-from layout import GIB, SECTOR, need
+from layout import GIB, SECTOR, need, data_capacity_mib
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--inputs', type=Path, required=True, help='Pinned tool download cache')
+    p.add_argument('--inputs', type=Path, help='Pinned tool download cache')
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
-    p.add_argument('--installer-image', required=True, type=Path)
-    p.add_argument('--root', required=True, type=Path, help='Complete raw root.img, including manifest')
-    p.add_argument('--payload', required=True, type=Path, help='Matching persistent-data BOOT.BIN')
+    p.add_argument('--installer-image', type=Path)
+    p.add_argument('--root', type=Path, help='Complete raw root.img, including manifest')
+    p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
     p.add_argument('--esp-files', type=Path, help='Optional additional ESP file tree, including private calibration')
-    p.add_argument('--boot-macos', required=True, type=Path, help='Sealed direct macOS boot.img')
+    p.add_argument('--boot-macos', type=Path, help='Sealed direct macOS boot.img')
     p.add_argument('--boot-dual', type=Path, help='Sealed matching coexistence boot.img')
-    p.add_argument('--data-size-mib', required=True, type=int, help='Logical seed size used to build BOOT.BIN')
-    p.add_argument('--version', required=True)
-    p.add_argument('--output', required=True, type=Path)
+    p.add_argument('--data-size-mib', type=int, help='Logical seed size used to build BOOT.BIN')
+    p.add_argument('--version')
+    p.add_argument('--output', type=Path)
+    p.add_argument('--layout', choices=('dual', 'macos'), required=True,
+                   help='Target layout; build a separate full-capacity payload for each layout')
+    p.add_argument('--print-data-size-mib', action='store_true',
+                   help='Print the build capacity from --root and --layout, without packaging')
     args = p.parse_args()
+    if not args.root:
+        p.error('--root is required')
+    capacity = data_capacity_mib(args.layout, args.root.stat().st_size)
+    if args.print_data_size_mib:
+        print(capacity)
+        return
+    for key in ('inputs', 'installer_image', 'payload', 'boot_macos', 'data_size_mib', 'version', 'output'):
+        if getattr(args, key) is None:
+            p.error('--' + key.replace('_', '-') + ' is required for packaging')
+    if args.layout == 'dual' and args.boot_dual is None:
+        p.error('--boot-dual is required for the dual layout')
+    need(args.data_size_mib == capacity,
+         f'Build BOOT.BIN with --data-size-mib {capacity} for this root and layout')
     os.umask(0o077)
     need(args.data_size_mib > 0, 'Data size must be positive')
     need(args.root.is_file() and args.root.stat().st_size % SECTOR == 0, 'Invalid root.img')
@@ -47,7 +64,7 @@ def main():
                    '--memory=14g', '--memory-swap=20g', '--cpus=8', '--user', f'{os.getuid()}:{os.getgid()}',
                    '-v', f'{REPO}:/project:ro', '-v', f'{out}:/output', '-e', 'PYTHONDONTWRITEBYTECODE=1']
         native_args = ['--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
-                       '--data-size-mib', str(args.data_size_mib)]
+                       '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
         for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual'):
             path = getattr(args, key)
             if path:
@@ -88,7 +105,7 @@ def main():
     for name in ('BOOT.BIN', 'VERSION'):
         subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
     add('esp', image, 'esp.fat')
-    manifest = dict(format=1, **version, root_bytes=args.root.stat().st_size, files=files)
+    manifest = dict(format=1, layout=args.layout, **version, root_bytes=args.root.stat().st_size, files=files)
     (out / 'install.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(out / 'install.json')
     print('Private bundle: contains Apple and possibly per-device inputs. Do not publish it.')

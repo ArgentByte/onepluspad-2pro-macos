@@ -31,7 +31,7 @@ The installer accepts the documented 512 GB stock layout, Linux dual-boot layout
 
 Linux uses 60 GiB for `linux_rootfs` and the remainder for `linux_data`. `macos_root` rounds the full logical length of `root.img` up to alignment, 48 GiB in the capacity examples below. Do not use the sparse file's allocated disk space. `macos_esp` must have the EFI System type; `macos_root` and `macos_data` must have the Apple APFS type.
 
-Overlay capacity: with `N=ceil(logical_Data_bytes/4096)`, `macos_data` needs at least `4096*(1+ceil(N/32768)+N)` bytes. On the 512 GB layout with a 48 GiB root, macOS-only provides about 394.969 GiB for the Data partition. Dual boot allocates about 221.984 GiB each to Linux and macOS, including about 172.984 GiB for macOS Data. Actual Data filesystem capacity still follows the build's `--data-size-mib`; the installer rejects an oversized seed and does not grow its filesystem automatically.
+Overlay capacity: with `N=ceil(logical_Data_bytes/4096)`, `macos_data` needs at least `4096*(1+ceil(N/32768)+N)` bytes. On the 512 GB layout with a 48 GiB root, macOS-only provides about 394.969 GiB for the Data partition. Dual boot allocates about 221.984 GiB each to Linux and macOS, including about 172.984 GiB for macOS Data. Packaging computes the largest whole-MiB Data capacity from the target layout and actual root length: 177130 MiB for dual boot and 404435 MiB for macOS only in this example. Query the capacity as described in BUILD, then build the Data seed and BOOT.BIN with that value; packaging rejects a mismatch. Each layout needs its own full-capacity payload. Existing filesystems are not grown automatically.
 
 ESP, the complete root and the Data initialization block are written as Android sparse images using `fastboot -S 256M flash`. The Data seed is inside `BOOT.BIN`; **never flash APFS `data.img` or `scratch-data.img` to `macos_data`**. Installation initializes the overlay header; the driver subsequently expands the seed. Firmware/XNU storage rules remain unchanged; the destructive host installation workflow is a separate explicit operation.
 
@@ -42,7 +42,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout macos --work /path/to/private-install --erase-android
 ```
 
-After backup, the tool edits GPT, returns to fastboot, checks new capacities, erases `userdata` and `metadata`, writes the three macOS partitions, then writes the direct `boot_a` and reboots. It leaves `init_boot_a` and `vendor_boot_a` unchanged and installs no OS switching menu. Android system and firmware partitions remain; recovery uses the original host backup.
+After backup, the tool returns to fastboot, erases all of `boot_a` including its AVB footer, temporarily boots the RAM installer again, edits GPT, returns to fastboot, checks new capacities, erases `userdata` and `metadata`, writes the three macOS partitions, then writes the direct `boot_a` and reboots. It leaves `init_boot_a` and `vendor_boot_a` unchanged and installs no OS switching menu. Android system and firmware partitions remain; recovery uses the original host backup.
 
 ## 4. Linux and macOS dual boot
 
@@ -51,7 +51,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout dual --work /path/to/private-install --erase-android
 ```
 
-This tool creates both sets of partitions and installs macOS and the coexistence `boot_a`. Linux partitions are empty, so it stays in fastboot instead of booting the empty default Ubuntu system. Output lists commands to restore the saved Android triplet, boot Android and invoke the Linux project's own installer:
+This tool creates both sets of partitions and installs macOS. It leaves `boot_a` erased, so normal resets also stop in fastboot due to the missing AVB footer. Write the coexistence entry only after installing Linux. Output lists commands to restore the saved Android triplet, boot Android and invoke the Linux project's own installer:
 
 ```sh
 python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
@@ -64,6 +64,20 @@ python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
 ```
 
 The Linux installer retains its own prerequisites: rooted Android, KernelSU switching components, adb and its build environment. Follow its installation guide. It owns Linux content and activation, not macOS. Linux installation replaces the coexistence entry; enter fastboot again, run `update` below to restore the matching coexistence `boot_a`, then follow the [selector guide](../boot/select/README.en.md#preserve-switching-between-android-ubuntu-and-macos) in Ubuntu to update the `erhai-switch` archive and install the macOS menu. Without the archive update, switching back from Android restores the old boot entry.
+
+
+### Resume after interruption
+
+Before changing GPT, the installer backs up the complete old `boot_a` and erases it. ABL stops in fastboot when the boot partition lacks an AVB footer. Erasing the whole partition avoids leaving an old footer behind a short flashed image. Even if the RAM installer's bootloader return becomes a normal reset, it cannot start old Ubuntu. The RAM session retains its 900-second deadline if the host disconnects.
+
+After GPT has been fully written, resume from fastboot with the original bundle and work directory:
+
+```sh
+python3 tools/install resume --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --work /path/to/private-install --erase-android
+```
+
+Omit the execution flag for read-only inspection. The tool reads live GPT, requires every geometry, type, name, unique GUID and attribute to match the saved plan, and runs GPT verification. It leaves GPT and backups unchanged and performs only erases/flashes not recorded as complete. An operation interrupted between completion and the host record is repeated; resume is only for an initial installation that has not entered use, never for daily-use Data volumes. An incomplete GPT write is rejected. If inspection still accepts the table, use the saved GPT recovery workflow; otherwise a maintainer must restore the saved GPT from a RAM recovery environment before resuming. Keep the complete work directory. Dual boot still finishes without writing the coexistence boot.
 
 ## 5. Upgrade boot payloads
 
@@ -88,6 +102,6 @@ python3 tools/install restore-android --serial DEVICE_SERIAL \
   --erase-android
 ```
 
-The tool checks the backup's device, disk and protected partitions, restores GPT in RAM, then uses fastboot to restore the original slot-A triplet, erase `userdata` and `metadata`, and boot Android. It restores **the partition table saved before installation**; a backup from a dual- or three-system layout retains those partitions. It cannot recover erased Android files or previous Linux/macOS filesystems. Complete Android setup again and retain the unlocked bootloader and host backup.
+The tool checks the backup's device, disk and protected partitions, returns to fastboot to erase `boot_a`, temporarily boots the RAM installer to restore GPT, then uses fastboot to erase `userdata` and `metadata` and restore the original slot-A triplet with `boot_a` last before booting Android. It restores **the partition table saved before installation**; a backup from a dual- or three-system layout retains those partitions. It cannot recover erased Android files or previous Linux/macOS filesystems. Complete Android setup again and retain the unlocked bootloader and host backup.
 
 Normal installation and update do not write slot B, vbmeta, xbl/abl/tz/hyp/aop/devcfg/uefi, persist, calibration, dtbo, recovery or misc. Triplet recovery is the only operation that writes `init_boot_a` and `vendor_boot_a`.

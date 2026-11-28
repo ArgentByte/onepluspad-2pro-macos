@@ -31,7 +31,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
 
 Linux 份额里 `linux_rootfs` 为 60 GiB，余下为 `linux_data`。macOS 的 `macos_root` 按完整 `root.img` 的逻辑长度向上对齐，下方容量示例采用 48 GiB；不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
 
-覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 的布局中，单装 macOS 的 Data 分区约 394.969 GiB；双系统的 Linux 与 macOS 各约 221.984 GiB，macOS Data 分区约 172.984 GiB。Data 的实际可用容量仍由构建时 `--data-size-mib` 决定；安装器拒绝装不下的种子，不自动扩大其文件系统。
+覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 的布局中，单装 macOS 的 Data 分区约 394.969 GiB；双系统的 Linux 与 macOS 各约 221.984 GiB，macOS Data 分区约 172.984 GiB。打包按目标布局和 root 实际长度计算最大的整数 MiB Data 容量：上述示例双系统 177130 MiB、单装 404435 MiB。先用 BUILD 中的容量查询命令取值，再用该值构建 Data 种子与 BOOT.BIN；打包拒绝容量不符。两种布局需要分别构建满容量的载荷，不自动扩大已有文件系统。
 
 ESP、完整 root 和 Data 初始化块使用 `fastboot -S 256M flash` 写入 Android sparse 镜像。Data 种子在 `BOOT.BIN` 内；**不向 `macos_data` 写入 APFS `data.img` 或 `scratch-data.img`**。安装仅将覆盖层首块初始化，之后由驱动展开种子。固件/XNU 的分区写入规则不变；主机安装器的有损流程是单独的显式操作。
 
@@ -42,7 +42,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout macos --work /path/to/private-install --erase-android
 ```
 
-完成备份后，工具改表、回 fastboot、核对新容量、擦除 `userdata` 和 `metadata`，写入 macOS 三个分区，最后写直启 `boot_a` 并重启。不改 `init_boot_a`、`vendor_boot_a`，不安装系统切换菜单。原厂 Android 的系统和固件分区保留，恢复入口是主机上的原厂备份。
+完成备份后，工具回 fastboot 擦除整个 `boot_a`（包括 AVB 尾部），重新临时启动 RAM 安装器再改表、回 fastboot、核对新容量、擦除 `userdata` 和 `metadata`，写入 macOS 三个分区，最后写直启 `boot_a` 并重启。不改 `init_boot_a`、`vendor_boot_a`，不安装系统切换菜单。原厂 Android 的系统和固件分区保留，恢复入口是主机上的原厂备份。
 
 ## 4. Linux 与 macOS 双系统
 
@@ -51,7 +51,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout dual --work /path/to/private-install --erase-android
 ```
 
-本工具创建两套分区并安装 macOS 与共存 `boot_a`；Linux 分区此时为空，因此停留在 fastboot，不启动空的默认 Ubuntu。输出中会列出恢复原厂三件套、启动 Android 后调用 Linux 项目安装器的命令：
+本工具创建两套分区并安装 macOS；`boot_a` 保持擦除状态，普通复位也会因缺少 AVB 尾部停在 fastboot。Linux 安装完成后才写共存入口。输出中会列出恢复原厂三件套、启动 Android 后调用 Linux 项目安装器的命令：
 
 ```sh
 python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
@@ -64,6 +64,20 @@ python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
 ```
 
 Linux 安装器仍有自己的前提（root Android、KernelSU 切换组件、adb 和构建环境），按它的安装文档准备。它负责 Linux 内容与启动激活，不负责 macOS。Linux 安装完成后会换掉共存入口；再进入 fastboot，运行下节 `update` 恢复匹配的共存 `boot_a`，并按[共存入口](../boot/select/README.md)在 Ubuntu 更新 `erhai-switch` 存档和安装 macOS 菜单。未更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
+
+
+### 中断后续跑
+
+改表前已将旧 `boot_a` 完整备份并擦除；ABL 遇到缺 AVB 尾部的启动分区会停在 fastboot。擦除整个分区避免短镜像刷写后旧尾部残留。RAM 安装器请求返回 bootloader 即使变成普通复位，也不会启动旧 Ubuntu。主机断开时 RAM 会话仍受 900 秒期限约束。
+
+GPT 已完整写入后，从 fastboot 使用原包和原工作目录续跑：
+
+```sh
+python3 tools/install resume --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --work /path/to/private-install --erase-android
+```
+
+省略执行开关可只读核对。工具读取 live GPT，校验全部几何、类型、名字、唯一 GUID 和属性与保存计划相等，并运行 GPT 校验；不再改表或覆盖备份，只执行尚未记录完成的擦除/刷写。中断于操作完成和主机记录之间时，该操作会重做；仅用于首次安装尚未投入使用的分区，不能用来续跑已经日用的数据卷。若 GPT 写入不完整，续跑拒绝；当前表仍能通过检查时可走保存的 GPT 恢复流程，否则需维护者在 RAM 恢复环境还原备份 GPT 后再继续。保留整个工作目录；双系统结束仍不写共存 boot。
 
 ## 5. 升级启动载荷
 
@@ -88,6 +102,6 @@ python3 tools/install restore-android --serial DEVICE_SERIAL \
   --erase-android
 ```
 
-工具核对备份所属设备、磁盘与保留分区，在 RAM 中恢复保存的 GPT，再通过 fastboot 恢复原厂 A 槽三件套，擦除 `userdata` 和 `metadata` 后启动 Android。恢复的是**安装前保存的分区表**；若备份来自双系统或三系统，相关分区仍会存在。不会恢复已擦除的 Android 文件，也不会恢复之前的 Linux/macOS 文件系统。启动后重新完成 Android 设置；保留解锁状态和主机备份。
+工具核对备份所属设备、磁盘与保留分区，先回 fastboot 擦除 `boot_a`，重新临时启动 RAM 安装器恢复保存的 GPT，再通过 fastboot 擦除 `userdata` 和 `metadata`、恢复原厂 A 槽三件套（`boot_a` 最后写），然后启动 Android。恢复的是**安装前保存的分区表**；若备份来自双系统或三系统，相关分区仍会存在。不会恢复已擦除的 Android 文件，也不会恢复之前的 Linux/macOS 文件系统。启动后重新完成 Android 设置；保留解锁状态和主机备份。
 
 常规安装与升级不写 B 槽、vbmeta、xbl/abl/tz/hyp/aop/devcfg/uefi、persist、校准、dtbo、recovery 或 misc。恢复三件套是唯一写 `init_boot_a`、`vendor_boot_a` 的操作。

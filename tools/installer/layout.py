@@ -171,8 +171,10 @@ def commands(old, new):
     for p in new.parts[14:]:
         cmd += [f'--new={p.number}:{p.first}:{p.last}', f'--typecode={p.number}:{p.kind}',
                 f'--change-name={p.number}:{p.name}']
+        if p.guid:
+            cmd += [f'--partition-guid={p.number}:{p.guid}']
         if p.name == 'userdata':
-            cmd += [f'--partition-guid={p.number}:{p.guid}', f'--attributes={p.number}:=:0x{p.flags}']
+            cmd += [f'--attributes={p.number}:=:0x{p.flags}']
     return cmd + [CFG['disk']]
 
 
@@ -180,3 +182,21 @@ def show(table):
     print('Number  First LBA      Last LBA       Bytes           Name')
     for p in table.parts:
         print(f'{p.number:6}  {p.first:13}  {p.last:13}  {p.size:14}  {p.name}')
+
+
+def data_capacity_mib(layout, root_bytes):
+    """Largest whole-MiB logical Data volume after overlay metadata."""
+    parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], '')
+             for p in CFG['protected']]
+    parts.append(Partition(15, CFG['userdata_first_lba'], CFG['last_usable_lba'],
+                           'userdata', ANDROID, ''))
+    table = Table(CFG['disk_sectors'], CFG['last_usable_lba'], '', parts)
+    capacity = plan(table, layout, root_bytes, 0).part('macos_data').size // SECTOR
+    low, high = 0, capacity
+    while low < high:
+        n = (low + high + 1) // 2
+        if 1 + (n + 32767) // 32768 + n <= capacity:
+            low = n
+        else:
+            high = n - 1
+    return low * SECTOR // (1024 ** 2)

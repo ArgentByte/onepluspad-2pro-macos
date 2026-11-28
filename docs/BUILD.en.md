@@ -233,15 +233,22 @@ python3 tools/boot-build-direct.py --inputs /path/to/inputs \
 
 `direct/boot.img` retains the ESP loader's kernel and DTB, packaging them with the pinned slot-A capacity, OS version, AVB properties and rollback metadata. It contains no Linux or pmsg selector. For dual boot, also generate `sealed/boot.img` following the [selector guide](../boot/select/README.en.md). Temporarily boot new images before persistent installation.
 
+Calculate Data capacity using the actual root length first. Pass the result as `--data-size-mib` to the desktop build to rebuild the Data seed and BOOT.BIN, then reuse the value for packaging. Recalculate when the root length or layout changes.
+
+```sh
+data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
+  --root /path/to/build/desktop/volumes/root.img)
+```
+
 ```sh
 python3 tools/installer-pack --inputs /path/to/inputs \
   --installer-image /path/to/ram-installer/installer.img \
   --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
   --boot-macos /path/to/direct/boot.img --boot-dual /path/to/sealed/boot.img \
-  --data-size-mib 51200 --version 0.1.0 --output /path/to/bundle
+  --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
 ```
 
-Omit `--boot-dual` for a macOS-only bundle. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware and this device's calibration using `--esp-files /path/to/esp-files`, preserving their relative ESP paths. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
+For a macOS-only bundle, use `--layout macos` for both the query and packaging, and omit `--boot-dual`. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware and this device's calibration using `--esp-files /path/to/esp-files`, preserving their relative ESP paths. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
 
 Bundles can be large and contain Apple files and device inputs; keep them local. See [INSTALL](INSTALL.en.md). Offline regressions do not touch devices:
 

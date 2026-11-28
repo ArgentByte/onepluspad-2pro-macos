@@ -233,15 +233,22 @@ python3 tools/boot-build-direct.py --inputs /path/to/inputs \
 
 `direct/boot.img` 保留 ESP-loader 的 kernel 和 DTB，使用钉住的 A 槽容量、OS version、AVB 属性与回滚元数据封装；不含 Linux 或 pmsg 选择器。双系统另外按 [选择器文档](../boot/select/README.md) 生成 `sealed/boot.img`。新启动镜像先临时启动确认，再持久安装。
 
+先按实际 root 长度计算 Data 容量。将输出值传给桌面构建的 `--data-size-mib`，重建 Data 种子和 BOOT.BIN；打包时复用同一个值。更换 root 长度或布局时重新计算。
+
+```sh
+data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
+  --root /path/to/build/desktop/volumes/root.img)
+```
+
 ```sh
 python3 tools/installer-pack --inputs /path/to/inputs \
   --installer-image /path/to/ram-installer/installer.img \
   --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
   --boot-macos /path/to/direct/boot.img --boot-dual /path/to/sealed/boot.img \
-  --data-size-mib 51200 --version 0.1.0 --output /path/to/bundle
+  --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
 ```
 
-只提供单系统包时省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件和本机校准文件，保持它们在 ESP 中的相对路径。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
+单系统使用 `--layout macos` 分别查询和打包，省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件和本机校准文件，保持它们在 ESP 中的相对路径。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
 
 安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见 [INSTALL](INSTALL.md)。离线回归不触碰设备：
 
