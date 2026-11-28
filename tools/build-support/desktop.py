@@ -8,7 +8,6 @@ from pathlib import Path
 import plistlib
 import re
 import runpy
-import struct
 import sys
 import tomllib
 
@@ -99,45 +98,15 @@ def desktop_recipe(output, recipe, work):
     return combined
 
 
-def modules(data):
-    count, = struct.unpack_from('<I', data)
-    starts = struct.unpack_from(f'<{count}I', data, 4)
-    return [data[first:last] for first, last in zip(starts, (*starts[1:], len(data)))]
-
-
-def graphics_modules(output, work):
-    source = output / 'metal/native/tooling/k27/stage-soft-metal.py'
-    sys.dont_write_bytecode = True
-    sys.path[:0] = [str(source.parent), str(PROJECT / 'image')]
-    os.environ['PIANO_K27_TREE'] = str(output / 'metal/builder')
-    stage = runpy.run_path(str(source))
-    graphics = output / 'graphics'
-    gpu = graphics / BUNDLE / 'Contents/MacOS'
-    apple = (work / 'apple.trustcache').read_bytes()
-    result = apple
-    for directory, names in [(graphics, ['adreno-firmware', 'erhai-metal-probe']),
-                             (gpu, ['NativeAdrenoMetal', 'libvulkan_freedreno.dylib'])]:
-        hashes = [stage['cdhash'](directory / name) for name in names]
-        if not all(hashes) or len(set(hashes)) != len(names):
-            raise ValueError(f'Invalid signed binaries: {names}')
-        result = stage['trust_bundle'](hashes, result)
-    layers = modules(result)
-    if len(layers) != 5 or layers[2:] != modules(apple):
-        raise ValueError('Unexpected desktop trust cache layout')
-    wifi = runpy.run_path(str(SUPPORT / 'wifi.py'))
-    combined = wifi['trust'](output, result)
-    if modules(combined)[1:] != layers:
-        raise ValueError('Wi-Fi trust cache changed an existing desktop module')
-    bt = runpy.run_path(str(SUPPORT / 'bluetooth.py'))
-    combined_bt = bt['trust'](output, combined)
-    if modules(combined_bt)[1:] != modules(combined):
-        raise ValueError('Bluetooth trust cache changed an existing desktop module')
-    rot = runpy.run_path(str(SUPPORT / 'rotate.py'))
-    combined_rot = rot['trust'](output, combined_bt)
-    if modules(combined_rot)[1:] != modules(combined_bt):
-        raise ValueError('Rotation trust cache changed an existing desktop module')
-    utilities = runpy.run_path(str(SUPPORT / 'utilities.py'))
-    (work / 'graphics.trustcache').write_bytes(utilities['trust'](output, combined_rot))
+def final_trustcache(work):
+    # Sign/stamp before volume assembly. Inventory the final APFS contents,
+    # including recipe overlays, instead of guessing a list of staging binaries.
+    sys.path.insert(0, str(PROJECT / 'image'))
+    import trust_gate
+    scanner = trust_gate.prepare_scanner(work)
+    inventory = trust_gate.scan(work / 'root.img', work / 'scratch-data.img', work, scanner)
+    (work / 'graphics.trustcache').write_bytes(
+        trust_gate.make_trust(inventory['records'], (work / 'apple.trustcache').read_bytes()))
 
 
 def _recipe_volume_digests(profile_path):
@@ -174,5 +143,5 @@ def build(output, inputs, recipe, size):
     volumes['build'](directory, inputs, profile, size)
     data_stamp.write_text(digests['Data'])
     sys_stamp.write_text(digests['SystemOS'])
-    graphics_modules(output, work)
+    final_trustcache(work)
     return work

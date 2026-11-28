@@ -140,8 +140,12 @@ def main():
     parser.add_argument("--boot-args")
     parser.add_argument("--data-seed", type=Path)
     parser.add_argument("--trust-cache", type=Path)
+    parser.add_argument("--root-image", type=Path)
+    parser.add_argument("--trust-inventory", type=Path)
     parser.add_argument("--memory-map", type=Path, required=True)
     args = parser.parse_args()
+    if args.data_seed and not (args.trust_inventory and args.root_image):
+        parser.error("Data payloads require --root-image and --trust-inventory from final APFS bytes")
     config_path = args.board_config.resolve()
     board = tomllib.loads(config_path.read_text())
     board_memory = runpy.run_path(str(ROOT / "tools/fw-prepare-diagnostic.py"))["board_memory"]
@@ -209,6 +213,17 @@ def main():
             parser.error(f"{total} bytes exceeds 240 MiB (shim {len(prefix)}, FD {len(fd)}, KC/ADT/seed/trust {list(map(len,fields))}, DTB {len(dtb)})")
         candidate = work / "boot.img"
         tools["write_v2"](candidate, prefix, fd + embedded, dtb)
+        if args.esp_bundle:
+            payload_path = work / "BOOT.BIN"
+            payload_path.write_bytes(bundle)
+        else:
+            payload_path = candidate
+        if args.data_seed:
+            sys.path.insert(0, str(ROOT / "image"))
+            from trust_gate import gate
+            inventory = json.loads(args.trust_inventory.read_text())
+            if not gate(inventory, args.root_image, args.data_seed, [payload_path]):
+                raise SystemExit("Final Mach-O trust coverage failed")
         if args.esp_bundle:
             destination = args.esp_bundle.resolve()
             destination.parent.mkdir(parents=True, exist_ok=True)

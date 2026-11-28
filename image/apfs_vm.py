@@ -175,18 +175,22 @@ def initramfs(tools, script, path):
     return path
 
 
-def job(tools, name, script, disks, log, memory_mib=4096, cpus=4, timeout=7200):
-    """Run SCRIPT in a guest with DISKS [(path, writable)] as /dev/vda...; its console goes to LOG."""
+def job(tools, name, script, disks, log, memory_mib=4096, cpus=4, timeout=7200, ranges=None):
+    """Run SCRIPT with DISKS [(path, writable)] as /dev/vda...; console goes to LOG.
+
+    RANGES optionally maps a disk index to an (offset, size) byte window.
+    """
     work = tools.work.parent
     image = initramfs(tools, script, work / f'{name}.initramfs')
     command = ['qemu-system-x86_64', '-enable-kvm', '-cpu', 'host', '-m', str(memory_mib), '-smp', str(cpus),
                '-kernel', tools.kernel(), '-initrd', image, '-append', 'console=ttyS0 panic=-1 loglevel=3',
                '-nographic', '-no-reboot', '-nodefaults', '-serial', 'stdio']
-    for path, writable in disks:
+    for index, (path, writable) in enumerate(disks):
         if not Path(path).is_file():
             raise Failed(f'guest disks must be regular image files: {path}')
         filename = str(Path(path).resolve()).replace(',', ',,')
-        command += ['-drive', f'file={filename},format=raw,if=virtio,cache=writeback,aio=threads,'
+        window = (f",offset={ranges[index][0]},size={ranges[index][1]}" if ranges and index in ranges else "")
+        command += ['-drive', f'file={filename},format=raw{window},if=virtio,cache=writeback,aio=threads,'
                               f'readonly={"off" if writable else "on"},discard=unmap']
     print(f'helper {name}: ' + ' '.join(f'{Path(p).name}{"" if w else "(ro)"}' for p, w in disks), flush=True)
     with open(log, 'w') as out:

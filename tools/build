@@ -658,7 +658,7 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
     print(fd)
 
 
-def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False):
+def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
     image_lock = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
@@ -698,8 +698,26 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     command += ['--memory-map', '/target-memory.json']
     if data:
         for name, path in [('data-seed', data), ('trust-cache', trust)]:
-            if not path.is_file():
+            if not path or not path.is_file():
                 sys.exit(f'Missing local {name}: {path}')
+        root_image = root_image or output / 'desktop/volumes/root.img'
+        sys.path.insert(0, str(REPO / 'image'))
+        import trust_gate
+        inventory_dir = output / 'desktop/volumes'
+        previous = inventory_dir / 'inventory.json'
+        inventory = json.loads(previous.read_text()) if previous.is_file() else None
+        if not inventory or inventory['root_stat'] != trust_gate.root_stat(root_image) or inventory['seed_sha256'] != digest(data):
+            inventory_dir = output / 'boot-trust-inventory'
+            inventory_dir.mkdir(exist_ok=True)
+            tools = output / 'desktop/volumes/tools'
+            if tools.is_dir() and not (inventory_dir / 'tools').exists():
+                (inventory_dir / 'tools').symlink_to(tools.resolve(), target_is_directory=True)
+            scanner = trust_gate.prepare_scanner(inventory_dir)
+            trust_gate.scan(root_image, data, inventory_dir, scanner)
+        mounts += ['-v', f'{root_image.resolve()}:/trust-root.img:ro',
+                   '-v', f'{inventory_dir.resolve()}:/trust-inventory:ro']
+        command += ['--root-image', '/trust-root.img', '--trust-inventory', '/trust-inventory/inventory.json']
+        for name, path in [('data-seed', data), ('trust-cache', trust)]:
             mounts += ['-v', f'{path.resolve()}:/{name}:ro']
             command += ['--' + name, '/' + name]
         # Boot the desktop with the RAM Data seed. The firmware keeps the panel state.
@@ -879,6 +897,7 @@ def main():
     parser.add_argument('--esp', action='store_true', help='load the separate BOOT.BIN from the ESP at boot')
     parser.add_argument('--persistent-data', action='store_true', help='enable persistent APFS Data on the dedicated partition')
     parser.add_argument('--data-seed', type=Path, help='packed desktop RAM Data image for boot')
+    parser.add_argument('--root-image', type=Path, help='assembled root image for final Mach-O trust coverage')
     parser.add_argument('--trust-cache', type=Path, help='matching desktop trust cache for boot')
     parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
     parser.add_argument('--data-size-mib', type=int, default=51200, help='APFS Data capacity in MiB')
@@ -1046,7 +1065,7 @@ def main():
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp, memory_map=memory_map)
-        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map, args.development)
+        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map, args.development, args.root_image)
         return
     if args.target == 'kernel' and kernel.is_file():
         print(kernel)

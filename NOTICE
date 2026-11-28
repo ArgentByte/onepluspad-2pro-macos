@@ -88,8 +88,8 @@ Native build inputs
   Darling e947f0d5a3c6bba27e3631d9bf0da2a9840e6894, using the pinned builder's
   runtime recipe. Bundle sealing uses apple-platform-rs/apple-codesign
   0.29.0 (2312b1e5bd77322c019613e0ca624e222c6c6e08).
-  Desktop trust cache assembly invokes the cdhash and trust_bundle functions
-  from the pinned UniXNU-xiaomipad8pro tooling/k27/stage-soft-metal.py.
+  Desktop trust cache assembly inventories the final APFS files using
+  image/macho_inventory.c and image/trust_gate.py.
   The Metal bundle metadata follows the pinned macOS-DroidVM
   scripts/build-metal-plugin.sh. Model-wide stock GPU firmware is bundled under firmware/vendor/erhai.
 

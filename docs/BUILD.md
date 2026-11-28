@@ -74,7 +74,9 @@ tools/build boot --inputs /path/to/inputs --output /path/to/build
 
 入口构建打过补丁的 arm64e XNU，链接 ArmCpu、ArmDTPlatform，编译原生驱动，链接 mac17j 内核集合，再编入带 DarwinBoot 的板级 UEFI。产物 `boot.img` 为临时启动用的 Android v2 镜像。不提供 Data 种子时执行诊断内核启动。仅构建一个组件可将目标改为 `kernel`、`collection` 或 `firmware`，对应产物为 `builder/out/k27/kernel.macho`、`kernelcollection.bin` 和 `erhai.fd`。
 
-打包已配好的桌面时，加 `--data-seed /path/to/scratch-data.img --trust-cache /path/to/graphics.trustcache`。种子、原生图形程序和信任缓存须与准备好的系统卷匹配。这份启动配方使用易失 Data，UFS 驱动的写入路径在编译时关闭。`desktop` 会自动生成相互匹配的输入。`boot` 提供种子和信任缓存时也可加 `--persistent-data`。
+打包已配好的桌面时，加 `--data-seed /path/to/scratch-data.img --trust-cache /path/to/graphics.trustcache --root-image /path/to/root.img`。种子、原生图形程序和信任缓存须与准备好的系统卷匹配。这份启动配方使用易失 Data，UFS 驱动的写入路径在编译时关闭。`desktop` 会自动生成相互匹配的输入。`boot` 提供种子和信任缓存时也可加 `--persistent-data`。
+
+桌面构建先完成 bundle 元数据、签名和所有文件覆盖，再组装根镜像与 Data 种子，最后只读扫描这两个最终镜像中的 Mach-O，按 XNU 的 CodeDirectory 算法选择生成信任缓存。打包器读取实际生成的启动载荷，检查其中 Data 与扫描对象一致，并逐项核对嵌入的信任缓存；缺项会列出路径并使构建失败，候选不会覆盖已有产物。`inventory.json` 保存清单；`non-user-executable.json` 单列没有用户态 CodeDirectory 的 GPU 着色器、启动内核及未被选择的无签名 x86 FAT 切片（对应 ARM64 切片仍检查）。任何无签名 ARM64 用户程序都会失败。直接调用 `tools/boot-build-kc.py` 打包 Data 时也必须提供 `--root-image` 和最终扫描生成的 `--trust-inventory`。外部 Data 卷初始化后如另行替换程序，必须按替换后的内容重新生成信任缓存。
 
 ## APFS 系统卷
 
