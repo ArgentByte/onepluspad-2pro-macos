@@ -829,7 +829,8 @@ def turnip_sources(output, inputs):
     patches = [recipes / name for name in config['patches']]
     patches += sorted((builder / 'patches/mesa-macos').glob('000[12]-*.patch'))
     patches += sorted((native / 'tooling/metal/turnip-a830/mesa').glob('*.patch'))
-    patches += [REPO / 'userland/turnip/patches/turnip-iokit.patch']
+    patches += [REPO / 'userland/turnip/patches/turnip-iokit.patch',
+                REPO / 'userland/turnip/patches/turnip-device-generations.patch']
     for patch in patches:
         run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
     abi = directory / 'abi'
