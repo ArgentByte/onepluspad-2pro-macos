@@ -123,6 +123,8 @@ def graphics():
             '-i', PROJECT / 'drivers/soc/gpu/a830-board.patch')
         run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
             '-i', PROJECT / 'drivers/soc/gpu/smoothness.patch')
+        run('patch', '-d', stage, '-p1', '--batch', '--forward', '--fuzz=0',
+            '-i', PROJECT / 'drivers/soc/gpu/irq-platform.patch')
         compile_graphics(stage / 'package/PianoA830')
 
 
