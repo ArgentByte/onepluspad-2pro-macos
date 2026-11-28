@@ -26,7 +26,7 @@ Features for the first release, 0.1.0:
 - Microphones: ✅ Built-in dual microphones and 48 kHz stereo system recording
 - Suspend and wake: ✅ `s2idle` system sleep with power-key, hall-lid and timer wake, plus automatic Wi-Fi rejoin
 - Bluetooth: ✅ WCN7860 firmware bring-up, HCI transport and BLE scan integration
-- Hardware video decoding: ✅ Resident Iris VPU 3.5 sessions for bounded 1080p H.264/HEVC decoding with VideoToolbox integration
+- Hardware video decoding: 🟡 Iris VPU 3.5 driver and VideoToolbox integration; 1080p H.264/HEVC playback still has problems
 - USB-C host mode: ✅ Type-C UCSI role notifications and xHCI host controller loan/return switching
 - Advanced touchpad gestures: 🟡 Arrive with the touchpad, which does not work yet
 - Cameras: ✅ Fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; autofocus, recording and system-wide camera interfaces are not provided

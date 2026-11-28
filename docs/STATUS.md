@@ -28,7 +28,7 @@
 | 麦克风 | ✅ 内置双麦、48 kHz 双声道系统录音 |
 | 待机与唤醒 | ✅ `s2idle` 系统睡眠，支持电源键、霍尔盖与定时器唤醒，唤醒后 Wi-Fi 自动重连 |
 | 蓝牙 | ✅ WCN7860 固件加载、HCI 传输与 BLE 扫描接入 |
-| 硬件视频解码 | ✅ Iris VPU 3.5 常驻会话，支持受界 1080p H.264/HEVC 解码与 VideoToolbox 接入 |
+| 硬件视频解码 | 🟡 Iris VPU 3.5 驱动和 VideoToolbox 接入已有；1080p H.264/HEVC 播放还有问题 |
 | USB-C 主机模式 | ✅ Type-C UCSI 角色感知与 xHCI 主机控制器借还切换 |
 | 高级触控板手势 | 🟡 随触控板一起提供，触控板还不能用 |
 | 相机 | ✅ 专用 `ErhaiCamera.app` / `erhai-camera` 前后摄固定焦点 PNG 抓帧；不含自动对焦、录像或系统通用摄像头接口 |
