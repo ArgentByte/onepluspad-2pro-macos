@@ -16,6 +16,12 @@ USERS = 'private/var/db/dslocal/nodes/Default/users'
 STAFF = 'private/var/db/dslocal/nodes/Default/groups/staff.plist'
 ADMIN = 'private/var/db/dslocal/nodes/Default/groups/admin.plist'
 SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
+# loginwindow keeps the password delay after display sleep or the screen saver as the keybag grace
+# period. Without a keybag it derives the delay from com.apple.screensaver askForPassword on each
+# lock request while its oneTimeSSMigrationComplete default reads false, else it uses 0 (immediate).
+SCREEN_LOCK = 'Library/Preferences/com.apple.screensaver.plist'
+LOCK_MIGRATION = 'Library/Managed Preferences/com.apple.loginwindow.plist'
+SCREEN_SAVER = 'file:///System/Library/Screen%20Savers/FloatingMessage.saver'
 SKIP_PANES = (
     'Accessibility AdditionalPrivacySettings Appearance AppleID AppStore Biometric Diagnostics '
     'DisplayTone EnableLockdownMode FileVault iCloudDiagnostics iCloudStorage Intelligence Location '
@@ -40,10 +46,15 @@ def still_wallpaper(home, uid, login_ids, built):
     stock = {'relative': 'file:///System/Library/CoreServices/DefaultDesktop.heic'}
     config = plistlib.dumps({'type': 'imageFile', 'url': stock}, fmt=plistlib.FMT_BINARY)
     choice = {'Provider': 'com.apple.wallpaper.choice.image', 'Files': [stock], 'Configuration': config}
-    content = {'Choices': [choice], 'Shuffle': '$null', 'EncodedOptionValues': '$null'}
-    def linked(value):
-        return {'Type': 'linked', 'Linked': {'Content': value, 'LastSet': built, 'LastUse': built}}
-    store = {'Displays': {}, 'Spaces': {}, 'AllSpacesAndDisplays': linked(content), 'SystemDefault': linked(content)}
+    # An image cannot be a screen saver, so WallpaperAgent would fall back to the default aerial video
+    # for the screen saver and the lock screen. Use the stock drawn-text screen saver instead.
+    module = plistlib.dumps({'module': {'relative': SCREEN_SAVER}}, fmt=plistlib.FMT_BINARY)
+    saver = {'Provider': 'com.apple.wallpaper.choice.screen-saver', 'Files': [], 'Configuration': module}
+    def stamped(value):
+        content = {'Choices': [value], 'Shuffle': '$null', 'EncodedOptionValues': '$null'}
+        return {'Content': content, 'LastSet': built, 'LastUse': built}
+    both = {'Type': 'individual', 'Desktop': stamped(choice), 'Idle': stamped(saver)}
+    store = {'Displays': {}, 'Spaces': {}, 'AllSpacesAndDisplays': both, 'SystemDefault': both}
     yield (home + '/Library/Application Support/com.apple.wallpaper/Store/Index.plist',
            plistlib.dumps(store, fmt=plistlib.FMT_BINARY), 0o600, uid, 20)
     # SecurityAgent stretches this neutral pixel while waiting for the first login.
@@ -57,6 +68,17 @@ def still_wallpaper(home, uid, login_ids, built):
         directory = 'private/var/db/Wallpapers/' + guid
         yield directory + '/Wallpaper.png', pixel, 0o644, 0, 0
         yield directory + '/Metadata.plist', plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
+
+
+def unlocked_wake(home, uid):
+    """With a password-less boot, wake to the desktop; locking from the menu still asks for the password."""
+    yield LOCK_MIGRATION, plistlib.dumps({'oneTimeSSMigrationComplete': False}, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
+    # The machine default; an administrator can set askForPassword and askForPasswordDelay here.
+    yield SCREEN_LOCK, plistlib.dumps({'askForPassword': 0}, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
+    # Replace the user template copy (askForPassword 1, askForPasswordDelay 300) so the machine default
+    # applies from the first lock; keep its tokenRemovalAction.
+    yield (home + '/Library/Preferences/com.apple.screensaver.plist',
+           plistlib.dumps({'tokenRemovalAction': 0}, fmt=plistlib.FMT_BINARY), 0o600, uid, 20)
 
 
 def launchd_overrides(settings, previous):
@@ -145,6 +167,7 @@ def files(settings, originals):
     yield from still_wallpaper(home, uid, login_ids, built)
     if settings.get('auto_login'):
         yield updated(LOGIN, {'autoLoginUser': name})
+        yield from unlocked_wake(home, uid)
         built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
         yield 'private/var/db/erhai-build-utc', built.strftime('%m%d%H%M%Y.%S\n').encode(), 0o644, 0, 0
         key = bytes.fromhex('7d895223d2bcddeaa3b91f')
