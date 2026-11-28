@@ -658,6 +658,16 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
     print(fd)
 
 
+def volatile_data_mib(memory_map):
+    """RAM budget for a volatile Data volume: a quarter of the memory the firmware grants macOS.
+
+    A desktop session writes 1.5-1.8 GiB to Data in its first minutes (first-boot caches and the
+    user home); a 1 GiB budget filled within 50 s and every later write failed (2026-11-28).
+    The kernel's former 2 GiB ceiling is gone with k27 0065."""
+    granted = json.loads(memory_map.read_text())['granted']
+    return sum(end - start for start, end in granted) // 4 // 2**20
+
+
 def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
@@ -733,7 +743,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                 'panic_on_crash_disabled=1')
         args += ' piano-wifi=8 piano-wifi-l8status=0 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2 piano-wifi-sheng=0x7b'
         args += (' data-persist=2 data-store-flatten=1' if persistent
-                 else ' data-persist=0 data-volatile-mib=1024 data-volatile-reserve-mib=512')
+                 else f' data-persist=0 data-volatile-mib={volatile_data_mib(memory_map)} data-volatile-reserve-mib=512')
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']
