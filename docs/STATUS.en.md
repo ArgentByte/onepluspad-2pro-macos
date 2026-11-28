@@ -24,13 +24,13 @@ OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
 | Battery status | ✅ System battery level, external power connection, and net charging/discharging state |
 | Backlight and auto-brightness | ✅ System brightness control, synchronized dual backlights, ambient-light automatic brightness, and display off/on |
 | Auto-rotation | ✅ Accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping |
-| Keyboard cover | ✅ Keyboard, media keys, Caps state synchronization and sleep quiescing; touchpad pointer, clicks and two-finger scrolling |
+| Keyboard cover | 🟡 Keyboard, media keys, Caps state synchronization and sleep quiescing; the touchpad does not work yet |
 | Microphones | ✅ Built-in dual microphones and 48 kHz stereo system recording |
 | Suspend and wake | ✅ `s2idle` system sleep with power-key, hall-lid and timer wake, plus automatic Wi-Fi rejoin |
 | Bluetooth | ✅ WCN7860 firmware bring-up, HCI transport and BLE scan integration |
 | Hardware video decoding | ✅ Resident Iris VPU 3.5 sessions for bounded 1080p H.264/HEVC decoding with VideoToolbox integration |
 | USB-C host mode | ✅ Type-C UCSI role notifications and xHCI host controller loan/return switching |
-| Advanced touchpad gestures | ✅ Multi-finger gesture recognition and controls |
+| Advanced touchpad gestures | 🟡 Arrive with the touchpad, which does not work yet |
 | Cameras | ✅ Fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; autofocus, recording and system-wide camera interfaces are not provided |
 | Torch | ✅ Rear four-channel on/off, 400 mA by default and up to 1000 mA |
 | Active pen | ✅ HID pen input, pressure, tilt and scan controls |
