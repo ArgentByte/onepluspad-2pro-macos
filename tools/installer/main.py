@@ -249,6 +249,12 @@ class Installer:
         self.reconnect()
         # Compare the complete live GPT after potentially long backup transfers.
         need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
+        # The erase must have taken before the table changes: an image left in boot_a would start the old
+        # coexistence boot after any reset, on a linux_rootfs that the new table points at other data.
+        head = self.channel.run('head -c 8 /dev/disk/by-partlabel/boot_a | base64')
+        footer = self.channel.run('tail -c 64 /dev/disk/by-partlabel/boot_a | head -c 4 | base64')
+        need('QU5EUk9JRCE=' not in head and 'QVZCZg==' not in footer,
+             'boot_a still holds a boot image after the erase; the GPT is unchanged, stop')
         self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.channel.run(shlex.join(cmd))
         checked = self.channel.run('sgdisk --verify ' + CFG['disk'])

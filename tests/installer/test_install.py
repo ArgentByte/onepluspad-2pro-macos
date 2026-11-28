@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline acceptance: real geometry, complete transactions, no physical device IO."""
 import argparse
+import base64
 import contextlib
 from dataclasses import replace
 import hashlib
@@ -107,6 +108,9 @@ class FakeSerial:
         print('SERIAL ' + command)
         if command == 'installer-device inspect':
             return self.inspect()
+        if command.startswith(('head -c 8 /dev/disk/by-partlabel/', 'tail -c 64 /dev/disk/by-partlabel/')):
+            data = self.live[command.split()[3].rsplit('/', 1)[1]]
+            return base64.b64encode(data[:8] if command.startswith('head') else data[-64:][:4]).decode() + '\n'
         if command == 'installer-device boot-info':
             return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
         if command == 'installer-device version':
@@ -393,6 +397,14 @@ class Acceptance(unittest.TestCase):
         self.assertIn('--phase install --erase-linux', self.log.getvalue())
         self.assertEqual(app.channel.live['boot_a'], bytes(4096))
         self.assertFalse(any('flash' in c and c[-2] == 'boot_a' for c in app.fb.commands))
+
+    def test_unerased_boot_stops_before_the_table_changes(self):
+        app = self.app(apply=True, layout='dual')
+        erase = app.fb.run
+        app.fb.run = lambda *args: None if args == ('erase', 'boot_a') else erase(*args)
+        with self.assertRaisesRegex(ValueError, 'still holds a boot image'):
+            self.run_app(app)
+        self.assertFalse(any('--setrw' in c or '--delete=' in c for c in app.channel.commands))
 
     def test_backup_failure_stops_all_writes(self):
         app = self.app(apply=True, fail=True)
