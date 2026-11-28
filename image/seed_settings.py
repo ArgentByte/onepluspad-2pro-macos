@@ -26,11 +26,11 @@ SKIP_PANES = (
 # The static cryptex union and offline local login do not use these services.
 OFFLINE_SERVICES = ('com.apple.security.cryptexd', 'com.apple.apsd')
 
-# System-domain jobs with no hardware, network or persistent index in the RAM desktop.
+# System-domain jobs with no hardware or network behind them on this tablet. The same Data seed
+# becomes the installed system, so Spotlight indexing (mds.index, mds.scan) stays on.
 DESKTOP_DISABLED = (
     'com.apple.watchdogd', 'com.apple.PerfPowerServices', 'com.apple.PerfPowerServicesExtended',
     'com.apple.audiomxd', 'com.apple.AppSSODaemon', *OFFLINE_SERVICES,
-    'com.apple.metadata.mds.index', 'com.apple.metadata.mds.scan',
     'com.apple.msrpc.wkssvc', 'com.apple.msrpc.netlogon', 'com.apple.msrpc.srvsvc',
     'com.apple.msrpc.echosvc', 'com.apple.msrpc.lsarpc', 'com.apple.msrpc.mdssvc',
 )
