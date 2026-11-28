@@ -42,7 +42,15 @@ class WallpaperStore(unittest.TestCase):
                 self.assertEqual(len(content['Choices']), 1)
             desktop, = entry['Desktop']['Content']['Choices']
             self.assertEqual(desktop['Provider'], 'com.apple.wallpaper.choice.image')
-            self.assertEqual(plistlib.loads(desktop['Configuration'])['type'], 'imageFile')
+            image = plistlib.loads(desktop['Configuration'])
+            self.assertEqual(set(image), {'placement', 'backgroundColor'})
+            self.assertIs(type(image['placement']), int)
+            color = image['backgroundColor']
+            self.assertEqual(len(color['components']), 4)
+            self.assertTrue(all(type(c) is float for c in color['components']))
+            self.assertEqual(plistlib.loads(color['colorSpace']), 'kCGColorSpaceSRGB')
+            picture, = desktop['Files']
+            self.assertEqual(urlsplit(picture['relative']).scheme, 'file')
             idle, = entry['Idle']['Content']['Choices']
             self.assertEqual((idle['Provider'], idle['Files']), ('com.apple.wallpaper.choice.screen-saver', []))
             module = plistlib.loads(idle['Configuration'])
@@ -67,7 +75,7 @@ class ScreenLock(unittest.TestCase):
         self.assertEqual((mode, uid, gid), (0o600, 0, 0))
         self.assertEqual(guest['name'], ['guest'])
         self.assertForcesMigrationOff(guest)
-        self.assertForcesMigrationOff(entries[ACCOUNT][0])
+        self.assertFalse({'mcx_settings', 'mcx_flags'} & set(entries[ACCOUNT][0]))
         self.assertFalse(any(path.startswith('Library/Managed Preferences/com.apple.loginwindow') for path in entries))
         default, mode, uid, gid = entries[seed.SCREEN_LOCK]
         self.assertEqual((mode, uid, gid), (0o644, 0, 0))

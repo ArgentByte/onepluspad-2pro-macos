@@ -21,8 +21,8 @@ SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 # period. Without a keybag it derives the delay from com.apple.screensaver askForPassword on each
 # lock request while its oneTimeSSMigrationComplete default reads false, else it uses 0 (immediate).
 # ManagedClient rebuilds /Library/Managed Preferences from directory MCX settings at startup and login,
-# so the forced false lives in the local directory: on the "guest" computer record, which applies to a
-# machine without a record of its own, and on the account.
+# so the forced false lives in the local directory, on the "guest" computer record, which applies to a
+# machine without a record of its own.
 SCREEN_LOCK = 'Library/Preferences/com.apple.screensaver.plist'
 COMPUTERS = 'private/var/db/dslocal/nodes/Default/computers'
 SCREEN_SAVER = 'file:///System/Library/Screen%20Savers/FloatingMessage.saver'
@@ -50,7 +50,12 @@ def still_wallpaper(home, uid, login_ids, built):
     # DefaultDesktop.heic links to DefaultAerial.heic, the still of an aerial video that the lock screen
     # then plays (software HEVC decoding, 2-4 cores). Mac Blue is a plain picture.
     stock = {'relative': 'file:///System/Library/Desktop%20Pictures/Mac%20Blue.heic'}
-    config = plistlib.dumps({'type': 'imageFile', 'url': stock}, fmt=plistlib.FMT_BINARY)
+    # The image extension reads the picture from Files and decodes Configuration as placement (the
+    # DesktopPicturePlacement raw value; 1 is Crop, shown as Fill Screen) and backgroundColor (colour
+    # components and the colour space property list, here the sRGB name, as binary plist data).
+    background = {'components': [0.0, 0.0, 0.0, 1.0],
+                  'colorSpace': plistlib.dumps('kCGColorSpaceSRGB', fmt=plistlib.FMT_BINARY)}
+    config = plistlib.dumps({'placement': 1, 'backgroundColor': background}, fmt=plistlib.FMT_BINARY)
     choice = {'Provider': 'com.apple.wallpaper.choice.image', 'Files': [stock], 'Configuration': config}
     # An image cannot be a screen saver, so WallpaperAgent would fall back to the default aerial video
     # for the screen saver and the lock screen. Use the stock drawn-text screen saver instead.
@@ -169,8 +174,6 @@ def files(settings, originals):
                   shell=['/bin/zsh'], generateduid=[str(uuid.uuid4()).upper()], passwd=['********'],
                   authentication_authority=[';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'],
                   ShadowHashData=[shadow])
-    if settings.get('auto_login'):
-        record.update(UNLOCKED_WAKE)
     yield updated(f'{USERS}/{name}.plist', record, 0o600)
     # The only account is an administrator, as the first account Setup Assistant creates on a Mac;
     # without it nobody can approve installs or locked System Settings panes.
