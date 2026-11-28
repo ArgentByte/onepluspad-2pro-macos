@@ -4,6 +4,7 @@
 # 0d1d32e870c94e5aff06f5b5b01aa5f3372ceaaf, tools/install.py (adapted workflow).
 """Standalone host installation, upgrade and recovery transactions."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -251,9 +252,17 @@ class Installer:
         need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
         # The erase must have taken before the table changes: an image left in boot_a would start the old
         # coexistence boot after any reset, on a linux_rootfs that the new table points at other data.
-        head = self.channel.run('head -c 8 /dev/disk/by-partlabel/boot_a | base64')
-        footer = self.channel.run('tail -c 64 /dev/disk/by-partlabel/boot_a | head -c 4 | base64')
-        need('QU5EUk9JRCE=' not in head and 'QVZCZg==' not in footer,
+        def read_back(command, length):
+            text = self.channel.run('test -b /dev/disk/by-partlabel/boot_a && ' + command + ' | base64')
+            try:
+                data = base64.b64decode(text.strip().splitlines()[-1], validate=True)
+            except (IndexError, ValueError):
+                data = b''
+            need(len(data) == length, 'Could not read boot_a back after the erase; the GPT is unchanged, stop')
+            return data
+        head = read_back('head -c 8 /dev/disk/by-partlabel/boot_a', 8)
+        footer = read_back('tail -c 64 /dev/disk/by-partlabel/boot_a | head -c 4', 4)
+        need(head != b'ANDROID!' and footer != b'AVBf',
              'boot_a still holds a boot image after the erase; the GPT is unchanged, stop')
         self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.channel.run(shlex.join(cmd))

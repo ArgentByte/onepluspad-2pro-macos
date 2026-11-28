@@ -108,9 +108,9 @@ class FakeSerial:
         print('SERIAL ' + command)
         if command == 'installer-device inspect':
             return self.inspect()
-        if command.startswith(('head -c 8 /dev/disk/by-partlabel/', 'tail -c 64 /dev/disk/by-partlabel/')):
-            data = self.live[command.split()[3].rsplit('/', 1)[1]]
-            return base64.b64encode(data[:8] if command.startswith('head') else data[-64:][:4]).decode() + '\n'
+        if command.startswith('test -b /dev/disk/by-partlabel/boot_a && '):
+            data = self.live['boot_a']
+            return base64.b64encode(data[:8] if ' && head' in command else data[-64:][:4]).decode() + '\n'
         if command == 'installer-device boot-info':
             return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
         if command == 'installer-device version':
@@ -405,6 +405,26 @@ class Acceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'still holds a boot image'):
             self.run_app(app)
         self.assertFalse(any('--setrw' in c or '--delete=' in c for c in app.channel.commands))
+
+    def test_unreadable_boot_stops_before_the_table_changes(self):
+        app = self.app(apply=True, layout='dual')
+        run = app.channel.run
+        app.channel.run = lambda command, **kw: 'head: /dev/disk/by-partlabel/boot_a: No such file\n' if command.startswith('test -b') else run(command, **kw)
+        with self.assertRaisesRegex(ValueError, 'Could not read boot_a back'):
+            self.run_app(app)
+        self.assertFalse(any('--setrw' in c or '--delete=' in c for c in app.channel.commands))
+
+    def test_dual_install_with_host_android_backup(self):
+        app = self.app(apply=True, layout='dual')
+        backup = self.root / 'android-backup'
+        backup.mkdir()
+        for name, data in app.channel.live.items():
+            (backup / (name + '.img')).write_bytes(data)
+        app.args.android_backup = backup
+        self.run_app(app)
+        self.assertNotIn('installer-device android-archive', app.channel.commands)
+        for name in main.TRIPLET:
+            self.assertEqual((app.args.work / 'backup/android' / (name + '.img')).read_bytes(), (backup / (name + '.img')).read_bytes())
 
     def test_backup_failure_stops_all_writes(self):
         app = self.app(apply=True, fail=True)
