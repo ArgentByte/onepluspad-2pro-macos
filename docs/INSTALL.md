@@ -3,7 +3,7 @@
 
 [English](INSTALL.en.md)
 
-`tools/install` 支持已解锁的一加平板 2 Pro（OPD2413、512 GB、活动 A 槽），不要求平板预装 Ubuntu。安装主机使用 Linux 或 macOS，需要 Python 3.11+、fastboot 和 USB 串口访问权限（Linux 主机先装一次 udev 规则：`sudo install -m 644 tools/installer/70-onepluspad-2pro-macos-installer.rules /etc/udev/rules.d/ && sudo udevadm control --reload`；没装时工具在启动平板之前就会提示）。安装包在本地按 [BUILD](BUILD.md#独立安装器与安装包) 生成，包含 Apple 输入及可能的本机校准，不能公开分发。开始时将平板置于 bootloader fastboot；不用 fastbootd。
+`tools/install` 支持已解锁的一加平板 2 Pro（OPD2413、512 GB、活动 A 槽），不要求平板预装 Ubuntu。安装主机使用 Linux 或 macOS，需要 Python 3.11+、fastboot 和 USB 串口访问权限（Linux 主机先装一次 udev 规则：`sudo install -m 644 tools/installer/70-onepluspad-2pro-macos-installer.rules /etc/udev/rules.d/ && sudo udevadm control --reload`；它同时让 ModemManager 不去碰平板的串口，以免往安装环境里打 AT 命令。没装或是旧版时，工具在启动平板之前就会提示）。安装包在本地按 [BUILD](BUILD.md#独立安装器与安装包) 生成，包含 Apple 输入及可能的本机校准，不能公开分发。开始时将平板置于 bootloader fastboot；不用 fastbootd。
 
 ## 1. 只读预览与备份
 

@@ -16,9 +16,11 @@ import tty
 
 RULE = '70-onepluspad-2pro-macos-installer.rules'
 RULE_DIRS = ('/etc/udev/rules.d', '/usr/lib/udev/rules.d', '/lib/udev/rules.d')
-ACCESS_HELP = ('This user cannot open the installer USB serial port. Install the udev rule once, then retry:\n'
-               f'  sudo install -m 644 tools/installer/{RULE} /etc/udev/rules.d/\n'
-               '  sudo udevadm control --reload')
+RULE_HELP = (f'  sudo install -m 644 tools/installer/{RULE} /etc/udev/rules.d/\n'
+             '  sudo udevadm control --reload')
+ACCESS_HELP = 'This user cannot open the installer USB serial port. Install the udev rule once, then retry:\n' + RULE_HELP
+MODEM_HELP = ('ModemManager is running and would type AT commands into the installer shell. Install the current\n'
+              'udev rule, which keeps it away from the tablet, then retry:\n' + RULE_HELP)
 
 
 def quote(value):
@@ -26,10 +28,14 @@ def quote(value):
 
 
 def preflight():
-    """Stop before booting the tablet when a Linux user would be refused the serial port."""
-    if sys.platform != 'linux' or os.geteuid() == 0:
+    """Stop before booting the tablet when the serial port would be refused or disturbed on Linux."""
+    if sys.platform != 'linux':
         return
-    if any(Path(d, RULE).exists() for d in RULE_DIRS):
+    rules = [Path(d, RULE) for d in RULE_DIRS if Path(d, RULE).exists()]
+    if modem_manager_running():
+        if not any('ID_MM_DEVICE_IGNORE' in r.read_text() for r in rules):
+            raise PermissionError(MODEM_HELP)
+    if os.geteuid() == 0 or rules:
         return
     try:
         dialout = grp.getgrnam('dialout').gr_gid
@@ -37,6 +43,17 @@ def preflight():
         return
     if dialout not in os.getgroups():
         raise PermissionError(ACCESS_HELP)
+
+
+def modem_manager_running():
+    """True when a ModemManager process exists (it probes every new ACM port)."""
+    for status in Path('/proc').glob('[0-9]*/comm'):
+        try:
+            if status.read_text().strip() == 'ModemManager':
+                return True
+        except OSError:
+            continue
+    return False
 
 
 class Serial:
