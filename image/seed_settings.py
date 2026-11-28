@@ -14,6 +14,7 @@ LOGIN = 'Library/Preferences/com.apple.loginwindow.plist'
 DISABLED = 'private/var/db/com.apple.xpc.launchd/disabled.plist'
 USERS = 'private/var/db/dslocal/nodes/Default/users'
 STAFF = 'private/var/db/dslocal/nodes/Default/groups/staff.plist'
+ADMIN = 'private/var/db/dslocal/nodes/Default/groups/admin.plist'
 SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 SKIP_PANES = (
     'Accessibility AdditionalPrivacySettings Appearance AppleID AppStore Biometric Diagnostics '
@@ -127,12 +128,15 @@ def files(settings, originals):
                   authentication_authority=[';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'],
                   ShadowHashData=[shadow])
     yield updated(f'{USERS}/{name}.plist', record, 0o600)
-    if STAFF in originals:
-        staff = plistlib.loads(originals[STAFF])
-        for key, member in (('users', name), ('groupmembers', record['generateduid'][0])):
-            if member not in staff.setdefault(key, []):
-                staff[key].append(member)
-        yield updated(STAFF, staff, 0o600)
+    # The only account is an administrator, as the first account Setup Assistant creates on a Mac;
+    # without it nobody can approve installs or locked System Settings panes.
+    for group in (STAFF, ADMIN):
+        if group in originals:
+            members = plistlib.loads(originals[group])
+            for key, member in (('users', name), ('groupmembers', record['generateduid'][0])):
+                if member not in members.setdefault(key, []):
+                    members[key].append(member)
+            yield updated(group, members, 0o600)
     if settings.get('skip_setup', True):
         yield home + '/.skipbuddy', b'', 0o600, uid, 20
     built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)

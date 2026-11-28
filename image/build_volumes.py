@@ -71,7 +71,7 @@ def overlay(path, volume, recipe, settings, originals):
 def original_settings(tools, os_image, tmp):
     archive = tmp / 'originals.tar'
     empty(archive, 16 << 20)
-    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.LOGIN, seed.DISABLED, seed.SETUP)))
+    sources = ' '.join(map(q, (seed.USERS, seed.STAFF, seed.ADMIN, seed.LOGIN, seed.DISABLED, seed.SETUP)))
     script = f'''mount -t apfs -o ro /dev/vda /m
 cd /m/System/Library/Templates/Data
 set --
