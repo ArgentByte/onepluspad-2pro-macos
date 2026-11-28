@@ -91,7 +91,8 @@ def check_payload(blob, baseline, ramdisk, cmdline, version, addresses, b4):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--image', type=Path, required=True, help='unsealed combined v2 image')
+    p.add_argument('--image', type=Path, required=True, help='unsealed combined or direct v2 image')
+    p.add_argument('--direct-macos', action='store_true', help='seal a direct ESP-loader image without a Linux selector')
     p.add_argument('--inputs', type=Path, required=True, help='project download cache')
     p.add_argument('--manifest', type=Path, help='optional meta.json matching the pinned Linux deb')
     p.add_argument('--linux-extra-cmdline', default='', help='require the exact diagnostic arguments supplied to the v2 builder')
@@ -99,7 +100,7 @@ def main():
     p.add_argument('--output', type=Path, required=True, help='directory for boot.img and seal.json')
     args = p.parse_args()
     out = args.output.resolve()
-    need(not out.is_relative_to(REPO), 'Build outside the source repository')
+    need(not out.is_relative_to(REPO) or out.is_relative_to(REPO / 'out'), 'Build outside tracked source directories')
     out.parent.mkdir(parents=True, exist_ok=True)
     need(not out.exists() or (out.is_dir() and not any(out.iterdir())), 'Choose an unused output directory')
     tools = runpy.run_path(str(REPO / 'tools/build'))
@@ -127,7 +128,24 @@ def main():
              'Release AVB reference and Linux manifest disagree')
         need(0 < args.image.stat().st_size <= capacity, 'Combined v2 image exceeds boot capacity')
         payload = args.image.read_bytes()
-        v2_id = check_payload(payload, linux, ramdisk, cmdline, version, addresses, b4)
+        if args.direct_macos:
+            kernel = b4['macos_shim'](args.image)
+            need(struct.unpack_from('<I', payload, 44)[0] == version, 'Direct boot OS version differs')
+            need(struct.unpack_from('<I', payload, 1644)[0] == 1660, 'Invalid direct v2 header size')
+            ksize, dsize = b4['u32'](payload, 8), b4['u32'](payload, 1648)
+            start = PAGE + b4['align'](ksize)
+            need(dsize > 0 and start + b4['align'](dsize) == len(payload), 'Invalid direct DTB extent')
+            need((b4['u32'](payload, 12), b4['u32'](payload, 20), b4['u32'](payload, 32),
+                  b4['u64'](payload, 1652)) == addresses, 'Direct boot load hints differ')
+            need(not any(payload[64:576]) and not any(payload[608:1632]), 'Unexpected direct boot command line')
+            digest_id = hashlib.sha1()
+            for block in (kernel, b'', b'', b'', payload[start:start + dsize]):
+                digest_id.update(block)
+                digest_id.update(struct.pack('<I', len(block)))
+            need(payload[576:596] == digest_id.digest(), 'Direct v2 ID differs')
+            v2_id = digest_id.hexdigest()
+        else:
+            v2_id = check_payload(payload, linux, ramdisk, cmdline, version, addresses, b4)
         checksum = hashlib.sha256(payload).hexdigest()
         result_dir = work / 'sealed'
         result_dir.mkdir()
@@ -163,7 +181,7 @@ def main():
                 stream.seek(aux_start + new_header.public_key_offset)
                 public = stream.read(new_header.public_key_size)
                 need(len(public) == 1032, 'Invalid embedded AVB RSA-4096 public key')
-        report = dict(partition='boot', target_slot='a', image_bytes=size, payload_bytes=len(payload), payload_sha256=checksum,
+        report = dict(mode='direct-macos' if args.direct_macos else 'coexist', partition='boot', target_slot='a', image_bytes=size, payload_bytes=len(payload), payload_sha256=checksum,
                       linux_image_sha256=LINUX['image_sha256'],
                       v2_id=v2_id, os_version=version, rollback_index=header.rollback_index,
                       rollback_index_location=header.rollback_index_location, flags=new_header.flags,

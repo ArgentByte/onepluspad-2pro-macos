@@ -1,99 +1,93 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# Installation and recovery
+# Installation, upgrades and Android recovery
 
 [中文](INSTALL.md)
 
-The project provides build and boot components, not an automatic partitioning installer. This is a manual procedure. Read device names, partition numbers and paths from your own tablet; do not copy another device's numbers. See [BUILD](BUILD.en.md), the [coexistence selector](../boot/select/README.en.md) for packaging details, and [SECURITY](../SECURITY.en.md).
+`tools/install` supports an unlocked OnePlus Pad 2 Pro (OPD2413, 512 GB, active slot A) without Ubuntu preinstalled. The installation host runs Linux or macOS with Python 3.11+, fastboot and permission to access USB serial devices. Generate the local bundle following [BUILD](BUILD.en.md#standalone-installer-and-bundle). It contains Apple inputs and may contain device calibration; do not distribute it publicly. Start with the tablet in bootloader fastboot, not fastbootd.
 
-## 1. Supported layout and backups
+## 1. Read-only preview and backups
 
-This procedure supports an unlocked OnePlus Pad 2 Pro (erhai) with working Ubuntu, retaining stock Android and the stock boot chain, using slot A and the `erhai-switch` archives. Slot B is not a recovery option. The target UFS disk must use GPT and 4096-byte logical blocks, with these dedicated partitions. Installing over existing system partitions is unsupported.
+Run without the execution flag first:
 
-| Name | GPT type GUID | Contents |
+```sh
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --layout macos --work /path/to/private-install
+```
+
+The tool temporarily boots a RAM installer with `fastboot boot`, checks the model, project ID, device identity and GPT over USB serial, prints the current partitions, complete proposed layout and write commands, then returns to fastboot. By default it does not edit GPT, erase or flash partitions. One serial device is detected automatically; with multiple devices use `--port /dev/ttyACM0` on Linux or `/dev/cu.usbmodem…` on macOS. Selecting a port does not replace identity checks.
+
+Execution requires `--erase-android`. **This repartitioning installation destroys Android, Linux and macOS user data.** Before any storage write, the installer saves and checks transfers of the current GPT, current slot-A triplet and original Android triplet in the host's `--work/backup/`. With existing Linux, the original triplet comes from the `erhai-switch` archive mounted with `ro,noload`; with a stock layout it defaults to the current triplet. If boot components were modified, or macOS alone was installed previously, supply `--android-backup /path/to/original-android` containing this device's original full `boot_a.img`, `init_boot_a.img` and `vendor_boot_a.img`. A modified boot image is not a stock backup.
+
+Use a new `--work` directory for every installation; never overwrite an earlier backup. GPT and boot backups do not contain user files: back those up separately. Slot B is not a recovery option. A write failure stops the tool without retrying writes; retain the backup and use recovery.
+
+## 2. Partition layout and capacity
+
+The installer accepts the documented 512 GB stock layout, Linux dual-boot layout and compatible three-system layout. Unknown starts, types, names or capacities are rejected. The RAM environment's distribution `sgdisk` edits GPT, preserving the first fourteen stock partitions and userdata's start, type, unique GUID and attributes. `userdata` becomes 16 GiB; subsequent allocations use 8 MiB alignment.
+
+| `--layout` | Allocation after Android | Boot entry |
 | --- | --- | --- |
-| `macos_esp` | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` | FAT32, 1 GiB recommended; read-only payload access from UEFI |
-| `macos_root` | `7C3457EF-0000-11AA-AA11-00306543ECAC` | Complete `root.img`, including its manifest and two system windows |
-| `macos_data` | `7C3457EF-0000-11AA-AA11-00306543ECAC` | Persistent overlay, not a directly mountable APFS image |
+| `macos` | 1 GiB ESP, root, then Data uses all remaining space | Direct macOS boot, no OS selector |
+| `dual` | Linux followed by macOS; equal total shares within 8 MiB | Coexistence selector, Ubuntu by default and macOS on a one-time request |
 
-In tablet Ubuntu, read `lsblk -b -o NAME,SIZE,LOG-SEC,PARTLABEL,PARTTYPE,MOUNTPOINTS` and `sgdisk --print /dev/TARGET_DISK` to identify the disk, free space and partition numbers. Save a GPT backup (`sgdisk --backup=/path/to/gpt.bin /dev/TARGET_DISK`), Ubuntu/Android user data, the whole `/var/lib/erhai/switch/` directory and the current slot-A triplet (`boot_a`, `init_boot_a`, `vendor_boot_a`) on the host. Read complete partitions, for example as root: `dd if=/dev/disk/by-partlabel/boot_a of=/path/to/backup/boot.img bs=4M status=progress`; repeat for the other two. Confirm readable backups with correct origins and sizes.
+Linux uses 60 GiB for `linux_rootfs` and the remainder for `linux_data`. `macos_root` rounds the full logical length of `root.img` up to alignment, 48 GiB in the capacity examples below. Do not use the sparse file's allocated disk space. `macos_esp` must have the EFI System type; `macos_root` and `macos_data` must have the Apple APFS type.
 
-Recovery requires host fastboot and the original triplet. Prepare the recovery commands for this device before installation; do not use another device's images.
+Overlay capacity: with `N=ceil(logical_Data_bytes/4096)`, `macos_data` needs at least `4096*(1+ceil(N/32768)+N)` bytes. On the 512 GB layout with a 48 GiB root, macOS-only provides about 394.969 GiB for the Data partition. Dual boot allocates about 221.984 GiB each to Linux and macOS, including about 172.984 GiB for macOS Data. Actual Data filesystem capacity still follows the build's `--data-size-mib`; the installer rejects an oversized seed and does not grow its filesystem automatically.
 
-## 2. Prepare partitions manually
+ESP, the complete root and the Data initialization block are written as Android sparse images using `fastboot -S 256M flash`. The Data seed is inside `BOOT.BIN`; **never flash APFS `data.img` or `scratch-data.img` to `macos_data`**. Installation initializes the overlay header; the driver subsequently expands the seed. Firmware/XNU storage rules remain unchanged; the destructive host installation workflow is a separate explicit operation.
 
-Do not recreate or format existing dedicated partitions. If unallocated space is insufficient, back up first, unmount the original filesystem in a maintenance environment, shrink it using a suitable filesystem tool, and only then shrink its partition. Moving the GPT end alone is insufficient; do not shrink mounted ext4 or touch Android userdata. Existing tools do not automate this step. Stop if contiguous free space cannot be made safely.
-
-Use `sgdisk` in unallocated space to create each partition with `--new=NUMBER:FIRST_LBA:LAST_LBA --typecode=NUMBER:GUID_ABOVE --change-name=NUMBER:NAME_ABOVE`, followed by the target disk. Extents must not overlap; retain original partition starts. Reread the partition table (reboot Ubuntu if necessary), then use `sgdisk --info=NUMBER /dev/TARGET_DISK` and `lsblk` to check every type, name, first block, block count and mount state. Names must be unique. A `/dev/sdaN` name or label symlink alone is insufficient identification.
-
-`macos_root` must fit the full logical length of `root.img`. For Data, let `N=ceil(logical_Data_bytes/4096)`; the overlay needs at least `4096*(1+ceil(N/32768)+N)` bytes. A 50 GiB logical Data disk therefore needs slightly more than 50 GiB of partition space. Do not size it from sparse-file allocated space. Choose a smaller `--data-size-mib` or leave sufficient partition headroom.
-
-## 3. Build and install payloads
-
-Follow BUILD to obtain this tablet's memory map and build matching root, Data seed, KC, trust cache and ESP payload. Retain the five-minute reset for the initial temporary boot:
+## 3. macOS only
 
 ```sh
-tools/build desktop --inputs /path/to/inputs --output /path/to/build \
-  --esp --persistent-data
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --layout macos --work /path/to/private-install --erase-android
 ```
 
-Transfer the required outputs to temporary storage in tablet Ubuntu. Before each write, recheck the type GUID, name, capacity and unmounted state. Run the following as root in tablet Ubuntu, targeting the dedicated partition just checked:
+After backup, the tool edits GPT, returns to fastboot, checks new capacities, erases `userdata` and `metadata`, writes the three macOS partitions, then writes the direct `boot_a` and reboots. It leaves `init_boot_a` and `vendor_boot_a` unchanged and installs no OS switching menu. Android system and firmware partitions remain; recovery uses the original host backup.
+
+## 4. Linux and macOS dual boot
 
 ```sh
-dd if=/path/to/build/desktop/volumes/root.img \
-  of=/dev/disk/by-partlabel/macos_root bs=4M conv=fsync status=progress
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --layout dual --work /path/to/private-install --erase-android
 ```
 
-Write the complete root file; do not separately format APFS or skip the manifest. Read back with `cmp -n IMAGE_LOGICAL_BYTES IMAGE PARTITION_DEVICE`.
-
-The Data seed is inside `BOOT.BIN`. `macos_data` stores changes in the driver's `SHNGDATA` overlay format. **Do not dd `data.img` or `scratch-data.img` onto it and do not run mkfs.apfs.** Only for a newly created dedicated Data partition whose contents may be discarded, clear its first 4096-byte block:
+This tool creates both sets of partitions and installs macOS and the coexistence `boot_a`. Linux partitions are empty, so it stays in fastboot instead of booting the empty default Ubuntu system. Output lists commands to restore the saved Android triplet, boot Android and invoke the Linux project's own installer:
 
 ```sh
-dd if=/dev/zero of=/dev/disk/by-partlabel/macos_data bs=4096 count=1 conv=fsync
+python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
+  --serial DEVICE_SERIAL --work /path/to/linux-install --phase backup
+python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
+  --serial DEVICE_SERIAL --work /path/to/linux-install --phase prepare \
+  --rootfs /path/to/rootfs.squashfs
+python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
+  --serial DEVICE_SERIAL --work /path/to/linux-install --phase install --erase-linux
 ```
 
-The first persistent boot initializes the overlay and flattens the seed into a self-contained store. Never clear an existing Data store. Back up the entire partition and original `BOOT.BIN` before updates; retain the same logical Data size. Until an old store is flattened, retain its original seed. Do not use `data-store-replace` or `sheng-data-reset` to hide a seed mismatch: they discard old data.
+The Linux installer retains its own prerequisites: rooted Android, KernelSU switching components, adb and its build environment. Follow its installation guide. It owns Linux content and activation, not macOS. Linux installation replaces the coexistence entry; enter fastboot again, run `update` below to restore the matching coexistence `boot_a`, then follow the [selector guide](../boot/select/README.en.md#preserve-switching-between-android-ubuntu-and-macos) in Ubuntu to update the `erhai-switch` archive and install the macOS menu. Without the archive update, switching back from Android restores the old boot entry.
 
-For an initial ESP, use the existing image tool. Read its first block and block count from GPT (in 4096-byte units), then run on the host:
+## 5. Upgrade boot payloads
 
 ```sh
-tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
-  --first-lba "$esp_first_lba" --blocks "$esp_blocks"
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
+  --work /path/to/private-update
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
+  --work /path/to/private-update --erase-android
 ```
 
-Transfer `esp.fat` and write it in full to the unmounted `macos_esp`, identified by both EFI type and name, using the same method as root. Firmware/XNU always access ESP read-only; Ubuntu performs installation. For an existing ESP, retain FAT and other files, mount the dedicated partition, write the new payload to `EFI/DARWIN/BOOT.NEW`, confirm the complete write, rename it to `BOOT.BIN`, run `sync`, and unmount. Save the old `BOOT.BIN` for rollback.
+Both commands first display the installed `EFI/DARWIN/VERSION` and candidate version. The first previews; the second authorizes execution. The execution flag is shared, but **update never erases Android, writes root or Data, or changes GPT**. Boot-only updates require an unchanged root content identity and logical Data size. Execution refuses an old ESP without recognizable VERSION metadata rather than guessing compatibility.
 
-Place video firmware and the device-specific sensor pack on ESP at the paths documented in [BUILD](BUILD.en.md). Keep calibration private. Do not publicly upload system images, KC, trust caches or account files either.
+Update saves the old `BOOT.BIN`, `VERSION` and any boot image being replaced in `--work/update-backup/`, uploads and checks new files in RAM, then writes `.NEW` files to the dedicated ESP over USB serial, syncs, renames and unmounts it. Other ESP firmware and calibration files are retained. Fastboot writes `boot_a` only when its full-image hash changes. Keep the previous bundle and backup; root upgrades and Data size changes are outside this command's scope.
 
-## 4. Temporary boot
+## 6. Restore Android
 
-With the tablet in fastboot, run on the host:
+With the tablet in fastboot, omit the execution flag to inspect recovery, then run:
 
 ```sh
-fastboot -s DEVICE_SERIAL boot /path/to/build/boot-esp-persistent.img
+python3 tools/install restore-android --serial DEVICE_SERIAL \
+  --installer-image /path/to/installer.img --backup /path/to/private-install/backup \
+  --erase-android
 ```
 
-Confirm desktop startup, return to Ubuntu, then boot again to confirm Data files persist. The default timed reset only limits session duration. **Temporary boot does not imply no writes**: this configuration writes dedicated Data. For volatile Data, omit `--persistent-data` when building and use `boot-esp.img`.
+The tool checks the backup's device, disk and protected partitions, restores GPT in RAM, then uses fastboot to restore the original slot-A triplet, erase `userdata` and `metadata`, and boot Android. It restores **the partition table saved before installation**; a backup from a dual- or three-system layout retains those partitions. It cannot recover erased Android files or previous Linux/macOS filesystems. Complete Android setup again and retain the unlocked bootloader and host backup.
 
-## 5. Persistent coexistence entry
-
-Build the continuing configuration with `--reset-after 0` and update its matching ESP payload as above; the boot guard remains active. Follow the [selector guide](../boot/select/README.en.md) to generate `combined.img` with `boot-build-coexist.py`. Temporarily boot the same combined image with `fastboot boot` through both the default Ubuntu path and the one-time macOS path, then package it as `sealed/boot.img` with `boot-seal-coexist.py`. Tablet Ubuntu's `tools/reboot-macos` writes the one-time request; temporarily booting that same combined image then consumes it.
-
-Once the triplet backup and recovery commands are ready and both paths work, confirm fastboot reports `current-slot` as `a` and write only `boot_a`:
-
-```sh
-fastboot -s DEVICE_SERIAL getvar current-slot
-fastboot -s DEVICE_SERIAL flash boot_a /path/to/sealed/boot.img
-fastboot -s DEVICE_SERIAL reboot
-```
-
-In Ubuntu, read the complete `boot_a` back and compare it with `sealed/boot.img`, then follow the selector guide for `boot-update-switch-store.py --install` and `erhai-switch verify --slot _a`, updating the Ubuntu switch archive while retaining the original boot. Install the menu with `boot/select/launcher/install`. Otherwise switching back from Android restores the old boot entry.
-
-Do not write slot B, vbmeta, the stock firmware chain, dtbo, recovery, misc, persist, calibration or userdata. Leave `init_boot_a` and `vendor_boot_a` unchanged; use their original backups only for recovery.
-
-## 6. Recovery and upgrades
-
-For an ESP-only update, restore the previous `BOOT.BIN` and matching payloads in Ubuntu. When root/Data versions change, restore their matching backups together. Restore the default Ubuntu boot in fastboot with `fastboot -s DEVICE_SERIAL flash boot_a /path/to/backup/boot.img` and reboot. Do not rewrite other boot components if unchanged. If the entire triplet must be restored, use matching slot-A backups from this device, not slot B.
-
-Then follow the selector guide for `boot-update-switch-store.py --restore` and `erhai-switch verify --slot _a`; remove the menu with `boot/select/launcher/install --uninstall` if desired. Keeping the macOS partitions does not prevent Ubuntu recovery. Deleting partitions or expanding filesystems is a separate manual disk operation requiring backups.
-
-Ubuntu kernel package upgrades may replace the combined entry. Rebuild for the matching version and temporarily boot both paths before installing the replacement. Keep recoverable old triplets and macOS payloads until the upgrade is complete.
+Normal installation and update do not write slot B, vbmeta, xbl/abl/tz/hyp/aop/devcfg/uefi, persist, calibration, dtbo, recovery or misc. Triplet recovery is the only operation that writes `init_boot_a` and `vendor_boot_a`.

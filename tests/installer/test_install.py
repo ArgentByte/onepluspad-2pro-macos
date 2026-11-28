@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Offline acceptance: real geometry, complete transactions, no physical device IO."""
+import argparse
+import contextlib
+from dataclasses import replace
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tools/installer'))
+import main
+from layout import ALIGN, CFG, GIB, SECTOR, Partition, Table, commands, parse, plan, validate
+from sparse import empty_overlay, logical_size, MAGIC
+
+SERIAL = 'FIXTURE'
+GUID = '00000000-0000-0000-0000-000000000001'
+RECORDED = None
+LOG_DIR = None
+
+
+def captured(table):
+    lines = [f'Disk /dev/sda: {table.sectors} sectors, 473.8 GiB',
+             'Sector size (logical/physical): 4096/4096 bytes',
+             'Disk identifier (GUID): ' + table.guid,
+             f'First usable sector is 6, last usable sector is {table.last}']
+    for p in table.parts:
+        lines.append(f'{p.number:3} {p.first} {p.last} 1.0 GiB  FFFF {p.name}')
+    for p in table.parts:
+        lines += [f'Partition GUID code: {p.kind}', f'Partition unique GUID: {p.guid}',
+                  f'First sector: {p.first}', f'Last sector: {p.last}', f'Attribute flags: {p.flags}',
+                  f"Partition name: '{p.name}'"]
+    return '\n'.join(lines)
+
+
+def original_table():
+    if RECORDED:
+        return parse(RECORDED.read_text())
+    # Public fixture retains only model-wide geometry; identities are synthetic.
+    parts = [Partition(p['number'], p['first'], p['last'], p['name'], p['type'], GUID)
+             for p in CFG['protected']]
+    from layout import TYPES
+    for n, first, last, name in [(15, 3617586, 56046385, 'userdata'),
+                                (16, 56047616, 71776255, 'linux_rootfs'),
+                                (17, 71776256, 97990655, 'linux_data'),
+                                (18, 97990656, 98252799, 'macos_esp'),
+                                (19, 98252800, 110835711, 'macos_root'),
+                                (20, 110835712, 124196858, 'macos_data')]:
+        parts.append(Partition(n, first, last, name, TYPES[name], GUID))
+    return Table(CFG['disk_sectors'], CFG['last_usable_lba'], GUID, parts)
+
+
+def stock_table():
+    table = original_table()
+    return replace(table, parts=table.parts[:14] + [replace(table.part('userdata'), last=table.last)])
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class FakeSerial:
+    def __init__(self, table, version=None, fail_backup=False):
+        self.table = table
+        self.before = table
+        self.commands = []
+        self.files = {}
+        self.version = version
+        self.fail_backup = fail_backup
+        self.live = {n: (n.encode() + bytes(4096))[:4096] for n in main.TRIPLET}
+        for n in main.TRIPLET:
+            self.files['/dev/disk/by-partlabel/' + n] = self.live[n]
+            self.files['/run/linux/var/lib/erhai/switch/android/' + n.removesuffix('_a') + '.img'] = self.live[n]
+        self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = b'old payload'
+        self.files['/run/esp/EFI/DARWIN/VERSION'] = json.dumps(version).encode()
+
+    def close(self):
+        pass
+
+    def inspect(self):
+        return ('MODEL=OnePlus Pad 2 Pro\nCMDLINE=oplusboot.prjname=24926 oplusboot.serialno=FIXTURE '
+                'rdinit=/init erhai.installer=1\nSECTOR=4096\nTABLE\n' + captured(self.table) +
+                '\nMOUNTS\nproc /proc proc rw 0 0\ntmpfs /run tmpfs rw 0 0\n')
+
+    def run(self, command, **kwargs):
+        self.commands.append(command)
+        print('SERIAL ' + command)
+        if command == 'installer-device inspect':
+            return self.inspect()
+        if command == 'installer-device boot-info':
+            return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
+        if command == 'installer-device version':
+            return json.dumps(self.version)
+        if command.startswith('sgdisk --backup='):
+            self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
+        elif command.startswith('sgdisk --load-backup='):
+            self.table = self.before
+        elif command.startswith('sgdisk --set-alignment='):
+            parts = {p.number: p for p in self.table.parts}
+            new = {}
+            for arg in shlex.split(command)[2:-1]:
+                option, value = arg.split('=', 1)
+                fields = value.split(':')
+                n = int(fields[0])
+                if option == '--delete':
+                    del parts[n]
+                elif option == '--new':
+                    new[n] = dict(number=n, first=int(fields[1]), last=int(fields[2]),
+                                  guid=GUID, flags='0000000000000000')
+                elif option in ('--typecode', '--change-name', '--partition-guid'):
+                    key = {'--typecode': 'kind', '--change-name': 'name', '--partition-guid': 'guid'}[option]
+                    new[n][key] = fields[1]
+                elif option == '--attributes':
+                    new[n]['flags'] = fields[-1].removeprefix('0x')
+            parts.update({n: Partition(**p) for n, p in new.items()})
+            self.table = replace(self.table, parts=[parts[n] for n in sorted(parts)])
+        elif command.startswith('sgdisk --verify'):
+            return 'No problems found. 1230 free sectors available.'
+        elif command.startswith('sha256sum '):
+            path = shlex.split(command)[1]
+            return sha(self.files[path]) + '  ' + path
+        elif command.startswith('cp /run/BOOT.NEW '):
+            self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = self.files['/run/BOOT.NEW']
+            self.files['/run/esp/EFI/DARWIN/VERSION'] = self.files['/run/VERSION.NEW']
+        return ''
+
+    def download(self, remote, local):
+        self.commands.append('DOWNLOAD ' + remote)
+        print('SERIAL base64 ' + remote + ' -> ' + str(local))
+        data = self.files[remote]
+        Path(local).write_bytes(data[:-1] if self.fail_backup and 'boot_a' in remote else data)
+
+    def upload(self, local, remote):
+        self.commands.append('UPLOAD ' + remote)
+        print('SERIAL upload ' + str(local) + ' -> ' + remote)
+        self.files[remote] = Path(local).read_bytes()
+
+    def reboot_bootloader(self):
+        self.commands.append('reboot-bootloader')
+        print('SERIAL reboot-bootloader')
+
+
+class FakeFastboot:
+    def __init__(self, serial):
+        self.channel = serial
+        self.base = ['fake-fastboot', '-s', SERIAL]
+        self.commands = []
+
+    def run(self, *args):
+        self.commands.append(tuple(map(str, args)))
+        print('HOST ' + shlex.join([*self.base, *map(str, args)]))
+        if args[:1] == ('getvar',):
+            name = args[1]
+            value = {'current-slot': 'a', 'unlocked': 'yes', 'is-userspace': 'no'}.get(name)
+            if name.startswith('partition-size:'):
+                value = hex(self.channel.table.part(name.split(':', 1)[1]).size)
+            return f'(bootloader) {name}: {value}\nOKAY'
+        return 'OKAY'
+
+    def variable(self, name):
+        return self.run('getvar', name).split(': ', 1)[1].splitlines()[0]
+
+    def flash(self, name, path):
+        self.run('-S', '256M', 'flash', name, str(path))
+
+
+class Acceptance(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=REPO / 'out')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bundle = self.root / 'bundle'
+        self.bundle.mkdir()
+        files = {}
+        for role in ('installer', 'root', 'esp', 'payload', 'version', 'boot_macos', 'boot_dual'):
+            path = self.bundle / role
+            if role == 'esp':
+                with path.open('wb') as stream:
+                    boot = bytearray(4096)
+                    struct.pack_into('<H', boot, 11, 4096)
+                    struct.pack_into('<H', boot, 50, 6)
+                    boot[82:90] = b'FAT32   '
+                    stream.write(boot)
+                    stream.seek(6 * 4096)
+                    stream.write(boot)
+                    stream.truncate(GIB)
+            elif role == 'root':
+                path.write_bytes(struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, 4096, 48 * GIB // 4096,
+                                             1, 0, 0xCAC2, 0, 48 * GIB // 4096, 16, 0))
+            else:
+                path.write_bytes((role.encode() + bytes(4096))[:4096] if role.startswith('boot_') else role.encode())
+            files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
+        self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
+                             root_sha256='f' * 64, files=files)
+        (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
+        self.log = io.StringIO()
+
+    def app(self, action='install', apply=False, layout='macos', table=None, fail=False):
+        args = argparse.Namespace(serial=SERIAL, fastboot='fake-fastboot', bundle=self.bundle,
+            installer_image=None, port=None, layout=layout, action=action, work=self.root / (action + layout),
+            erase_android=apply, android_backup=None, backup=None)
+        version = dict(version='test-old', root_sha256=self.manifest['root_sha256'], data_bytes=8 * GIB)
+        serial = FakeSerial(table or original_table(), version=version, fail_backup=fail)
+        fb = FakeFastboot(serial)
+        return main.Installer(args, fb, serial)
+
+    def run_app(self, app):
+        with contextlib.redirect_stdout(self.log):
+            app.connect()
+            getattr(app, app.args.action.replace('-', '_'))()
+        if LOG_DIR:
+            (LOG_DIR / (self.id().split('.')[-1] + '.log')).write_text(self.log.getvalue())
+
+    def writes(self, app):
+        return [c for c in app.channel.commands if ('--setrw' in c or '--delete=' in c or
+                '--load-backup=' in c or 'mount -t vfat -o rw' in c or c.startswith('cp /run/BOOT.NEW'))] + [
+                c for c in app.fb.commands if 'flash' in c or 'erase' in c]
+
+    def test_recorded_geometry_both_layouts(self):
+        table = original_table()
+        validate(table)
+        for layout in ('macos', 'dual'):
+            result = plan(table, layout, 48 * GIB, 50 * GIB)
+            validate(result)
+            self.assertEqual(result.part('userdata').first, table.part('userdata').first)
+            self.assertEqual(result.part('userdata').guid, table.part('userdata').guid)
+            self.assertEqual(result.parts[:14], table.parts[:14])
+            self.assertEqual(result.part('userdata').size, 16 * GIB)
+            for a, b in zip(result.parts, result.parts[1:]):
+                self.assertLess(a.last, b.first)
+            self.assertTrue(all(p.first % ALIGN == 0 for p in result.parts[15:]))
+            self.assertTrue(all(p.name in main.TYPES for p in result.parts[14:]))
+            if layout == 'dual':
+                linux = sum(p.size for p in result.parts if p.name.startswith('linux_'))
+                macos = sum(p.size for p in result.parts if p.name.startswith('macos_'))
+                self.assertLessEqual(abs(linux - macos), ALIGN * SECTOR)
+            else:
+                self.assertEqual(result.parts[-1].last, table.last)
+        validate(stock_table())
+        linux = replace(table, parts=table.parts[:16] + [replace(table.part('linux_data'), last=table.last)])
+        validate(linux)
+
+    def test_reject_unknown_and_wrong_guids(self):
+        table = original_table()
+        for bad in (replace(table, sectors=table.sectors + 1),
+                    replace(table, parts=[replace(table.parts[0], first=8)] + table.parts[1:]),
+                    replace(table, parts=table.parts[:-1] + [replace(table.parts[-1], kind=GUID)]),
+                    replace(table, parts=table.parts[:-1] + [replace(table.parts[-1], name='other_data')])):
+            with self.assertRaises(ValueError):
+                plan(bad, 'dual', 48 * GIB, 50 * GIB)
+        with self.assertRaisesRegex(ValueError, 'Data overlay'):
+            plan(table, 'dual', 48 * GIB, 400 * GIB)
+
+    def test_macos_install(self):
+        app = self.app(apply=True, table=stock_table())
+        self.run_app(app)
+        self.assertTrue((app.work / 'backup/android/boot_a.img').is_file())
+        targets = [c[-2] for c in app.fb.commands if 'flash' in c]
+        self.assertEqual(targets, ['macos_esp', 'macos_root', 'macos_data', 'boot_a'])
+        self.assertEqual(app.fb.commands[-1], ('reboot',))
+
+    def test_dual_install(self):
+        app = self.app(apply=True, layout='dual')
+        self.run_app(app)
+        self.assertIn('installer-device android-archive', app.channel.commands)
+        self.assertNotIn(('reboot',), app.fb.commands)
+        self.assertIn('--phase install --erase-linux', self.log.getvalue())
+
+    def test_backup_failure_stops_all_writes(self):
+        app = self.app(apply=True, fail=True)
+        with self.assertRaisesRegex(ValueError, 'Incomplete boot_a backup'):
+            self.run_app(app)
+        self.assertFalse(self.writes(app))
+
+    def test_default_install_and_update_read_only(self):
+        for layout in ('macos', 'dual'):
+            app = self.app(layout=layout)
+            self.run_app(app)
+            self.assertFalse(self.writes(app))
+            self.assertFalse(app.work.exists())
+        app = self.app(action='update')
+        self.run_app(app)
+        self.assertFalse(self.writes(app))
+
+    def test_update_keeps_data_and_root(self):
+        app = self.app(action='update', apply=True)
+        self.run_app(app)
+        writes = self.writes(app)
+        self.assertTrue(writes)
+        self.assertNotIn('macos_root', str(writes))
+        self.assertNotIn('macos_data', str(writes))
+        self.assertNotIn('erase', str(app.fb.commands))
+        self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
+
+    def test_update_unchanged_boot_skips_flash(self):
+        app = self.app(action='update', apply=True)
+        app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+        self.run_app(app)
+        self.assertFalse(any('flash' in c for c in app.fb.commands))
+
+    def test_restore_and_readonly_restore(self):
+        app = self.app(apply=True)
+        self.run_app(app)
+        after = app.channel.table
+        for apply in (False, True):
+            restore = self.app(action='restore-android', apply=apply, table=after)
+            restore.args.backup = app.work / 'backup'
+            restore.channel.before = original_table()
+            self.run_app(restore)
+            if not apply:
+                self.assertFalse(self.writes(restore))
+            else:
+                self.assertEqual(restore.channel.table, original_table())
+                self.assertEqual([c[-2] for c in restore.fb.commands if 'flash' in c],
+                                 ['init_boot_a', 'vendor_boot_a', 'boot_a'])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--recorded-gpt', type=Path, help='Private sgdisk/lsblk capture; never copied into source')
+    parser.add_argument('--logs', type=Path)
+    args, remaining = parser.parse_known_args()
+    RECORDED = args.recorded_gpt
+    LOG_DIR = args.logs
+    if LOG_DIR:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+    (REPO / 'out').mkdir(exist_ok=True)
+    unittest.main(argv=[sys.argv[0], *remaining])

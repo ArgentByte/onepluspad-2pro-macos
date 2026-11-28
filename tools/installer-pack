@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Prepare a private installation bundle; the receiving host needs only Python and fastboot."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools/installer'))
+from main import digest
+from sparse import encode, logical_size, MAGIC
+from layout import GIB, SECTOR, need
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--inputs', type=Path, required=True, help='Pinned tool download cache')
+    p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--installer-image', required=True, type=Path)
+    p.add_argument('--root', required=True, type=Path, help='Complete raw root.img, including manifest')
+    p.add_argument('--payload', required=True, type=Path, help='Matching persistent-data BOOT.BIN')
+    p.add_argument('--esp-files', type=Path, help='Optional additional ESP file tree, including private calibration')
+    p.add_argument('--boot-macos', required=True, type=Path, help='Sealed direct macOS boot.img')
+    p.add_argument('--boot-dual', type=Path, help='Sealed matching coexistence boot.img')
+    p.add_argument('--data-size-mib', required=True, type=int, help='Logical seed size used to build BOOT.BIN')
+    p.add_argument('--version', required=True)
+    p.add_argument('--output', required=True, type=Path)
+    args = p.parse_args()
+    os.umask(0o077)
+    need(args.data_size_mib > 0, 'Data size must be positive')
+    need(args.root.is_file() and args.root.stat().st_size % SECTOR == 0, 'Invalid root.img')
+    with args.root.open('rb') as stream:
+        need(struct.unpack('<I', stream.read(4))[0] != MAGIC, 'Supply the complete raw root.img')
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=args.native)
+    if not args.native:
+        build = runpy.run_path(str(REPO / 'tools/build'))
+        container = build['container_image'](args.inputs.resolve(), out)
+        command = ['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
+                   '--memory=14g', '--memory-swap=20g', '--cpus=8', '--user', f'{os.getuid()}:{os.getgid()}',
+                   '-v', f'{REPO}:/project:ro', '-v', f'{out}:/output', '-e', 'PYTHONDONTWRITEBYTECODE=1']
+        native_args = ['--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
+                       '--data-size-mib', str(args.data_size_mib)]
+        for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual'):
+            path = getattr(args, key)
+            if path:
+                command += ['-v', f'{path.resolve()}:/input/{key}:ro']
+                native_args += ['--' + key.replace('_', '-'), '/input/' + key]
+        subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
+        print(out / 'install.json')
+        return
+    files = {}
+    def add(role, path, destination):
+        target = out / destination
+        if path != target:
+            shutil.copyfile(path, target)
+        files[role] = dict(name=destination, bytes=target.stat().st_size, sha256=digest(target))
+    add('installer', args.installer_image, 'installer.img')
+    add('payload', args.payload, 'BOOT.BIN')
+    for role, path in [('boot_macos', args.boot_macos), ('boot_dual', args.boot_dual)]:
+        if path:
+            with path.open('rb') as stream:
+                stream.seek(-64, os.SEEK_END)
+                need(stream.read(4) == b'AVBf', f'{role} must be AVB sealed')
+            add(role, path, role.replace('_', '-') + '.img')
+    root_hash = encode(args.root, out / 'root.sparse')
+    add('root', out / 'root.sparse', 'root.sparse')
+    # Root identity is the raw disk's content digest, independent of sparse chunking.
+    version = dict(version=args.version, root_sha256=root_hash, data_bytes=args.data_size_mib * 1024 ** 2)
+    (out / 'VERSION').write_text(json.dumps(version, sort_keys=True) + '\n')
+    add('version', out / 'VERSION', 'VERSION')
+    image = out / 'esp.fat'
+    subprocess.run(['mformat', '-i', image, '-C', '-F', '-S', '5', '-M', '4096',
+                    '-T', str(GIB // SECTOR), '-h', '1', '-s', '1', '-c', '1', '-H', '0',
+                    '-v', 'MACOS_ESP', '::'], check=True)
+    for directory in ('::/EFI', '::/EFI/DARWIN'):
+        subprocess.run(['mmd', '-i', image, directory], check=True)
+    if args.esp_files:
+        for entry in sorted(args.esp_files.iterdir()):
+            subprocess.run(['mcopy', '-i', image, '-s', '-o', entry, '::/'], check=True)
+    for name in ('BOOT.BIN', 'VERSION'):
+        subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
+    add('esp', image, 'esp.fat')
+    manifest = dict(format=1, **version, root_bytes=args.root.stat().st_size, files=files)
+    (out / 'install.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    print(out / 'install.json')
+    print('Private bundle: contains Apple and possibly per-device inputs. Do not publish it.')
+
+
+if __name__ == '__main__':
+    main()

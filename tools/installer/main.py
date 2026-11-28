@@ -1,0 +1,426 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 yzddmr6
+# Origin: https://github.com/yzddmr6/onepluspad-2pro-mainline
+# 0d1d32e870c94e5aff06f5b5b01aa5f3372ceaaf, tools/install.py (adapted workflow).
+"""Standalone host installation, upgrade and recovery transactions."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+
+from layout import CFG, GIB, SECTOR, TYPES, commands, need, parse, plan, show, validate
+from sparse import encode, empty_overlay, logical_size
+from transport import Fastboot, Serial, quote
+
+TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
+
+
+def digest(path):
+    with Path(path).open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def save_json(path, obj):
+    with Path(path).open('x') as stream:
+        json.dump(obj, stream, indent=2)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+class Installer:
+    def __init__(self, args, fastboot=None, serial=None):
+        self.args = args
+        self.fb = fastboot or Fastboot(args.serial, args.fastboot)
+        self.channel = serial
+        self.work = args.work.resolve()
+        self.bundle = args.bundle.resolve() if args.bundle else None
+        self.manifest = json.loads((self.bundle / 'install.json').read_text()) if self.bundle else None
+        self.apply = args.erase_android
+
+    def file(self, role):
+        entry = self.manifest['files'][role]
+        path = self.bundle / entry['name']
+        need(path.is_file(), f'Missing {role}: {path}')
+        need(path.stat().st_size == entry['bytes'], f'{role} file size differs')
+        return path
+
+    def verify_files(self, roles):
+        for role in roles:
+            need(digest(self.file(role)) == self.manifest['files'][role]['sha256'], f'{role} digest differs')
+
+    def connect(self):
+        need(self.fb.variable('current-slot') == 'a', 'Only active slot A is supported')
+        need(self.fb.variable('is-userspace') == 'no', 'Use bootloader fastboot, not fastbootd')
+        need(self.fb.variable('unlocked').lower() in ('yes', 'true'), 'Unlock the tablet before installation')
+        if not self.args.installer_image:
+            self.verify_files(['installer'])
+        image = self.args.installer_image or self.file('installer')
+        self.fb.run('boot', image)
+        if self.channel is None:
+            self.channel = Serial(self.args.port)
+        raw = self.channel.run('installer-device inspect')
+        model = re.search(r'^MODEL=(.*)$', raw, re.M)
+        cmdline = re.search(r'^CMDLINE=(.*)$', raw, re.M)
+        need(model and (model[1] == 'OnePlus Pad 2 Pro' or ',erhai-' in model[1]), 'Wrong tablet model')
+        need(cmdline is not None, 'Missing bootloader identity')
+        words = cmdline[1].split()
+        need('oplusboot.prjname=' + CFG['project_id'] in words, 'Wrong board project ID')
+        need(any(s in words for s in ('oplusboot.serialno=' + self.args.serial, 'androidboot.serialno=' + self.args.serial)),
+             'Serial port belongs to a different tablet')
+        need('rdinit=/init' in words and 'erhai.installer=1' in words, 'Not running the RAM installer')
+        mounts = raw.partition('\nMOUNTS\n')[2]
+        need(not re.search(r'^/dev/(?:sd|disk/)', mounts, re.M), 'A storage filesystem is already mounted')
+        self.raw = raw
+        self.table = parse(raw)
+        self.existing = validate(self.table)
+        show(self.table)
+
+    def inspect(self):
+        if self.args.memory_output:
+            import runpy
+            import tempfile
+            with tempfile.TemporaryDirectory() as temporary:
+                fdt = Path(temporary) / 'live.dtb'
+                self.channel.download('/sys/firmware/fdt', fdt)
+                extractor = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'erhai-memory.py'))
+                memory = extractor['extract'](fdt)
+                save_json(self.args.memory_output, memory)
+            print('Saved board memory grant: ' + str(self.args.memory_output))
+
+    def preview(self, command):
+        print('PLAN ' + command, flush=True)
+
+    def boot_info(self):
+        text = self.channel.run('installer-device boot-info')
+        result = {}
+        for name in TRIPLET:
+            size = re.search(r'^' + name + r' (\d+)$', text, re.M)
+            sha = re.search(r'^([a-f0-9]{64})\s+/dev/disk/by-partlabel/' + name + r'$', text, re.M)
+            need(size and sha, f'Missing full-partition identity for {name}')
+            result[name] = {'bytes': int(size[1]), 'sha256': sha[1]}
+        return result
+
+    def backup(self, info):
+        # New directory only: failed runs never overwrite a known recovery set.
+        backup = self.work / 'backup'
+        need(not backup.exists(), 'Backup already exists; choose a new --work directory and retain the old backup')
+        backup.mkdir(parents=True)
+        self.channel.run('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
+        self.channel.download('/run/gpt.bin', backup / 'gpt.bin')
+        need(digest(backup / 'gpt.bin') == self.channel.run('sha256sum /run/gpt.bin').split()[0],
+             'GPT backup transfer mismatch; refusing writes')
+        (backup / 'table.txt').write_text(self.raw)
+        current = backup / 'current'
+        current.mkdir()
+        for name in TRIPLET:
+            path = current / (name + '.img')
+            self.channel.download('/dev/disk/by-partlabel/' + name, path)
+            need(path.stat().st_size == info[name]['bytes'] and digest(path) == info[name]['sha256'],
+                 f'Incomplete {name} backup; refusing writes')
+        android = backup / 'android'
+        android.mkdir()
+        android_info = {}
+        if self.args.android_backup:
+            source = 'host-archive'
+            for name in TRIPLET:
+                original = self.args.android_backup / (name + '.img')
+                need(original.is_file() and original.stat().st_size == info[name]['bytes'],
+                     f'Supply a full original {name}.img in --android-backup')
+                import shutil
+                shutil.copyfile(original, android / original.name)
+        elif self.existing == 'stock':
+            # A stock GPT alone does not prove a stock boot. Refuse the known
+            # mainline marker; an explicitly supplied archive covers custom boot.
+            with (current / 'boot_a.img').open('rb') as stream:
+                head = stream.read(4096)
+            need(b'erhai.boot=mainline' not in head, 'Current boot is Linux; supply --android-backup')
+            source = 'current-stock-layout'
+            for name in TRIPLET:
+                os.link(current / (name + '.img'), android / (name + '.img'))
+        elif any(p.name == 'linux_rootfs' for p in self.table.parts):
+            source = 'erhai-switch-android-archive'
+            self.channel.run('installer-device android-archive')
+            try:
+                for name in TRIPLET:
+                    remote = '/run/linux/var/lib/erhai/switch/android/' + name.removesuffix('_a') + '.img'
+                    path = android / (name + '.img')
+                    self.channel.download(remote, path)
+                    expected = self.channel.run('sha256sum ' + quote(remote)).split()[0]
+                    need(path.stat().st_size == info[name]['bytes'] and digest(path) == expected,
+                         f'Incomplete original {name} backup')
+            finally:
+                self.channel.run('umount /run/linux')
+        else:
+            raise ValueError('Reinstallation needs the original --android-backup triplet')
+        for name in TRIPLET:
+            path = android / (name + '.img')
+            android_info[name] = {'bytes': path.stat().st_size, 'sha256': digest(path)}
+        save_json(backup / 'backup.json', dict(serial=self.args.serial, disk_guid=self.table.guid,
+                  table_sha256=digest(backup / 'table.txt'), gpt_sha256=digest(backup / 'gpt.bin'),
+                  current=info, android=android_info, android_source=source))
+        return backup
+
+    def validate_bundle(self):
+        need(self.manifest and self.manifest.get('format') == 1, 'Expected installer bundle format 1')
+        need(self.manifest['data_bytes'] > 0, 'Invalid logical Data size')
+        need(logical_size(self.file('root')) == self.manifest['root_bytes'], 'Root logical size differs')
+        need(self.file('esp').stat().st_size == GIB, 'Expected a 1 GiB ESP')
+
+    def install(self):
+        self.validate_bundle()
+        new = plan(self.table, self.args.layout, self.manifest['root_bytes'], self.manifest['data_bytes'])
+        print('Proposed layout (all Android, Linux and macOS user data will be lost):')
+        show(new)
+        cmd = commands(self.table, new)
+        boot_role = 'boot_' + self.args.layout
+        self.file(boot_role)
+        if self.args.layout == 'dual':
+            self.linux_next()
+        self.preview('installer-device boot-info')
+        self.preview('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
+        self.preview('base64 /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
+        self.preview('sha256sum /run/gpt.bin')
+        for name in TRIPLET:
+            self.preview('base64 /dev/disk/by-partlabel/' + name + ' -> ' +
+                         str(self.work / 'backup/current' / (name + '.img')))
+        if self.args.android_backup:
+            self.preview('copy original host Android triplet -> ' + str(self.work / 'backup/android'))
+        elif self.existing == 'stock':
+            self.preview('retain current stock triplet -> ' + str(self.work / 'backup/android'))
+        elif any(p.name == 'linux_rootfs' for p in self.table.parts):
+            self.preview('installer-device android-archive')
+            for name in TRIPLET:
+                remote = '/run/linux/var/lib/erhai/switch/android/' + name.removesuffix('_a') + '.img'
+                self.preview('base64 ' + remote + ' -> ' + str(self.work / 'backup/android' / (name + '.img')))
+                self.preview('sha256sum ' + remote)
+            self.preview('umount /run/linux')
+        self.preview('installer-device inspect')
+        self.preview('blockdev --setrw ' + CFG['disk'])
+        self.preview(shlex.join(cmd))
+        self.preview('sgdisk --verify ' + CFG['disk'])
+        self.preview('installer-device inspect')
+        self.preview('sync; reboot-bootloader')
+        for part in new.parts[14:]:
+            self.preview(shlex.join([*self.fb.base, 'getvar', 'partition-size:' + part.name]))
+        for name in ('userdata', 'metadata'):
+            self.preview(shlex.join([*self.fb.base, 'erase', name]))
+        for name, file in [('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
+                           ('macos_data', self.work / 'data-init.sparse'), ('boot_a', self.file(boot_role))]:
+            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(file)]))
+        if not self.apply:
+            print('Read-only plan. Add --erase-android to execute this destructive installation.')
+            return
+        self.verify_files(['root', 'esp', boot_role])
+        live_sizes = self.boot_info()
+        need(self.file(boot_role).stat().st_size == live_sizes['boot_a']['bytes'],
+             'Sealed boot image must fill the boot_a partition')
+        self.work.mkdir(parents=True, exist_ok=True)
+        # Prepare host images before touching the GPT or erasing any partition.
+        encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
+        empty_overlay(self.work / 'data-init.sparse')
+        self.backup(live_sizes)
+        # Compare the complete live GPT after potentially long backup transfers.
+        need(parse(self.channel.run('installer-device inspect')) == self.table, 'GPT changed since planning')
+        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        self.channel.run(shlex.join(cmd))
+        checked = self.channel.run('sgdisk --verify ' + CFG['disk'])
+        need('No problems found' in checked, 'GPT verification failed; keep backup and stop')
+        actual = parse(self.channel.run('installer-device inspect'))
+        need(actual.parts[:15] == new.parts[:15] and
+             [(p.number, p.first, p.last, p.name, p.kind) for p in actual.parts[15:]] ==
+             [(p.number, p.first, p.last, p.name, p.kind) for p in new.parts[15:]], 'Written GPT differs from plan')
+        self.channel.reboot_bootloader()
+        need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
+        for part in new.parts[14:]:
+            size = int(self.fb.variable('partition-size:' + part.name), 16)
+            need(size == part.size, f'Fastboot has stale geometry for {part.name}')
+        for name in ('userdata', 'metadata'):
+            self.fb.run('erase', name)
+        for name, file in [('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
+                           ('macos_data', self.work / 'data-init.sparse'), ('boot_a', self.file(boot_role))]:
+            self.fb.flash(name, file)
+        print('Installation written. Keep the complete host backup.')
+        if self.args.layout == 'dual':
+            self.linux_next()
+        else:
+            self.fb.run('reboot')
+
+    def linux_next(self):
+        print('Linux partitions are empty. Install Linux using its own installer before booting the selector.')
+        prefix = 'python3 /path/to/onepluspad-2pro-mainline/tools/install.py'
+        base = prefix + ' --serial ' + quote(self.args.serial) + ' --work /path/to/linux-install'
+        print('NEXT Restore the saved original Android triplet to boot Android for the Linux installer:')
+        for name in TRIPLET:
+            print(shlex.join([*self.fb.base, 'flash', name, str(self.work / 'backup/android' / (name + '.img'))]))
+        print(shlex.join([*self.fb.base, 'reboot']))
+        print(base + ' --phase backup')
+        print(base + ' --phase prepare --rootfs /path/to/rootfs.squashfs')
+        print(base + ' --phase install --erase-linux')
+        print('Then reinstall the matching coexistence boot_a and refresh the Linux switch archive; see INSTALL.')
+
+    def installed_version(self):
+        need(all(any(p.name == name and p.kind == kind for p in self.table.parts)
+                 for name, kind in TYPES.items() if name.startswith('macos_')), 'Missing typed macOS partitions')
+        text = self.channel.run('installer-device version')
+        print('Installed VERSION: ' + text)
+        print('Candidate VERSION: ' + self.manifest['version'])
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+
+    def update(self):
+        self.validate_bundle()
+        installed = self.installed_version()
+        esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
+        boot_role = 'boot_' + ('dual' if any(p.name == 'linux_rootfs' for p in self.table.parts) else 'macos')
+        info = self.boot_info()
+        boot_changes = info['boot_a']['sha256'] != self.manifest['files'][boot_role]['sha256']
+        self.preview(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
+        for name in ('BOOT.BIN', 'VERSION'):
+            self.preview('base64 /run/esp/EFI/DARWIN/' + name + ' -> ' + str(self.work / 'update-backup' / name))
+            self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
+        if boot_changes:
+            self.preview('base64 /dev/disk/by-partlabel/boot_a -> ' + str(self.work / 'update-backup/boot_a.img'))
+        self.preview('umount /run/esp')
+        for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:
+            self.preview('upload ' + str(self.file(role)) + ' -> /run/' + name)
+            self.preview('sha256sum /run/' + name)
+        self.preview('blockdev --setrw ' + CFG['disk'])
+        self.preview(f'mount -t vfat -o rw {esp_device} /run/esp')
+        self.preview('cp /run/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.NEW && cp /run/VERSION.NEW /run/esp/EFI/DARWIN/VERSION.NEW && sync')
+        self.preview('mv /run/esp/EFI/DARWIN/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.BIN && mv /run/esp/EFI/DARWIN/VERSION.NEW /run/esp/EFI/DARWIN/VERSION && sync')
+        for name in ('BOOT.BIN', 'VERSION'):
+            self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
+        self.preview('umount /run/esp; sync; reboot-bootloader')
+        if boot_changes:
+            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
+        if not self.apply:
+            print('Read-only update plan. --erase-android authorizes execution; update never erases Android or Data.')
+            return
+        need(installed and installed['root_sha256'] == self.manifest['root_sha256'] and
+             installed['data_bytes'] == self.manifest['data_bytes'],
+             'Boot-only update requires the same root image and logical Data size in VERSION')
+        self.verify_files(['payload', 'version', boot_role])
+        need(self.file(boot_role).stat().st_size == info['boot_a']['bytes'], 'boot_a image capacity differs')
+        backup = self.work / 'update-backup'
+        backup.mkdir(parents=True)
+        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
+        try:
+            for name in ('BOOT.BIN', 'VERSION'):
+                remote = '/run/esp/EFI/DARWIN/' + name
+                self.channel.download(remote, backup / name)
+                need(digest(backup / name) == self.channel.run('sha256sum ' + quote(remote)).split()[0],
+                     f'{name} backup transfer mismatch')
+            if boot_changes:
+                self.channel.download('/dev/disk/by-partlabel/boot_a', backup / 'boot_a.img')
+                need(digest(backup / 'boot_a.img') == info['boot_a']['sha256'], 'boot_a backup mismatch')
+            self.channel.run('umount /run/esp')
+            # Both new files are staged in RAM and checked before ESP becomes writable.
+            for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:
+                self.channel.upload(self.file(role), '/run/' + name)
+                need(self.channel.run('sha256sum /run/' + name).split()[0] == self.manifest['files'][role]['sha256'],
+                     f'{name} transfer mismatch')
+            self.channel.run('blockdev --setrw ' + CFG['disk'])
+            self.channel.run(f'mount -t vfat -o rw {esp_device} /run/esp')
+            self.channel.run('cp /run/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.NEW && '
+                             'cp /run/VERSION.NEW /run/esp/EFI/DARWIN/VERSION.NEW && sync && '
+                             'mv /run/esp/EFI/DARWIN/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.BIN && '
+                             'mv /run/esp/EFI/DARWIN/VERSION.NEW /run/esp/EFI/DARWIN/VERSION && sync')
+            for role, name in [('payload', 'BOOT.BIN'), ('version', 'VERSION')]:
+                need(self.channel.run('sha256sum /run/esp/EFI/DARWIN/' + name).split()[0] ==
+                     self.manifest['files'][role]['sha256'], 'ESP update readback mismatch')
+        finally:
+            self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
+        self.channel.reboot_bootloader()
+        if boot_changes:
+            need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
+            self.fb.flash('boot_a', self.file(boot_role))
+        print('Boot payload updated; root and Data were not written.')
+        self.fb.run('reboot')
+
+    def restore_android(self):
+        backup = self.args.backup.resolve()
+        record = json.loads((backup / 'backup.json').read_text())
+        need(record['serial'] == self.args.serial and record['disk_guid'] == self.table.guid,
+             'Backup belongs to a different tablet or disk')
+        need(digest(backup / 'table.txt') == record['table_sha256'] and
+             digest(backup / 'gpt.bin') == record['gpt_sha256'], 'GPT backup differs from saved record')
+        original = parse((backup / 'table.txt').read_text())
+        validate(original)
+        need(original.parts[:14] == self.table.parts[:14], 'Protected partitions differ from backup')
+        for name in TRIPLET:
+            path = backup / 'android' / (name + '.img')
+            need(path.stat().st_size == record['android'][name]['bytes'] and
+                 digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
+        show(original)
+        self.preview('upload saved gpt.bin to RAM; sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
+        for name in TRIPLET:
+            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(backup / 'android' / (name + '.img'))]))
+        self.preview('fastboot erase userdata; fastboot erase metadata; fastboot reboot')
+        if not self.apply:
+            print('Read-only recovery plan. Add --erase-android to restore and erase Android data.')
+            return
+        self.channel.upload(backup / 'gpt.bin', '/run/restore-gpt.bin')
+        need(self.channel.run('sha256sum /run/restore-gpt.bin').split()[0] == record['gpt_sha256'], 'GPT transfer mismatch')
+        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        self.channel.run('sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
+        need('No problems found' in self.channel.run('sgdisk --verify ' + CFG['disk']), 'Restored GPT is invalid')
+        need(parse(self.channel.run('installer-device inspect')) == original, 'Restored GPT differs')
+        self.channel.reboot_bootloader()
+        need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
+        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
+            self.fb.flash(name, backup / 'android' / (name + '.img'))
+        for name in ('userdata', 'metadata'):
+            self.fb.run('erase', name)
+        self.fb.run('reboot')
+        print('Original Android boot and saved GPT restored. Complete Android setup again.')
+        print('This does not recover erased files or old Linux/macOS filesystems. Keep the bootloader unlocked.')
+
+
+def cli(argv=None):
+    p = argparse.ArgumentParser(description='Standalone Erhai installer. Default: read-only plan.')
+    p.add_argument('action', nargs='?', choices=('inspect', 'install', 'update', 'restore-android'), default='install')
+    p.add_argument('--serial', required=True)
+    p.add_argument('--bundle', type=Path, help='Local bundle produced by tools/installer-pack')
+    p.add_argument('--layout', choices=('macos', 'dual'), default='macos')
+    p.add_argument('--work', type=Path, default=Path('erhai-install'), help='Private host backup and scratch directory')
+    p.add_argument('--backup', type=Path, help='Saved backup directory for restore-android')
+    p.add_argument('--android-backup', type=Path, help='Original full boot_a.img/init_boot_a.img/vendor_boot_a.img')
+    p.add_argument('--installer-image', type=Path, help='RAM image, required for restore without a bundle')
+    p.add_argument('--memory-output', type=Path, help='inspect: export this tablet memory map for the build')
+    p.add_argument('--port', help='Optional USB ACM path; auto-detected when exactly one exists')
+    p.add_argument('--fastboot', default='fastboot', help='Fastboot executable')
+    p.add_argument('--erase-android', action='store_true', help='Execute the printed transaction (install/restore destroy data)')
+    args = p.parse_args(argv)
+    if args.action in ('install', 'update') and not args.bundle:
+        p.error('--bundle is required')
+    if args.action == 'inspect' and not (args.bundle or args.installer_image):
+        p.error('inspect needs --installer-image or --bundle')
+    if args.action == 'inspect' and args.erase_android:
+        p.error('inspect is always read-only; omit --erase-android')
+    if args.action == 'restore-android' and (not args.backup or not (args.bundle or args.installer_image)):
+        p.error('restore-android needs --backup and --bundle or --installer-image')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', args.serial):
+        p.error('Invalid serial')
+    os.umask(0o077)
+    app = Installer(args)
+    try:
+        app.connect()
+        getattr(app, args.action.replace('-', '_'))()
+        if not app.apply:
+            app.channel.reboot_bootloader()
+            need(app.fb.variable('current-slot') == 'a', 'RAM session did not return to slot-A fastboot')
+            print('Returned to fastboot without issuing storage write commands.')
+    finally:
+        if app.channel:
+            app.channel.close()
+
+
+if __name__ == '__main__':
+    cli()

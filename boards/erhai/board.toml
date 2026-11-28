@@ -421,3 +421,116 @@ rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
 # PianoThermal owns the 125 C critical shutdown for all SoC zones.
 thermal_passive_mc = 105000
 thermal_hysteresis_mc = 5000
+
+# OPD2413 512 GB stock geometry; prepare-dualboot.py at the installer source pin.
+# Existing userdata is deliberately not moved to a new alignment.
+[installer]
+disk = "/dev/sda"
+sector_bytes = 4096
+disk_sectors = 124196864
+last_usable_lba = 124196858
+userdata_first_lba = 3617586
+alignment_bytes = 8388608
+android_gib = 16
+linux_root_gib = 60
+project_id = "24926"
+usb_vendor = "0x1d6b"
+usb_product = "0x0104"
+
+[[installer.protected]]
+number = 1
+first = 6
+last = 7
+name = "ssd"
+type = "2C86E742-745E-4FDD-BFD8-B6A7AC638772"
+
+[[installer.protected]]
+number = 2
+first = 8
+last = 16391
+name = "persist"
+type = "6C95E238-E343-4BA8-B489-8681ED22AD0B"
+
+[[installer.protected]]
+number = 3
+first = 16392
+last = 16647
+name = "misc"
+type = "82ACC91F-357C-4A68-9C8F-689E1B1A23A1"
+
+[[installer.protected]]
+number = 4
+first = 16648
+last = 16775
+name = "keystore"
+type = "DE7D4029-0F5B-41C8-AE7E-F6C023A02B33"
+
+[[installer.protected]]
+number = 5
+first = 16776
+last = 16903
+name = "frp"
+type = "91B72D4D-71E0-4CBF-9B8E-236381CFF17A"
+
+[[installer.protected]]
+number = 6
+first = 16904
+last = 16919
+name = "vbmeta_system_a"
+type = "1344859D-3A6A-4C14-A316-9E696B3A5400"
+
+[[installer.protected]]
+number = 7
+first = 16920
+last = 16935
+name = "vbmeta_system_b"
+type = "FE3AB853-5B66-4D4A-BF85-8D90AF1C2C4A"
+
+[[installer.protected]]
+number = 8
+first = 16936
+last = 16951
+name = "vbmeta_vendor_a"
+type = "5A33B410-CD1F-4987-A6F3-1E6282A671D1"
+
+[[installer.protected]]
+number = 9
+first = 16952
+last = 16967
+name = "vbmeta_vendor_b"
+type = "FE3AB853-5B66-4D4A-BF85-8D90AF1C2C4A"
+
+[[installer.protected]]
+number = 10
+first = 16968
+last = 33351
+name = "metadata"
+type = "988A98C9-2910-4123-AAEC-1CF6B1BC28F9"
+
+[[installer.protected]]
+number = 11
+first = 33352
+last = 98887
+name = "rawdump"
+type = "66C9B323-F7FC-48B6-BF96-6F32E335A428"
+
+[[installer.protected]]
+number = 12
+first = 98888
+last = 107243
+name = "splash_odm"
+type = "0F067530-C185-41B8-AE6E-81FB2C3DD282"
+
+[[installer.protected]]
+number = 13
+first = 107244
+last = 369387
+name = "hybridswap"
+type = "19BD2752-DBDE-477E-AB4E-4E5F8246FFC1"
+
+[[installer.protected]]
+number = 14
+first = 369388
+last = 3617585
+name = "super"
+type = "89A12DE1-5E41-4CB3-8B4C-B1441EB5DA38"

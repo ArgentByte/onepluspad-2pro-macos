@@ -1,99 +1,93 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# 安装与回退
+# 安装、升级和恢复 Android
 
 [English](INSTALL.en.md)
 
-当前提供构建和启动组件，没有自动分区安装器。以下为手工安装流程；命令中的设备、分区号和路径必须由本机读回，不能套用别人的数字。构建见 [BUILD](BUILD.md)，选择器机制及封装参数见 [共存入口](../boot/select/README.md)，安全差异见 [SECURITY](../SECURITY.md)。
+`tools/install` 支持已解锁的一加平板 2 Pro（OPD2413、512 GB、活动 A 槽），不要求平板预装 Ubuntu。安装主机使用 Linux 或 macOS，需要 Python 3.11+、fastboot 和 USB 串口访问权限。安装包在本地按 [BUILD](BUILD.md#独立安装器与安装包) 生成，包含 Apple 输入及可能的本机校准，不能公开分发。开始时将平板置于 bootloader fastboot；不用 fastbootd。
 
-## 1. 适用布局与备份
+## 1. 只读预览与备份
 
-支持已解锁、已装可启动 Ubuntu 的一加平板 2 Pro（erhai），保留原厂 Android 与原厂引导链，以 A 槽和 `erhai-switch` 存档切换。B 槽不能作为恢复方案。目标 UFS 使用 GPT、4096 字节逻辑块，并有独立的以下分区；不支持覆盖现有系统分区安装。
+先运行不带执行开关的命令：
 
-| 名字 | GPT 类型 GUID | 内容 |
+```sh
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --layout macos --work /path/to/private-install
+```
+
+工具通过 `fastboot boot` 临时运行 RAM 安装环境，从 USB 串口核对机型、project ID、设备身份和 GPT，打印当前分区、完整新布局和写入命令，然后回 fastboot。默认不改 GPT、不擦除、不刷分区。串口只有一个时自动识别；多个时加 `--port /dev/ttyACM0`（Linux）或 `/dev/cu.usbmodem…`（macOS）。串口路径不能代替设备身份检查。
+
+真正安装必须加 `--erase-android`。**这是重新分区安装，会清空 Android、Linux 和 macOS 的用户数据。** 安装器在任何写盘前，将当前 GPT、当前 A 槽三件套和原厂 Android 三件套保存到主机 `--work/backup/` 并检查传输完整性。已有 Linux 时，原厂三件套来自以 `ro,noload` 挂载的 `erhai-switch` 存档；原厂布局默认备份当前三件套。当前启动组件已修改或仅装过 macOS 时，用 `--android-backup /path/to/original-android` 指定同机原厂 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img`。不能将修改过的 boot 当作原厂备份。
+
+每次安装使用新的 `--work` 目录，不覆盖之前的备份。GPT 和启动镜像备份不包含用户文件；需要保留的文件必须另行备份。B 槽不是回退方案。写入失败时工具停止，不重试写盘；保留备份，使用恢复命令。
+
+## 2. 分区布局与容量
+
+安装器只接受已知的 512 GB 原厂布局、Linux 双系统布局和兼容的三系统布局；不认识的起点、类型、分区名或容量直接拒绝。GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性。`userdata` 改为 16 GiB；其后按 8 MiB 对齐分配。
+
+| `--layout` | Android 之后的分配 | 启动入口 |
 | --- | --- | --- |
-| `macos_esp` | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` | FAT32，建议 1 GiB，UEFI 只读载荷 |
-| `macos_root` | `7C3457EF-0000-11AA-AA11-00306543ECAC` | 完整 `root.img`，含 manifest 和两个系统窗口 |
-| `macos_data` | `7C3457EF-0000-11AA-AA11-00306543ECAC` | 持久覆盖层；不是直接可挂载的 APFS 镜像 |
+| `macos` | ESP 1 GiB、根卷、Data 占全部剩余空间 | 直接启动 macOS，无系统选择器 |
+| `dual` | 先 Linux，后 macOS；两者总份额相等，差不超过 8 MiB | 共存选择器，默认 Ubuntu，一次性请求进入 macOS |
 
-在平板 Ubuntu 读 `lsblk -b -o NAME,SIZE,LOG-SEC,PARTLABEL,PARTTYPE,MOUNTPOINTS`，用 `sgdisk --print /dev/目标磁盘` 确定目标磁盘、空闲区和分区号。把 GPT 备份（`sgdisk --backup=/path/to/gpt.bin /dev/目标磁盘`）、Ubuntu/Android 用户数据、`/var/lib/erhai/switch/` 整目录和当前 A 槽三件套（`boot_a`、`init_boot_a`、`vendor_boot_a`）保存到主机。三件套用完整分区读取，例如以 root 执行 `dd if=/dev/disk/by-partlabel/boot_a of=/path/to/backup/boot.img bs=4M status=progress`，另外两份同理。确认备份可读、来源和容量正确。
+Linux 份额里 `linux_rootfs` 为 60 GiB，余下为 `linux_data`。macOS 的 `macos_root` 按完整 `root.img` 的逻辑长度向上对齐，下方容量示例采用 48 GiB；不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
 
-恢复依赖主机 fastboot 和原三件套。安装前准备好对应设备的恢复命令，不用其他设备的镜像。
+覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 的布局中，单装 macOS 的 Data 分区约 394.969 GiB；双系统的 Linux 与 macOS 各约 221.984 GiB，macOS Data 分区约 172.984 GiB。Data 的实际可用容量仍由构建时 `--data-size-mib` 决定；安装器拒绝装不下的种子，不自动扩大其文件系统。
 
-## 2. 手工准备分区
+ESP、完整 root 和 Data 初始化块使用 `fastboot -S 256M flash` 写入 Android sparse 镜像。Data 种子在 `BOOT.BIN` 内；**不向 `macos_data` 写入 APFS `data.img` 或 `scratch-data.img`**。安装仅将覆盖层首块初始化，之后由驱动展开种子。固件/XNU 的分区写入规则不变；主机安装器的有损流程是单独的显式操作。
 
-已有三个专用分区时不重建、不格式化。没有足够的未分配空间时，先备份并在原文件系统卸载的维护环境中用适合该文件系统的工具缩小文件系统，再缩小分区；不能只移动 GPT 末端，不能在线缩小已挂载的 ext4，也不能触碰 Android userdata。现有工具不自动完成这一步；不能安全腾出连续空间时停止安装。
-
-在未分配空间中用 `sgdisk` 手工创建三个分区：每个分区用 `--new=编号:首LBA:末LBA --typecode=编号:上述GUID --change-name=编号:上述名字`，最后传入目标磁盘。各区间不得重叠，原分区起点不动。重新读分区表（必要时重启 Ubuntu）后，用 `sgdisk --info=编号 /dev/目标磁盘` 和 `lsblk` 核对每个类型、名字、首块、块数和挂载状态。名字必须唯一；不得只凭 `/dev/sdaN` 或标签符号链接判断。
-
-`macos_root` 至少容纳 `root.img` 的完整逻辑长度。Data 容量按构建的逻辑 Data 大小计算：令 `N=ceil(Data字节数/4096)`，覆盖层至少需要 `4096*(1+ceil(N/32768)+N)` 字节。例如 50 GiB Data 需要略多于 50 GiB 的分区；不能按稀疏文件实际占用空间计算。选择小一些的 `--data-size-mib` 或留足分区余量。
-
-## 3. 构建并铺设载荷
-
-按 BUILD 从本机取得内存图，构建一套匹配的 root、Data 种子、KC、信任缓存和 ESP 载荷。首次临时启动保留五分钟复位：
+## 3. 只装 macOS
 
 ```sh
-tools/build desktop --inputs /path/to/inputs --output /path/to/build \
-  --esp --persistent-data
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --layout macos --work /path/to/private-install --erase-android
 ```
 
-将需要的输出传到平板 Ubuntu 的临时目录。每次写入前重新核对类型 GUID、名字、容量和未挂载状态。以下命令由平板 Ubuntu 的 root 执行，路径指向刚核对的专用分区：
+完成备份后，工具改表、回 fastboot、核对新容量、擦除 `userdata` 和 `metadata`，写入 macOS 三个分区，最后写直启 `boot_a` 并重启。不改 `init_boot_a`、`vendor_boot_a`，不安装系统切换菜单。原厂 Android 的系统和固件分区保留，恢复入口是主机上的原厂备份。
+
+## 4. Linux 与 macOS 双系统
 
 ```sh
-dd if=/path/to/build/desktop/volumes/root.img \
-  of=/dev/disk/by-partlabel/macos_root bs=4M conv=fsync status=progress
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
+  --layout dual --work /path/to/private-install --erase-android
 ```
 
-写完整 root 文件，不单独格式化为 APFS，不跳过 manifest。写入完成后可用 `cmp -n 镜像逻辑字节数 镜像 分区设备` 读回比较。
-
-Data 种子在 `BOOT.BIN` 内。`macos_data` 用驱动的 `SHNGDATA` 覆盖层格式保存改动，**不要把 `data.img` 或 `scratch-data.img` 用 dd 写入该分区，也不要运行 mkfs.apfs**。仅在首次建立、确认可清空的专用 Data 分区上，把首个 4096 字节块清零：
+本工具创建两套分区并安装 macOS 与共存 `boot_a`；Linux 分区此时为空，因此停留在 fastboot，不启动空的默认 Ubuntu。输出中会列出恢复原厂三件套、启动 Android 后调用 Linux 项目安装器的命令：
 
 ```sh
-dd if=/dev/zero of=/dev/disk/by-partlabel/macos_data bs=4096 count=1 conv=fsync
+python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
+  --serial DEVICE_SERIAL --work /path/to/linux-install --phase backup
+python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
+  --serial DEVICE_SERIAL --work /path/to/linux-install --phase prepare \
+  --rootfs /path/to/rootfs.squashfs
+python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
+  --serial DEVICE_SERIAL --work /path/to/linux-install --phase install --erase-linux
 ```
 
-首次持久启动会初始化覆盖层，并把种子展开为自包含存储。已有 Data 绝不能执行清零步骤。更新前备份整个分区及原 `BOOT.BIN`；保留相同逻辑 Data 大小。旧存储尚未展开时必须保留原种子；不要用 `data-store-replace` 或 `sheng-data-reset` 掩盖种子不匹配，它们会丢弃旧数据。
+Linux 安装器仍有自己的前提（root Android、KernelSU 切换组件、adb 和构建环境），按它的安装文档准备。它负责 Linux 内容与启动激活，不负责 macOS。Linux 安装完成后会换掉共存入口；再进入 fastboot，运行下节 `update` 恢复匹配的共存 `boot_a`，并按[共存入口](../boot/select/README.md)在 Ubuntu 更新 `erhai-switch` 存档和安装 macOS 菜单。未更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
 
-首次 ESP 可使用现有镜像工具：从 GPT 取得首块和块数（4096 字节单位），在主机执行：
+## 5. 升级启动载荷
 
 ```sh
-tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
-  --first-lba "$esp_first_lba" --blocks "$esp_blocks"
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
+  --work /path/to/private-update
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
+  --work /path/to/private-update --erase-android
 ```
 
-传到平板后，将 `esp.fat` 完整写入经 EFI 类型和名字双重确认的、未挂载的 `macos_esp`，方法同 root。固件/XNU 始终只读 ESP；铺设由 Ubuntu 完成。升级已有 ESP 时保留 FAT 和其他文件，挂载专用 ESP，把新载荷写为 `EFI/DARWIN/BOOT.NEW`，确认写入完整后重命名为 `BOOT.BIN`，执行 `sync` 并卸载。保存旧 `BOOT.BIN` 以便回退。
+两条命令都会先显示 ESP 上 `EFI/DARWIN/VERSION` 的已装版本和候选版本。第一条只预览；第二条授权执行。此处复用执行开关，但 **update 不擦 Android，不写 root 或 Data，不改 GPT**。只允许 root 内容标识和 Data 逻辑长度都一致的启动载荷更新；旧 ESP 没有可识别的 VERSION 时拒绝执行，不能猜测兼容性。
 
-视频固件和本机传感器包按 [BUILD](BUILD.md) 所列路径放到 ESP；校准数据保持私有。系统镜像、KC、信任缓存和账户文件同样不公开上传。
+更新先把旧 `BOOT.BIN`、`VERSION` 及需要替换的 `boot_a` 备份到 `--work/update-backup/`，将新文件传入 RAM、核对后，再通过 USB 串口在专用 ESP 上写 `.NEW`、同步、重命名并卸载。保留 ESP 上的其他固件和校准文件。`boot_a` 仅在完整镜像哈希变化时用 fastboot 写入。更新后保留旧包和备份；升级系统根卷或改变 Data 容量不属于此命令。
 
-## 4. 临时启动
+## 6. 恢复 Android
 
-在平板进入 fastboot 后，主机执行：
+平板在 fastboot 时，先去掉执行开关查看恢复计划，再执行：
 
 ```sh
-fastboot -s DEVICE_SERIAL boot /path/to/build/boot-esp-persistent.img
+python3 tools/install restore-android --serial DEVICE_SERIAL \
+  --installer-image /path/to/installer.img --backup /path/to/private-install/backup \
+  --erase-android
 ```
 
-确认进入桌面，重启回 Ubuntu，再启动确认 Data 的文件保留。默认定时复位只影响运行时长，**临时启动并不代表不写数据**：这里启用了专用 Data 持久写入。需要易失 Data 时构建省略 `--persistent-data`，使用 `boot-esp.img`。
+工具核对备份所属设备、磁盘与保留分区，在 RAM 中恢复保存的 GPT，再通过 fastboot 恢复原厂 A 槽三件套，擦除 `userdata` 和 `metadata` 后启动 Android。恢复的是**安装前保存的分区表**；若备份来自双系统或三系统，相关分区仍会存在。不会恢复已擦除的 Android 文件，也不会恢复之前的 Linux/macOS 文件系统。启动后重新完成 Android 设置；保留解锁状态和主机备份。
 
-## 5. 持久共存入口
-
-构建常驻版本时加 `--reset-after 0`，按上节更新其匹配的 ESP 载荷；常驻模式保留启动守卫。使用 [选择器文档](../boot/select/README.md) 的 `boot-build-coexist.py` 生成 `combined.img`，以 `fastboot boot` 验证同一合体镜像的 Ubuntu 默认路径及一次性 macOS 路径，再用 `boot-seal-coexist.py` 封装成 `sealed/boot.img`。一次性请求由平板 Ubuntu 的 `tools/reboot-macos` 写入；随后临时启动同一合体镜像即可消费请求。
-
-三件套备份与恢复命令就绪、两条路径均可启动后，在 fastboot 中确认 `current-slot` 为 `a`，仅写 `boot_a`：
-
-```sh
-fastboot -s DEVICE_SERIAL getvar current-slot
-fastboot -s DEVICE_SERIAL flash boot_a /path/to/sealed/boot.img
-fastboot -s DEVICE_SERIAL reboot
-```
-
-在 Ubuntu 从 `boot_a` 读回完整镜像并与 `sealed/boot.img` 比较，然后按选择器文档执行 `boot-update-switch-store.py --install`、`erhai-switch verify --slot _a`，同步 Ubuntu 切换存档并保留原 boot。安装 `boot/select/launcher/install` 提供菜单。否则从 Android 切回 Ubuntu 会恢复旧启动入口。
-
-不写 B 槽、vbmeta、原厂固件链、dtbo、recovery、misc、persist、校准或 userdata。`init_boot_a` 和 `vendor_boot_a` 保留原样；仅恢复时使用其原备份。
-
-## 6. 回退与升级
-
-只更新 ESP 时，在 Ubuntu 恢复旧 `BOOT.BIN` 及匹配载荷；涉及 root/Data 版本变化时一起恢复对应备份。恢复默认 Ubuntu boot 时，在 fastboot 执行 `fastboot -s DEVICE_SERIAL flash boot_a /path/to/backup/boot.img` 再重启。其余启动组件若未改变，不重刷；确需整套恢复时只使用同机匹配的 A 槽三件套，不借用 B 槽。
-
-随后按选择器文档执行 `boot-update-switch-store.py --restore` 和 `erhai-switch verify --slot _a`，可用 `boot/select/launcher/install --uninstall` 移除菜单。保留 macOS 专用分区不会影响 Ubuntu 回退；删除分区或重新扩容是另一项手工磁盘操作，先备份。
-
-Ubuntu 内核包升级可能覆盖合体入口。升级后以对应版本重新构建并临时启动两条路径，再安装新合体镜像。保留可恢复的旧三件套和 macOS 载荷直到升级完成。
+常规安装与升级不写 B 槽、vbmeta、xbl/abl/tz/hyp/aop/devcfg/uefi、persist、校准、dtbo、recovery 或 misc。恢复三件套是唯一写 `init_boot_a`、`vendor_boot_a` 的操作。

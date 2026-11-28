@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Commands originate from the local host installer. Each response is framed;
+# failures stop that transaction, and never trigger a write retry.
+export PATH=/bin LC_ALL=C
+while IFS=' ' read -r token command; do
+    case "$token" in
+        I[0-9]*)
+            printf '\nBEGIN %s\n' "$token"
+            /bin/sh -c "$command"
+            result=$?
+            printf '\nEND %s %s\n' "$token" "$result"
+            ;;
+    esac
+done

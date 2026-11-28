@@ -206,3 +206,48 @@ Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存�
 项目版本从根目录 `VERSION` 读取，提交号在构建时读取 Git HEAD。XNU、KC、相机 App 和 Data 种子共用此来源。用户可通过 `ioreg`、`uname -v` 及 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 查版本；参见[系统版本与许可](SYSTEM-IDENTITY.md)。
 
 项目 bundle 的版权来自各驱动 JSON 描述文件的必填 `copyright` 字段；外部描述文件仍从钉住源码取得时，本地同名 JSON 只声明 bundle 元数据。相机使用 `APP_CONFIG` 中的同名字段。纯原创组件显式写空字符串，构建追加项目版权；缺字段或字段非字符串会失败。
+
+## 独立安装器与安装包
+
+安装主机仅需 Python 和 fastboot；下面的打包在 Linux 构建主机及固定容器里完成。内存安装镜像复用上节钉住的 Linux Image，无已装 Ubuntu 的依赖。BusyBox、发行版 `sgdisk` 及其运行库见 `pins/installer.lock.toml`，所有文件按锁下载和核对，不修改主机软件包。
+
+```sh
+python3 tools/installer-build --inputs /path/to/inputs \
+  --linux-image /path/to/linux/Image --output /path/to/ram-installer
+```
+
+输出 `installer.img`、`initramfs.cpio.gz`、`initramfs.list`、`root/init` 和 `build.json`。RAM 环境通过 ACM 串口通信，不自动挂载内部文件系统；磁盘先设为只读。它带 900 秒普通复位期限（可用 `--session-seconds` 调整）、Gunyah 看门狗喂狗和明确的 `RESTART2("bootloader")` 回程工具。短时维护启动禁用深 idle，避免 hypervisor 在全机 idle 时冻结看门狗。首次用只读检查入口，必要时同时提取本机内存授权图：
+
+```sh
+python3 tools/install inspect --serial DEVICE_SERIAL \
+  --installer-image /path/to/ram-installer/installer.img \
+  --memory-output /path/to/memory.json
+```
+
+将该 JSON 作为桌面构建的 `--memory-map`；不再需要先从已装 Ubuntu 读取。准备匹配的 `root.img`、`BOOT.BIN`、Data 种子和生产配置 `boot-esp-persistent.img` 后，封装无选择器的 macOS 常驻入口：
+
+```sh
+python3 tools/boot-build-direct.py --inputs /path/to/inputs \
+  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/direct
+```
+
+`direct/boot.img` 保留 ESP-loader 的 kernel 和 DTB，使用钉住的 A 槽容量、OS version、AVB 属性与回滚元数据封装；不含 Linux 或 pmsg 选择器。双系统另外按 [选择器文档](../boot/select/README.md) 生成 `sealed/boot.img`。新启动镜像先临时启动确认，再持久安装。
+
+```sh
+python3 tools/installer-pack --inputs /path/to/inputs \
+  --installer-image /path/to/ram-installer/installer.img \
+  --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
+  --boot-macos /path/to/direct/boot.img --boot-dual /path/to/sealed/boot.img \
+  --data-size-mib 51200 --version 0.1.0 --output /path/to/bundle
+```
+
+只提供单系统包时省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件和本机校准文件，保持它们在 ESP 中的相对路径。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
+
+安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见 [INSTALL](INSTALL.md)。离线回归不触碰设备：
+
+```sh
+python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
+python3 tests/installer/test_transport.py -v
+```
+
+第一条还可用 `--recorded-gpt /path/to/private-gpt-capture.txt` 输入同机 `sgdisk --print`、`--info` 和 `lsblk` 读数；源码夹具仅保留通用几何，真实设备 GUID 留在本地日志。

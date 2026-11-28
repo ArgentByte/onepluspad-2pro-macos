@@ -307,3 +307,16 @@ Board device tree
   lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af
   (BSD-3-Clause). LICENSES/BSD-3-Clause.txt provides the license terms;
   copyright and attribution remain with each source file and its origin.
+
+Standalone host installer and RAM environment
+  Origin: https://github.com/yzddmr6/onepluspad-2pro-mainline,
+  0d1d32e870c94e5aff06f5b5b01aa5f3372ceaaf, by yzddmr6.
+  tools/installer/layout.py adapts tools/prepare-dualboot.py; the host transaction
+  workflow in tools/installer/main.py follows tools/install.py; boot/installer/init
+  adapts initramfs/init and initramfs/usb-acm. These adaptations are GPL-2.0-only;
+  the standalone transport, sparse encoder and packaging helpers are original
+  BSD-2-Clause-Patent code. See pins/installer.lock.toml for exact source files.
+  The generated RAM image includes unmodified Ubuntu arm64 BusyBox, GPT fdisk
+  and their runtime libraries, downloaded from the URLs and hashes in that lock.
+  It preserves each distribution package's copyright/license notices under
+  usr/share/doc. Binaries are generated build outputs, not source-tree files.

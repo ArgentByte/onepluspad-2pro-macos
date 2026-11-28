@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Read-only inspection helpers for the host installation transaction.
+set -eu
+. /etc/installer-board
+case "$1" in
+inspect)
+    printf 'MODEL='; tr -d '\000' </sys/firmware/devicetree/base/model; echo
+    printf 'CMDLINE='; cat /proc/cmdline
+    printf 'SECTOR='; blockdev --getss "$DISK"
+    echo TABLE
+    sgdisk --print "$DISK"
+    for n in $(sgdisk --print "$DISK" | awk '$1 ~ /^[0-9]+$/ {print $1}'); do
+        sgdisk --info="$n" "$DISK"
+    done
+    echo MOUNTS
+    cat /proc/mounts
+    ;;
+boot-info)
+    for name in boot_a init_boot_a vendor_boot_a; do
+        path="/dev/disk/by-partlabel/$name"
+        printf '%s ' "$name"; blockdev --getsize64 "$path"
+        sha256sum "$path"
+    done
+    ;;
+android-archive)
+    mkdir -p /run/linux
+    n=$(sgdisk --print "$DISK" | awk '$NF == "linux_rootfs" {print $1}')
+    test -n "$n"
+    mount -t ext4 -o ro,noload "$DISK$n" /run/linux
+    cd /run/linux/var/lib/erhai/switch/android
+    sha256sum -c SHA256SUMS
+    for name in boot init_boot vendor_boot; do
+        test "$(stat -c %s "$name.img")" = "$(blockdev --getsize64 /dev/disk/by-partlabel/${name}_a)"
+    done
+    ;;
+version)
+    mkdir -p /run/esp
+    n=$(sgdisk --print "$DISK" | awk '$NF == "macos_esp" {print $1}')
+    test -n "$n"
+    mount -t vfat -o ro "$DISK$n" /run/esp
+    if [ -f /run/esp/EFI/DARWIN/VERSION ]; then cat /run/esp/EFI/DARWIN/VERSION; else echo unknown; fi
+    umount /run/esp
+    ;;
+*) echo 'Unknown installer operation' >&2; exit 1 ;;
+esac

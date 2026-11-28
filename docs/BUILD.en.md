@@ -206,3 +206,48 @@ Desktop builds include the keyboard cover driver and its shared ADSP dependency.
 The root `VERSION` supplies the project version; builds read the revision from Git HEAD. XNU, the KC, the camera App and Data seed share this source. Users can inspect it with `ioreg`, `uname -v` and `/Library/Application Support/onepluspad-2pro-macos/VERSION`; see [System version and licenses](SYSTEM-IDENTITY.en.md).
 
 Project bundle attribution comes from the required `copyright` field in each driver JSON descriptor. When link descriptors remain in pinned upstream sources, the local same-name JSON owns only bundle metadata. The camera uses the same field in `APP_CONFIG`. An explicit empty string denotes original project code; the build appends the project copyright. Missing or non-string fields fail the build.
+
+## Standalone installer and bundle
+
+The installation host needs only Python and fastboot; packaging below runs on the Linux build host in fixed containers. The RAM installer reuses the pinned Linux Image above without depending on installed Ubuntu. BusyBox, distribution `sgdisk` and runtime libraries are locked in `pins/installer.lock.toml`; downloads are checked without modifying host packages.
+
+```sh
+python3 tools/installer-build --inputs /path/to/inputs \
+  --linux-image /path/to/linux/Image --output /path/to/ram-installer
+```
+
+Outputs include `installer.img`, `initramfs.cpio.gz`, `initramfs.list`, `root/init` and `build.json`. RAM userspace communicates over ACM serial, mounts no internal filesystem automatically and initially sets the disk read-only. It includes a 900-second normal-reset deadline (adjust with `--session-seconds`), Gunyah watchdog feeding and an explicit `RESTART2("bootloader")` return helper. Deep idle is disabled for this short maintenance boot so the hypervisor does not freeze the watchdog when all CPUs idle. Start with read-only inspection, optionally extracting this tablet's authorized memory map:
+
+```sh
+python3 tools/install inspect --serial DEVICE_SERIAL \
+  --installer-image /path/to/ram-installer/installer.img \
+  --memory-output /path/to/memory.json
+```
+
+Pass that JSON as `--memory-map` to the desktop build; installed Ubuntu is no longer needed to collect it. After preparing matching `root.img`, `BOOT.BIN`, Data seed and production `boot-esp-persistent.img`, package a persistent direct macOS entry without a selector:
+
+```sh
+python3 tools/boot-build-direct.py --inputs /path/to/inputs \
+  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/direct
+```
+
+`direct/boot.img` retains the ESP loader's kernel and DTB, packaging them with the pinned slot-A capacity, OS version, AVB properties and rollback metadata. It contains no Linux or pmsg selector. For dual boot, also generate `sealed/boot.img` following the [selector guide](../boot/select/README.en.md). Temporarily boot new images before persistent installation.
+
+```sh
+python3 tools/installer-pack --inputs /path/to/inputs \
+  --installer-image /path/to/ram-installer/installer.img \
+  --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
+  --boot-macos /path/to/direct/boot.img --boot-dual /path/to/sealed/boot.img \
+  --data-size-mib 51200 --version 0.1.0 --output /path/to/bundle
+```
+
+Omit `--boot-dual` for a macOS-only bundle. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware and this device's calibration using `--esp-files /path/to/esp-files`, preserving their relative ESP paths. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
+
+Bundles can be large and contain Apple files and device inputs; keep them local. See [INSTALL](INSTALL.en.md). Offline regressions do not touch devices:
+
+```sh
+python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
+python3 tests/installer/test_transport.py -v
+```
+
+The first command also accepts `--recorded-gpt /path/to/private-gpt-capture.txt` containing this tablet's `sgdisk --print`, `--info` and `lsblk` capture. Source fixtures retain only shared geometry; real device GUIDs remain in local logs.

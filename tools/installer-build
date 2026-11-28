@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Build the bounded RAM installer from pinned Linux and Ubuntu binaries."""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tomllib
+import urllib.request
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def newc(root, target):
+    """Serialize a reproducible initramfs without host-root device nodes."""
+    with target.open('wb') as raw, gzip.GzipFile(fileobj=raw, mode='wb', mtime=0, filename='') as archive:
+        def record(name, mode, data, ino):
+            nb = name.encode() + b'\0'
+            fields = [ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(nb), 0]
+            header = b'070701' + b''.join(f'{n:08x}'.encode() for n in fields)
+            archive.write(header + nb + bytes(-(len(header) + len(nb)) % 4))
+            archive.write(data + bytes(-len(data) % 4))
+        for ino, path in enumerate(sorted(root.rglob('*')), 1):
+            mode = path.lstat().st_mode
+            data = os.readlink(path).encode() if path.is_symlink() else (path.read_bytes() if path.is_file() else b'')
+            record(str(path.relative_to(root)), mode, data, ino)
+        record('TRAILER!!!', 0, b'', 0)
+
+
+def native(work):
+    lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
+    sysroot = work / 'sysroot'
+    root = work / 'root'
+    for directory in ('bin', 'lib/aarch64-linux-gnu', 'proc', 'sys', 'dev', 'run', 'etc', 'usr/share/doc'):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    for deb in lock['deb']:
+        subprocess.run(['dpkg-deb', '-x', work / 'inputs' / deb['filename'], sysroot], check=True)
+    shutil.copy2(sysroot / 'usr/bin/busybox', root / 'bin/busybox')
+    shutil.copy2(sysroot / 'sbin/sgdisk', root / 'bin/sgdisk')
+    applets = 'sh mount umount mountpoint mkdir ln cat sed head tr awk sleep sync stty watchdog blockdev dd base64 sha256sum stat cp mv rm printf reboot'.split()
+    for name in applets:
+        (root / 'bin' / name).symlink_to('busybox')
+    libraries = ('ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6', 'libgcc_s.so.1',
+                 'libstdc++.so.6', 'libuuid.so.1', 'libpopt.so.0')
+    for name in libraries:
+        source = next(sysroot.rglob(name)).resolve()
+        shutil.copyfile(source, root / 'lib/aarch64-linux-gnu' / name)
+    (root / 'lib/ld-linux-aarch64.so.1').symlink_to('aarch64-linux-gnu/ld-linux-aarch64.so.1')
+    # Retain distribution copyright/license notices in the resulting RAM image.
+    for notice in sysroot.glob('usr/share/doc/*/copyright'):
+        destination = root / 'usr/share/doc' / notice.parent.name
+        destination.mkdir(exist_ok=True)
+        shutil.copyfile(notice, destination / 'copyright')
+    for source, target in [('init', 'init'), ('server', 'bin/installer-server'), ('device', 'bin/installer-device')]:
+        shutil.copy2(REPO / 'boot/installer' / source, root / target)
+    subprocess.run(['aarch64-linux-gnu-gcc', '-nostdlib', '-static', '-Wl,--build-id=none',
+                    REPO / 'boot/installer/reboot-bootloader.S', '-o', root / 'bin/reboot-bootloader'], check=True)
+    config = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['installer']
+    seconds = json.loads((work / 'options.json').read_text())['session_seconds']
+    (root / 'etc/installer-board').write_text(
+        f'DISK={config["disk"]}\nUSB_VENDOR={config["usb_vendor"]}\nUSB_PRODUCT={config["usb_product"]}\nSESSION_SECONDS={seconds}\n')
+    newc(root, work / 'initramfs.cpio.gz')
+    (work / 'initramfs.list').write_text('\n'.join(str(p.relative_to(root)) for p in sorted(root.rglob('*'))) + '\n')
+    coexist = runpy.run_path(str(REPO / 'tools/boot-build-coexist.py'))
+    build = runpy.run_path(str(REPO / 'tools/build'))
+    linux, _, dtb, _, version, addresses, capacity = coexist['linux_inputs'](work / 'inputs' / build['PIN']['linux_boot']['filename'], work)
+    image = (work / 'Image').read_bytes()
+    pin = tomllib.loads((REPO / 'pins/linux-build.lock.toml').read_text())['release']
+    if hashlib.sha256(image).hexdigest() != pin['image_sha256']:
+        raise ValueError('Linux Image differs from pinned rebuild')
+    cmdline = b'rdinit=/init erhai.installer=1 console=tty0 panic=10 softlockup_panic=1 cpuidle.off=1'
+    # Disable deep idle in this short maintenance boot so the hypervisor does
+    # not freeze the watchdog while the entire guest is idle.
+    coexist['write_v2'](work / 'installer.img', image, (work / 'initramfs.cpio.gz').read_bytes(),
+                       dtb, cmdline, version, addresses, capacity)
+    output = dict(kernel_sha256=pin['image_sha256'], image_bytes=(work / 'installer.img').stat().st_size,
+                  initramfs_bytes=(work / 'initramfs.cpio.gz').stat().st_size, session_seconds=seconds,
+                  cmdline=cmdline.decode())
+    (work / 'build.json').write_text(json.dumps(output, indent=2) + '\n')
+    print(json.dumps(output, indent=2))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--inputs', type=Path, required=True)
+    p.add_argument('--linux-image', type=Path, required=True, help='Pinned rebuilt Image from boot/select')
+    p.add_argument('--output', type=Path, required=True, help='New build directory')
+    p.add_argument('--session-seconds', type=int, default=900, help='RAM session recovery deadline')
+    args = p.parse_args()
+    if args.session_seconds <= 0:
+        p.error('RAM installer needs a finite positive recovery deadline')
+    work = args.output.resolve()
+    work.mkdir(parents=True)
+    (work / 'inputs').mkdir()
+    build = runpy.run_path(str(REPO / 'tools/build'))
+    lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
+    for pin in [*lock['deb'], build['PIN']['linux_boot']]:
+        build['stage_file'](pin, args.inputs.resolve(), work / 'inputs' / pin['filename'])
+    shutil.copyfile(args.linux_image, work / 'Image')
+    (work / 'options.json').write_text(json.dumps({'session_seconds': args.session_seconds}))
+    linux = runpy.run_path(str(REPO / 'tools/boot-build-linux.py'))
+    image = linux['toolchain'](args.inputs.resolve(), work)
+    subprocess.run(['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
+                    '--memory=14g', '--memory-swap=20g', '--cpus=8', '--user', f'{os.getuid()}:{os.getgid()}',
+                    '-v', f'{REPO}:/project:ro', '-v', f'{work}:/work', '-e', 'PYTHONDONTWRITEBYTECODE=1',
+                    image, 'python3', '-c',
+                    'import runpy; from pathlib import Path; runpy.run_path("/project/tools/installer-build")["native"](Path("/work"))'],
+                   check=True)
+    print(work / 'installer.img')
+
+
+if __name__ == '__main__':
+    main()
