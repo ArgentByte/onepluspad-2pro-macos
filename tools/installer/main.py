@@ -43,6 +43,7 @@ class Installer:
         self.bundle = args.bundle.resolve() if args.bundle else None
         self.manifest = json.loads((self.bundle / 'install.json').read_text()) if self.bundle else None
         self.apply = args.erase_android
+        self.verified = set()
 
     def file(self, role):
         entry = self.manifest['files'][role]
@@ -53,7 +54,9 @@ class Installer:
 
     def verify_files(self, roles):
         for role in roles:
-            need(digest(self.file(role)) == self.manifest['files'][role]['sha256'], f'{role} digest differs')
+            if role not in self.verified:
+                need(digest(self.file(role)) == self.manifest['files'][role]['sha256'], f'{role} digest differs')
+                self.verified.add(role)
 
     def connect(self):
         need(self.fb.variable('current-slot') == 'a', 'Only active slot A is supported')
@@ -490,6 +493,10 @@ def cli(argv=None):
         p.error('Invalid serial')
     os.umask(0o077)
     app = Installer(args)
+    if app.apply and app.manifest and args.action in ('install', 'resume', 'update'):
+        # Hash the bundle (the root image alone is tens of GB) before the RAM installer's session timer starts.
+        app.verify_files([role for role in ('root', 'esp', 'payload', 'version', 'boot_macos', 'boot_dual')
+                          if role in app.manifest['files']])
     try:
         app.connect()
         getattr(app, args.action.replace('-', '_'))()
