@@ -313,6 +313,10 @@ sdam_offset = 0xbc
 [sleep]
 # Linux sm8750-erhai.dts: switch-lid gpio97, pogo_kb_detect gpio96.
 hall_gpio = 97
+# GPIO_ACTIVE_LOW in the Linux board description: raw 1 is open.
+hall_active_low = true
+# Off until the open reading is confirmed on the device; then on by default.
+lid_enabled = false
 kbd_gpio = 96
 
 [video]

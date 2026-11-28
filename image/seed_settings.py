@@ -40,11 +40,9 @@ def still_wallpaper(home, uid, login_ids, built):
     config = plistlib.dumps({'type': 'imageFile', 'url': stock}, fmt=plistlib.FMT_BINARY)
     choice = {'Provider': 'com.apple.wallpaper.choice.image', 'Files': [stock], 'Configuration': config}
     content = {'Choices': [choice], 'Shuffle': '$null', 'EncodedOptionValues': '$null'}
-    default = {'Choices': [{'Configuration': b'', 'Files': [], 'Provider': 'default'}],
-               'Shuffle': '$null', 'EncodedOptionValues': '$null'}
     def linked(value):
         return {'Type': 'linked', 'Linked': {'Content': value, 'LastSet': built, 'LastUse': built}}
-    store = {'Displays': {}, 'Spaces': {}, 'AllSpacesAndDisplays': linked(content), 'SystemDefault': linked(default)}
+    store = {'Displays': {}, 'Spaces': {}, 'AllSpacesAndDisplays': linked(content), 'SystemDefault': linked(content)}
     yield (home + '/Library/Application Support/com.apple.wallpaper/Store/Index.plist',
            plistlib.dumps(store, fmt=plistlib.FMT_BINARY), 0o600, uid, 20)
     # SecurityAgent stretches this neutral pixel while waiting for the first login.
@@ -132,13 +130,14 @@ def files(settings, originals):
         yield updated(STAFF, staff, 0o600)
     if settings.get('skip_setup', True):
         yield home + '/.skipbuddy', b'', 0o600, uid, 20
+    built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+    login_ids = record['generateduid'] + [guid for a in accounts if a.get('name', [''])[0] in
+                                         ('root', '_securityagent') for guid in a.get('generateduid', [])]
+    yield from still_wallpaper(home, uid, login_ids, built)
     if settings.get('auto_login'):
         yield updated(LOGIN, {'autoLoginUser': name})
         built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
         yield 'private/var/db/erhai-build-utc', built.strftime('%m%d%H%M%Y.%S\n').encode(), 0o644, 0, 0
-        login_ids = record['generateduid'] + [guid for a in accounts if a.get('name', [''])[0] in
-                                             ('root', '_securityagent') for guid in a.get('generateduid', [])]
-        yield from still_wallpaper(home, uid, login_ids, built)
         key = bytes.fromhex('7d895223d2bcddeaa3b91f')
         padded = password + b'\0'
         padded += bytes(-len(padded) % 12)

@@ -293,7 +293,13 @@ def platform_standin():
 
 
 def policy_driver():
-    compile_driver('PianoPolicy', [PACKAGE / 'PianoPolicy/PianoPolicy.cpp'],
+    stage = Path('/build/policy')
+    stage.mkdir(exist_ok=True)
+    source = PACKAGE / 'PianoPolicy/PianoPolicy.cpp'
+    adapted = stage / source.name
+    adapted.write_text(replace_exact(source.read_text(), '"PianoKeyboard", "IOPMPowerSource"',
+                                     '"ErhaiKeyboard", "IOPMPowerSource"', 'policy cover service'))
+    compile_driver('PianoPolicy', [adapted],
                    [PACKAGE / 'PianoPolicy', INCLUDE], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
 
 

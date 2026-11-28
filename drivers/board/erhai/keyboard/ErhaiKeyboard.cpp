@@ -527,6 +527,7 @@ void worker(void *,wait_result_t) {
     session.owner->setProperty("ChargerSubscription",watching?kOSBooleanTrue:kOSBooleanFalse);
     clearControls("disconnected");
     session.owner->setProperty("CoverSupplyEnabled",kOSBooleanFalse);
+    int lastHall=-1;
     unsigned lows=0,highs=0;
     uint64_t seenLeds=0;
     bool recheck=false,lastSense=false,senseKnown=false;
@@ -544,6 +545,13 @@ void worker(void *,wait_result_t) {
             }
             __atomic_store_n(&sleepDone,1u,__ATOMIC_RELEASE);
             erhaiuart::wait(seen,200);continue;
+        }
+        int hall=erhaiuart::hallOpen();
+        if(hall>=0 && hall!=lastHall){
+            lastHall=hall;
+            count("piano-keyboard-hall",unsigned(hall));
+            session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("piano-keyboard-hall"));
+            IOLog("ErhaiKeyboard: hall %s\n",hall?"open":"closed");
         }
         if(erhaicharger::refresh(session.charger)){
             handshakeAttempted=false;

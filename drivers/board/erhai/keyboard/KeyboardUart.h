@@ -6,6 +6,7 @@ class IOService;
 namespace erhaiuart {
 bool setupPins();
 bool detected();
+int hallOpen();
 bool start(IOService *owner);
 void power(bool enabled);
 bool stop();

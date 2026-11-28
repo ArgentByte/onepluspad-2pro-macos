@@ -8,8 +8,10 @@
 - Bootloader 必须解锁，合体镜像默认使用 AVB NONE；可用本地密钥签名，但不建立 Apple 的硬件信任链。
 - [板级配置](boards/erhai/board.toml) 使用开发启动策略（`lp-sip0=2`、`lp-sip1=1`），不启用 Apple CTRR，boot manifest hash 为占位值。不能据此宣称完整 SIP、密封启动或 Apple 安全启动保护。
 - 内核集合及信任缓存由本地构建组装，允许项目驱动和图形组件；支持 ad-hoc 签名的 arm64 程序。保留 AMFI 参数不等于恢复原厂信任链，也不表示所有 AMFI 检查都被关闭。
-- 默认桌面配方自动登录；随机密码保存在构建目录 `desktop/account.txt`。在部署前通过私有配方设定账户策略，并保护构建输出。
+- 默认桌面配方自动登录，账户为 `erhai`，初始口令为 `yzddmr6`。部署前通过私有配方设置独立口令，并保护包含账户种子的构建输出。
 - FileVault 不受支持。系统分区只读和专用分区写入规则是防误写措施，不提供静态数据加密。USB 调试通道及内核日志会暴露系统信息；仅连接可信主机。
+
+`tools/build boot` 和 `tools/build desktop` 默认传入 `piano-usb-shell=0 piano-usb-hid=0`，不启用 USB root shell 和远程 HID 注入。开发时使用唯一选项 `--development` 启用两者；root shell 无认证，仅连接可信主机。已有 Data 上的 shell 服务受启动参数控制；开发种子还须包含 `pianousb-shell` 用户态服务。USB 网络、内核诊断控制台仍保留，这不是关闭全部 USB 调试。
 
 ## 报告问题
 

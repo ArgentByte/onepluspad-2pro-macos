@@ -25,6 +25,8 @@ for member, expected in pin['sha256'].items():
             raise SystemExit(f'Keyboard header pin mismatch: {member}')
         (donor / Path(member).name).write_bytes(data)
 board = tomllib.loads((repo/'boards/erhai/board.toml').read_text())['keyboard']
+sleep = tomllib.loads((repo/'boards/erhai/board.toml').read_text())['sleep']
+board.update(hall_gpio=sleep['hall_gpio'], hall_active_low=int(sleep['hall_active_low']))
 lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once', 'namespace erhaiboard {']
 for key,value in board.items():
     lines.append(f'constexpr unsigned {key} = {value:#x}u;')

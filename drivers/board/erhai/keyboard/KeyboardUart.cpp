@@ -60,7 +60,7 @@ struct Pin {
         region.set(0,cfg);
     }
 };
-Pin txPin,rxPin,direction,supply,detect;
+Pin txPin,rxPin,direction,supply,detect,hall;
 unsigned savedClkSel,savedMClk,savedSClk,rcg[4],rxDepth,votesAdded,serialInterrupts;
 volatile uint32_t wakeGen;
 bool clocked,originalClockSaved,programmedRcg,irqAttached,receiver,transmitting;
@@ -182,6 +182,12 @@ bool setupPins() {
     detect.config(0,0,3,false);
     txPin.config(0,3,0,false);rxPin.config(1,0,0,false);
     return true;
+}
+int hallOpen(){
+    // Read only: preserve the firmware's sensor mux, bias and supply.
+    if(!hall.open(erhaiboard::hall_gpio))return -1;
+    unsigned raw=hall.region.get(4)&1;
+    return erhaiboard::hall_active_low ? int(raw) : int(!raw);
 }
 bool detected(){return !(detect.region.get(4)&1);}
 void power(bool enabled){supply.level(enabled);}
