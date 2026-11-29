@@ -16,6 +16,7 @@
 #include <machine/machine_routines.h>
 #include "Scmi.h"
 #include "PmicAdc.h"
+#include "Governor.h"
 using namespace pianothermal;
 
 extern "C" {
@@ -29,7 +30,7 @@ int reboot_kernel(int howto, char *message);
 
 namespace {
 // Configuration is atomic; only the workloop owns the SCMI channel.
-// 0 restores the boot level, 1 fixes the requested kHz, 2 follows busiest-core load.
+// 0 restores the boot level, 1 fixes the requested kHz, 2 follows the CPU demand (Governor.h).
 int cpuMode=2, fixed0=0, fixed1=0, cap0=0, cap1=0, allClusters=1;
 int config SYSCTL_HANDLER_ARGS {
     int value=__atomic_load_n(static_cast<int *>(arg1),__ATOMIC_RELAXED);
@@ -82,6 +83,31 @@ void halt(thread_call_param_t, thread_call_param_t) {
     static char reason[]="Critical TSENS temperature";
     reboot_kernel(RB_HALT,reason);
 }
+// Each thread's utilisation follows it across cores (Governor.h). The scheduler calls this on
+// every context switch, interrupts disabled, from the core doing the switch.
+governor::Tracker tracker;
+// The scheduler keeps 64 bytes per thread for the controller (osfmk/arm/thread.h perfcontrol_state).
+static_assert(sizeof(governor::ThreadLoad)<=64,"perfcontrol state");
+governor::ThreadLoad *threadLoad(struct perfcontrol_thread_data *thread) {
+    return thread && thread->perfctl_class!=PERFCONTROL_CLASS_IDLE ?
+        static_cast<governor::ThreadLoad *>(thread->perfctl_state) : nullptr;
+}
+void contextSwitch(perfcontrol_event, uint32_t cpu, uint64_t timestamp, uint32_t,
+                   struct perfcontrol_thread_data *offcore, struct perfcontrol_thread_data *oncore,
+                   struct perfcontrol_cpu_counters *, uint64_t *) {
+    tracker.contextSwitch(cpu,timestamp,threadLoad(offcore),threadLoad(oncore));
+}
+struct sched_perfcontrol_callbacks callbacks;
+void setArray(IOService *service,const char *name,const uint64_t *values,unsigned count) {
+    auto *array=OSArray::withCapacity(count);
+    for (unsigned i=0; array && i<count; ++i) {
+        auto *number=OSNumber::withNumber(values[i],64);
+        if (number) array->setObject(number);
+        OSSafeReleaseNULL(number);
+    }
+    if (array) service->setProperty(name,array);
+    OSSafeReleaseNULL(array);
+}
 bool gpuCeiling(unsigned khz) {
     auto *matching = IOService::serviceMatching("PianoA830");
     auto *service = matching ? IOService::copyMatchingService(matching) : nullptr;
@@ -102,8 +128,11 @@ class PianoThermal : public IOService {
     scmi::Domain domains[2]{};
     int saved[2]={-1,-1}, applied[2]={-1,-1};
     struct Load { uint32_t ticks[CPU_STATE_MAX]{}; bool valid=false; } loads[64];
-    unsigned busy[2]{}, sampleMs=100;
-    uint64_t boostSamples[2]{};
+    unsigned busy[2]{}, task[2]{}, demand[2]{}, sampleMs=100, cpus=0;
+    uint64_t boostSamples[2]{}, raisedSamples[2]{}, levelChanges[2]{}, busyTicks[64]{};
+    uint64_t residency[2][scmi::kMaxLevels]{}, residencyStamp[2]{};
+    int residencyLevel[2]={-1,-1};
+    bool taskDemand=false;
     int appliedClassPolicy=-1;
     void applyClassPolicy();
     void readLoad();
@@ -188,7 +217,8 @@ void PianoThermal::applyClassPolicy() {
 }
 
 void PianoThermal::readLoad() {
-    busy[0]=busy[1]=0;
+    busy[0]=busy[1]=task[0]=task[1]=0;
+    const uint64_t now=mach_absolute_time();
     const auto *topology=ml_get_topology_info();
     for (unsigned i=0; topology && i<topology->num_cpus && i<64; ++i) {
         unsigned d=(topology->cpus[i].phys_id>>16)&255;
@@ -211,8 +241,16 @@ void PianoThermal::readLoad() {
         }
         unsigned load=prev.valid && total ? unsigned((total-idle)*1000/total) : 1000;
         if (load>busy[d]) busy[d]=load;
+        if (prev.valid) busyTicks[i]+=total-idle;
         prev.valid=true;
+        if (taskDemand) {
+            unsigned util=tracker.sample(topology->cpus[i].cpu_id,now)*1000/governor::kSlotOne;
+            if (util>task[d]) task[d]=util;
+        }
+        if (i>=cpus) cpus=i+1;
     }
+    for (unsigned d=0; d<2; ++d) demand[d]=task[d]>busy[d]?task[d]:busy[d];
+    setArray(this,"cpu-busy-ticks",busyTicks,cpus);
 }
 
 void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
@@ -220,16 +258,21 @@ void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
     if (!dom.count) return;
     int current=-1;
     int status=scmi::levelGet(channel,dom,d,current);
+    // Time at each level: the level read back at the previous sample held until this one.
+    const uint64_t now=mach_absolute_time();
+    if (residencyLevel[d]>=0 && now>residencyStamp[d]) residency[d][residencyLevel[d]]+=now-residencyStamp[d];
+    residencyStamp[d]=now;
     const int mode=__atomic_load_n(&cpuMode,__ATOMIC_RELAXED);
     unsigned cap=__atomic_load_n(d?&cap1:&cap0,__ATOMIC_RELAXED);
     unsigned fixed=__atomic_load_n(d?&fixed1:&fixed0,__ATOMIC_RELAXED);
     unsigned target=dom.count-1;
     if (mode==0 && saved[d]>=0) target=saved[d];
     if (mode==1 && fixed) target=scmi::fastestAtMost(dom,fixed);
-    if (mode==2 && current>=0) {
-        // 25% headroom, as Linux schedutil; a saturated core jumps to boost.
-        uint64_t want=uint64_t(dom.levels[current].khz)*busy[d]/800;
-        if (busy[d]<900) target=scmi::slowestAtLeast(dom,uint32_t(want));
+    if (current>=0) {
+        const unsigned level=governor::loadLevel(dom,unsigned(current),demand[d]);
+        // Samples where per-core busy time alone would have asked for less: a task between cores.
+        if (level>governor::loadLevel(dom,unsigned(current),busy[d])) ++raisedSamples[d];
+        if (mode==2) target=level;
     }
     if (cap) { unsigned ceiling=scmi::fastestAtMost(dom,cap); if (target>ceiling) target=ceiling; }
     if (pressure==2) target=0;
@@ -239,18 +282,26 @@ void PianoThermal::scaleCpu(unsigned d,unsigned pressure) {
     snprintf(name,sizeof(name),"cpu%u-thermal-pressure",d); setProperty(name,pressure,32);
     if (dom.canSet && (current<0 || target!=unsigned(current))) {
         status=scmi::levelSet(channel,dom,d,target);
-        if (!status) applied[d]=target;
+        if (!status) { applied[d]=target; ++levelChanges[d]; }
         // Read back: a requested level is not a measured clock.
         if (!status) status=scmi::levelGet(channel,dom,d,current);
     }
     if (!status && current<0) status=-2;
-    if (!status && current==int(dom.count-1) && busy[d]>=900) ++boostSamples[d];
+    residencyLevel[d]=status ? -1 : current;
+    if (!status && current==int(dom.count-1) && demand[d]>=governor::kBoostPermille) ++boostSamples[d];
     snprintf(name,sizeof(name),"cpu%u-boost-samples",d); setProperty(name,boostSamples[d],64);
+    snprintf(name,sizeof(name),"cpu%u-task-raised-samples",d); setProperty(name,raisedSamples[d],64);
+    snprintf(name,sizeof(name),"cpu%u-level-changes",d); setProperty(name,levelChanges[d],64);
+    uint64_t ms[scmi::kMaxLevels];
+    for (unsigned i=0; i<dom.count; ++i) { absolutetime_to_nanoseconds(residency[d][i],&ms[i]); ms[i]/=1000000; }
+    snprintf(name,sizeof(name),"cpu%u-residency-ms",d); setArray(this,name,ms,dom.count);
     snprintf(name,sizeof(name),"cpu%u-current-khz",d);
     if (!status && current>=0) setProperty(name,dom.levels[current].khz,32);
     else removeProperty(name);
     snprintf(name,sizeof(name),"cpu%u-scmi-status",d); setProperty(name,uint32_t(status),32);
     snprintf(name,sizeof(name),"cpu%u-busy-permille",d); setProperty(name,busy[d],32);
+    snprintf(name,sizeof(name),"cpu%u-task-permille",d); setProperty(name,task[d],32);
+    snprintf(name,sizeof(name),"cpu%u-demand-permille",d); setProperty(name,demand[d],32);
 }
 
 void PianoThermal::poll() {
@@ -353,6 +404,17 @@ bool PianoThermal::start(IOService *provider) {
     if (!attached || !shutdownCall) { cleanup(); return false; }
     for (auto *oid:controls) sysctl_register_oid(oid);
     initScmi();
+    if (domains[0].count || domains[1].count) {
+        nanoseconds_to_absolutetime(32*NSEC_PER_MSEC,&tracker.halfLife);   // PELT's half-life
+        tracker.base=mach_absolute_time();
+        callbacks={};
+        callbacks.version=SCHED_PERFCONTROL_CALLBACKS_VERSION_5;
+        callbacks.csw=contextSwitch;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        sched_perfcontrol_register_callbacks(&callbacks,sizeof(governor::ThreadLoad));
+        taskDemand=true;
+    }
+    setProperty("task-demand",taskDemand);
     applyClassPolicy();
     initAdc();
     IOLog("PianoThermal: XO conversion %s\n",adcReady?"available":"unavailable");
@@ -367,6 +429,7 @@ void PianoThermal::stop(IOService *provider) {
         attached=false;
     }
     for (unsigned i=sizeof(controls)/sizeof(controls[0]); i>0; --i) sysctl_unregister_oid(controls[i-1]);
+    if (taskDemand) { sched_perfcontrol_register_callbacks(nullptr,0); taskDemand=false; }
     for (unsigned d=0; d<2; ++d)
         if (saved[d]>=0 && domains[d].canSet) scmi::levelSet(channel,domains[d],d,saved[d]);
     if (gpuKhz) gpuCeiling(0);
