@@ -197,7 +197,9 @@ def _recipe_volume_digests(profile_path):
             h.update(json.dumps(cfg.get('project_mounts', [])).encode() + b'\0')
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
-            h.update((PROJECT / 'image/seed_settings.py').read_bytes())
+            # Everything that decides the seed's contents: a change to any of them rebuilds it.
+            for script in ('image/seed_settings.py', 'image/data-template.sh', 'image/build_volumes.py'):
+                h.update((PROJECT / script).read_bytes())
         for item in sorted((f for f in cfg.get('file', []) if f['volume'] == vol), key=lambda x: x['path']):
             h.update(item['path'].encode() + b'\0' + str(item.get('mode', 0o644)).encode() + b'\0')
             h.update(hashlib.file_digest(Path(item['source']).open('rb'), 'sha256').digest())
