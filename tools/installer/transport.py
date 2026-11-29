@@ -154,8 +154,10 @@ class Fastboot:
         command = [*self.base, *map(str, args)]
         print('HOST ' + shlex.join(command), flush=True)
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, timeout=1800 if 'flash' in args else 120, check=True)
+                                text=True, timeout=1800 if 'flash' in args else 120)
+        # Print before raising: the bootloader's reason for a refusal is only in this output.
         print(result.stdout.strip(), flush=True)
+        result.check_returncode()
         return result.stdout
 
     def variable(self, name):
