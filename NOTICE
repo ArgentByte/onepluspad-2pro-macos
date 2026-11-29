@@ -252,7 +252,11 @@ OnePlus stock firmware and configuration
   firmware/vendor/erhai contains unmodified members of the OnePlus Pad 2 Pro
   C.34 update: SecParti.cfg, four Adreno 830 files and six WCN7860 files.
   pins/vendor-firmware.lock.toml records each partition, member, size, SHA-256
-  and license provenance. Original vendor terms apply to the stock files.
+  and license provenance. firmware/vendor/erhai/sensors holds the 157 stock
+  sensor registry configuration files from vendor.img and odm.img, recorded
+  the same way in pins/sensors.lock.toml; the installer combines them with
+  each tablet's own persist registry into its sensor pack. Original vendor
+  terms apply to the stock files.
   No separate license text was identified for members labeled
   LicenseRef-OnePlus-C34-Stock. The byte-identical linux-firmware GMU image
   is also distributed under LICENSE.qcom, accompanied by NOTICE.qcom.
@@ -413,7 +417,8 @@ Native peripheral and display integration:
 
 Stock redistribution status
   pins/stock-license-status.lock.toml enumerates every bundled OTA member,
-  including audio and the panel brightness XML, with image/member and SHA-256.
+  including audio, the sensor configuration and the panel brightness XML, with
+  image/member and SHA-256.
   Except for the GMU file covered by LICENSE.qcom, these files were taken
   unchanged from OnePlus OTA C.34; no separate redistribution license was
   found. LicenseRef-OnePlus-C34-Stock identifies this unresolved status and
@@ -438,6 +443,13 @@ Standalone host installer and RAM environment
   and their runtime libraries, downloaded from the URLs and hashes in that lock.
   It preserves each distribution package's copyright/license notices under
   usr/share/doc. Binaries are generated build outputs, not source-tree files.
+  It also carries the unmodified socinfo.ko (GPL-2.0-only) of the pinned Linux
+  kernel package, to read the SoC identity for the sensor pack.
+  tools/installer/sensors.py (GPL-2.0-only) takes the hw_platform and
+  platform_subtype names and the soc0 attribute formats from Qualcomm's Android
+  socinfo driver (The Linux Foundation, Linaro Ltd., Qualcomm Innovation
+  Center): https://github.com/MiCode/Xiaomi_Kernel_OpenSource,
+  45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71, drivers/soc/qcom/socinfo.c.
 
 Disk image and OTA tools
   pins/image-tools.lock.toml pins the tools that write the macOS volumes on

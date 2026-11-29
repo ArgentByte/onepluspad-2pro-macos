@@ -32,10 +32,38 @@ def project_identity(payload):
     return hashlib.sha256(images[1]).hexdigest() if len(images) == 2 else None
 
 
+def root_code(root):
+    """Code identity of the system volume: the Mach-O records (path, architecture, code directory hash) the
+    build's trust cache covers, from the root-inventory.json beside root.img. A boot payload fits an installed
+    system volume when these match; the APFS image bytes differ between otherwise identical builds."""
+    inventory = json.loads((root.parent / 'root-inventory.json').read_text())
+    st = root.stat()
+    need(inventory['root_stat'] == [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns],
+         f'{root.parent / "root-inventory.json"} does not describe this root.img; rebuild the volumes')
+    records = sorted(inventory['records'], key=lambda r: (r['path'], r['cpu'], r['subtype']))
+    return hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def ubuntu_identity(package):
+    """The plain Ubuntu boot triplet of the pinned kernel package that the coexistence entry is built from. The
+    Linux installer writes this triplet; the host installer writes the entry only over it."""
+    with tempfile.TemporaryDirectory() as temporary:
+        subprocess.run(['dpkg-deb', '-x', package, temporary], check=True)
+        release, = Path(temporary).glob('usr/lib/erhai/boot/*/')
+        meta = json.loads((release / 'meta.json').read_text())
+        with (release / 'boot.img').open('rb') as stream:
+            header = stream.read(4096)
+    return dict(kernelrelease=meta['kernel_release'], kernel_sha256=meta['inputs_sha256']['Image'],
+                cmdline=header[44:1580].partition(b'\0')[0].decode(), os_version=struct.unpack_from('<I', header, 16)[0],
+                **{name + '_a': meta['images_sha256'][name] for name in ('boot', 'init_boot', 'vendor_boot')})
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inputs', type=Path, help='Pinned tool download cache')
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--linux-boot', type=Path, help=argparse.SUPPRESS)
+    p.add_argument('--root-code-sha256', help=argparse.SUPPRESS)
     p.add_argument('--installer-image', type=Path)
     p.add_argument('--root', type=Path, help='Complete raw root.img, including manifest')
     p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
@@ -76,14 +104,21 @@ def main():
         command = ['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
                    '--memory=14g', '--memory-swap=20g', '--cpus=8', '--user', f'{os.getuid()}:{os.getgid()}',
                    '-v', f'{REPO}:/project:ro', '-v', f'{out}:/output', '-e', 'PYTHONDONTWRITEBYTECODE=1']
-        native_args = ['--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
+        # The inventory names root.img by device, inode, size and mtime: check it here, outside the container.
+        native_args = ['--root-code-sha256', root_code(args.root.resolve()),
+                       '--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
                        '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
-        for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual'):
-            path = getattr(args, key)
-            if path:
-                command += ['-v', f'{path.resolve()}:/input/{key}:ro']
-                native_args += ['--' + key.replace('_', '-'), '/input/' + key]
-        subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
+        with tempfile.TemporaryDirectory(dir=out.parent) as staged:
+            if args.boot_dual:
+                pin = build['PIN']['linux_boot']
+                args.linux_boot = Path(staged) / pin['filename']
+                build['stage_file'](pin, args.inputs.resolve(), args.linux_boot)
+            for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual', 'linux_boot'):
+                path = getattr(args, key)
+                if path:
+                    command += ['-v', f'{path.resolve()}:/input/{key}:ro']
+                    native_args += ['--' + key.replace('_', '-'), '/input/' + key]
+            subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
         print(out / 'install.json')
         return
     files = {}
@@ -104,7 +139,8 @@ def main():
     root_hash = encode(args.root, out / 'root.sparse')
     add('root', out / 'root.sparse', 'root.sparse')
     # Root identity is the raw disk's content digest, independent of sparse chunking.
-    version = dict(version=args.version, root_sha256=root_hash, data_bytes=args.data_size_mib * 1024 ** 2)
+    version = dict(version=args.version, root_sha256=root_hash, data_bytes=args.data_size_mib * 1024 ** 2,
+                   root_code_sha256=args.root_code_sha256 or root_code(args.root))
     # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
     project = project_identity(args.payload)
     if project:
@@ -124,6 +160,9 @@ def main():
         subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
     add('esp', image, 'esp.fat')
     manifest = dict(format=1, layout=args.layout, **version, root_bytes=args.root.stat().st_size, files=files)
+    if args.boot_dual:
+        need(args.linux_boot is not None, '--linux-boot is required with --boot-dual')
+        manifest['ubuntu'] = ubuntu_identity(args.linux_boot)
     (out / 'install.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(out / 'install.json')
     print('Private bundle: contains Apple and possibly per-device inputs. Do not publish it.')

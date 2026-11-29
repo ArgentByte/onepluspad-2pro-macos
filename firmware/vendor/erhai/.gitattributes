@@ -5,3 +5,7 @@
 *.elf binary
 *.fw binary
 *.mbn binary
+sensors/**/*.json binary
+sensors/**/*.lst binary
+sensors/odm-config/json_list binary
+sensors/sns_reg.conf binary

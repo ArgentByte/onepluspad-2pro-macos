@@ -10,10 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +24,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools/installer'))
 import main
+import sensors
 from layout import ALIGN, CFG, GIB, SECTOR, Partition, Table, commands, parse, plan, validate, data_capacity_mib
 from sparse import empty_overlay, logical_size, MAGIC
 
@@ -87,6 +91,37 @@ def coexist(macos, linux=b'linux'):
     return sealed_boot(bytes(header) + bytes(kernel).ljust(page, b'\0') + b'ramd'.ljust(page, b'\0') + b'dtb!')
 
 
+def plain_ubuntu(kernel=b'Linux version 7.4.0-fixture (builder@host) #1 SMP',
+                 cmdline=b'rdinit=/init erhai.root=PARTLABEL=linux_rootfs', os_version=0x1e0001a7):
+    # Android v4 boot as the Linux installer leaves it in boot_a: kernel, command line and OS version only.
+    header = bytearray(4096)
+    header[:8] = b'ANDROID!'
+    struct.pack_into('<4I', header, 8, len(kernel), 0, os_version, 1584)
+    struct.pack_into('<I', header, 40, 4)
+    header[44:44 + len(cmdline)] = cmdline
+    return sealed_boot(bytes(header) + kernel)
+
+
+# This tablet's persist registry and SoC identity as the RAM installer reports them (mainline socinfo), and the
+# same identity as Android's /sys/devices/soc0 shows it.
+REGISTRY = {'registry/registry/sns_reg_accel': b'{"accel": 1}\n', 'registry/registry/sns_reg_als': b'\x00\x01als',
+            'registry/sns_reg_version': b'4\n', 'registry/parsed_file_list.csv': b'a.json,1\n'}
+SOCINFO = ('SOC0 soc_id 639\nSOC0 revision 2.0\nSOCINFO hardware_platform 8\n'
+           'SOCINFO hardware_platform_subtype 0\nSOCINFO platform_version 65536')
+ANDROID_SOC0 = dict(hw_platform=b'MTP\n', platform_subtype=b'Unknown\n', platform_subtype_id=b'0\n',
+                    platform_version=b'65536\n', revision=b'2.0\n', soc_id=b'639\n')
+
+
+def registry_tar():
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode='w') as archive:
+        for name, data in sorted(REGISTRY.items()):
+            info = tarfile.TarInfo('sensors/' + name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return stream.getvalue()
+
+
 def abl_target(boot):
     # Model the board's missing-AVB-footer rejection, not signature verification. The parked
     # RAM installer is read-only and its session ends in fastboot.
@@ -113,6 +148,8 @@ class FakeSerial:
             self.files['/run/linux/var/lib/erhai/switch/android/' + n.removesuffix('_a') + '.img'] = self.live[n]
         self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = b'old payload'
         self.files['/run/esp/EFI/DARWIN/VERSION'] = json.dumps(version).encode()
+        self.files['/run/esp/' + sensors.PACK] = b'installed pack'
+        self.sensors_fail = False
 
     def close(self):
         pass
@@ -131,6 +168,14 @@ class FakeSerial:
             return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
         if command == 'installer-device version':
             return json.dumps(self.version)
+        if command == 'installer-device sensors':
+            if self.sensors_fail:
+                # As Serial.run reports a nonzero exit, here the RAM installer's deadline.
+                raise RuntimeError('SOC0 soc_id 639\nSensor read did not finish within 60 seconds\n')
+            self.files['/run/sensors/persist.tar'] = registry_tar()
+            return SOCINFO
+        if command == f'if [ -f /run/esp/{sensors.PACK} ]; then echo present; fi':
+            return 'present' if '/run/esp/' + sensors.PACK in self.files else ''
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
         elif command.startswith('sgdisk --load-backup='):
@@ -160,6 +205,8 @@ class FakeSerial:
             path = shlex.split(command)[1]
             name = path.removeprefix('/dev/disk/by-partlabel/')
             return sha(self.live[name] if name in self.live else self.files[path]) + '  ' + path
+        elif command.startswith('cp /run/erhai-sensors.pack '):
+            self.files['/run/esp/' + sensors.PACK] = self.files['/run/erhai-sensors.pack']
         elif command.startswith('cp /run/BOOT.NEW '):
             self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = self.files['/run/BOOT.NEW']
             self.files['/run/esp/EFI/DARWIN/VERSION'] = self.files['/run/VERSION.NEW']
@@ -217,7 +264,8 @@ class FakeFastboot:
 
 class Acceptance(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=REPO / 'out')
+        # Outside the checkout: the sensor pack generator refuses private output inside it.
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.bundle = self.root / 'bundle'
@@ -243,15 +291,21 @@ class Acceptance(unittest.TestCase):
                 data = coexist(b'macos-new') if role == 'boot_dual' else sealed_boot(role.encode()) if sealed else role.encode()
                 path.write_bytes(data)
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
+        # The plain Ubuntu triplet the bundle's entry is built from: plain_ubuntu() and the fixture's other two.
+        kernel = plain_ubuntu()[4096:4096 + struct.unpack_from('<I', plain_ubuntu(), 8)[0]]
+        ubuntu = dict(kernelrelease='7.4.0-fixture', kernel_sha256=sha(kernel), os_version=0x1e0001a7,
+                      cmdline='rdinit=/init erhai.root=PARTLABEL=linux_rootfs', boot_a=sha(plain_ubuntu()),
+                      **{n: sha(sealed_boot(n.encode())) for n in ('init_boot_a', 'vendor_boot_a')})
         self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
-                             root_sha256='f' * 64, files=files)
+                             root_sha256='f' * 64, root_code_sha256='c' * 64, files=files, ubuntu=ubuntu)
         (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
         self.log = io.StringIO()
 
     def app(self, action='install', apply=False, layout='macos', table=None, fail=False):
         args = argparse.Namespace(serial=SERIAL, fastboot='fake-fastboot', bundle=self.bundle,
             installer_image=None, port=None, layout=layout, action=action, work=self.root / (action + layout),
-            erase_android=apply, android_backup=None, backup=None)
+            erase_android=apply and action != 'update', execute=apply and action == 'update',
+            android_backup=None, backup=None)
         version = dict(version='test-old', root_sha256=self.manifest['root_sha256'], data_bytes=8 * GIB)
         serial = FakeSerial(table or original_table(), version=version, fail_backup=fail)
         fb = FakeFastboot(serial)
@@ -341,9 +395,9 @@ class Acceptance(unittest.TestCase):
                             # data operation is durable on the device.
                             boot = app.channel.live['boot_a']
                             if abl_target(boot) != 'installer':
-                                self.assertEqual(app.state['completed'][:5], [
+                                self.assertEqual(app.state['completed'][:6], [
                                     'erase:userdata', 'erase:metadata', 'flash:macos_esp',
-                                    'flash:macos_root', 'flash:macos_data'])
+                                    'flash:macos_root', 'flash:macos_data', 'sensors:macos_esp'])
                                 active = False
                             else:
                                 count += 1
@@ -377,6 +431,8 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(resumed.channel.live['boot_a'], expected)
                     self.assertFalse(any('--delete=' in c for c in resumed.channel.commands))
                     self.assertFalse(any('DOWNLOAD' in c for c in resumed.channel.commands))
+                    self.assertEqual(resumed.channel.files['/run/esp/' + sensors.PACK],
+                                     (app.work / 'sensors/erhai-sensors.pack').read_bytes())
                     shutil.rmtree(app.work)
 
     def test_resume_rejects_changed_table_and_bundle(self):
@@ -516,7 +572,7 @@ class Acceptance(unittest.TestCase):
             app = self.app(action='update', apply=True)
             app.args.work = app.work = self.root / f'update-foreign-{i}'
             app.channel.live['boot_a'] = live
-            with self.assertRaisesRegex(ValueError, 'does not hold this bundle'):
+            with self.assertRaisesRegex(ValueError, 'does not hold the Ubuntu'):
                 self.run_app(app)
             self.assertFalse(self.writes(app))
 
@@ -525,6 +581,156 @@ class Acceptance(unittest.TestCase):
         app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
         self.run_app(app)
         self.assertFalse(any('flash' in c for c in app.fb.commands))
+
+    def test_sensor_pack_equals_the_generator_output(self):
+        # Reference: the generator on Android's copy of persist/sensors and soc0, with the stock configuration.
+        reference = self.root / 'reference'
+        for name, data in REGISTRY.items():
+            (reference / 'persist/sensors' / name).parent.mkdir(parents=True, exist_ok=True)
+            (reference / 'persist/sensors' / name).write_bytes(data)
+        (reference / 'soc0').mkdir()
+        for name, data in ANDROID_SOC0.items():
+            (reference / 'soc0' / name).write_bytes(data)
+        shutil.copytree(sensors.ROM, reference / 'rom', ignore=shutil.ignore_patterns('*.license'))
+        subprocess.run([sys.executable, '-I', str(sensors.GENERATOR), '--rom-config', reference / 'rom',
+                        '--persist', reference / 'persist/sensors', '--soc0', reference / 'soc0',
+                        '--out', reference / 'erhai-sensors.pack'], check=True, capture_output=True)
+        expected = (reference / 'erhai-sensors.pack').read_bytes()
+        for layout in ('macos', 'dual'):
+            app = self.app(apply=True, layout=layout, table=stock_table() if layout == 'macos' else None)
+            self.run_app(app)
+            self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK], expected)
+            self.assertIn('blockdev --setro /dev/disk/by-partlabel/persist', (REPO / 'boot/installer/device').read_text())
+            # Read before the first write, written after the data and before the final boot.
+            commands = app.channel.commands
+            self.assertLess(commands.index('installer-device sensors'), commands.index('sgdisk --backup=/run/gpt.bin /dev/sda'))
+            flashes = [c[-2] for c in app.fb.commands if 'flash' in c]
+            self.assertEqual(flashes[-1], 'boot_a' if layout == 'macos' else 'macos_data')
+
+    def test_install_continues_without_a_sensor_pack(self):
+        for layout in ('macos', 'dual'):
+            with self.subTest(layout=layout):
+                self.log = io.StringIO()
+                app = self.app(apply=True, layout=layout, table=stock_table() if layout == 'macos' else None)
+                app.args.work = app.work = self.root / f'no-sensors-{layout}'
+                app.channel.sensors_fail = True
+                del app.channel.files['/run/esp/' + sensors.PACK]
+                self.run_app(app)
+                targets = [c[-2] for c in app.fb.commands if 'flash' in c]
+                self.assertEqual(targets, ['boot_a', 'macos_esp', 'macos_root', 'macos_data'] +
+                                 (['boot_a'] if layout == 'macos' else []))
+                self.assertNotIn('sensors:macos_esp', app.state['completed'])
+                self.assertNotIn('/run/esp/' + sensors.PACK, app.channel.files)
+                self.assertFalse(any('erhai-sensors.pack' in c for c in app.channel.commands))
+                log = self.log.getvalue()
+                self.assertIn('No sensor pack was built: SOC0 soc_id 639 Sensor read did not finish', log)
+                self.assertIn('automatic brightness and automatic rotation stay off', log)
+                self.assertIn('WARNING   python3 tools/install update --serial FIXTURE --bundle', log)
+
+    def test_update_adds_a_missing_sensor_pack(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                self.log = io.StringIO()
+                app = self.app(action='update', apply=True, layout='dual')
+                app.args.work = app.work = self.root / f'update-pack-{fail}'
+                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                del app.channel.files['/run/esp/' + sensors.PACK]
+                app.channel.sensors_fail = fail
+                self.run_app(app)
+                # The boot payload is updated either way; the pack only when it could be built.
+                self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
+                if fail:
+                    self.assertNotIn('/run/esp/' + sensors.PACK, app.channel.files)
+                    self.assertIn('No sensor pack was built', self.log.getvalue())
+                else:
+                    self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK],
+                                     (app.work / 'sensors/erhai-sensors.pack').read_bytes())
+                self.assertEqual(app.fb.commands[-1], ('reboot',))
+
+    def test_update_writes_the_entry_over_its_plain_ubuntu(self):
+        # After the Linux installer: boot_a is the plain Ubuntu the entry is built from; the ESP is current.
+        app = self.app(action='update', apply=True, layout='dual')
+        app.channel.live['boot_a'] = plain_ubuntu()
+        app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = app.file('payload').read_bytes()
+        app.channel.files['/run/esp/EFI/DARWIN/VERSION'] = app.file('version').read_bytes()
+        self.run_app(app)
+        self.assertEqual(app.channel.live['boot_a'], app.file('boot_dual').read_bytes())
+        self.assertEqual((app.work / 'update-backup/boot_a.img').read_bytes(), plain_ubuntu())
+        self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
+        # Read back from the RAM installer after the write; the unchanged ESP is neither copied nor written.
+        flash = next(i for i, c in enumerate(app.fb.commands) if 'flash' in c)
+        self.assertIn('boot', [c[0] for c in app.fb.commands[flash:]])
+        self.assertEqual(app.channel.commands.count('sha256sum /dev/disk/by-partlabel/boot_a'), 1)
+        self.assertFalse(any('vfat -o rw' in c or 'DOWNLOAD /run/esp' in c for c in app.channel.commands))
+        self.assertEqual(app.fb.commands[-1], ('reboot',))
+
+    def test_update_names_what_differs_from_its_ubuntu(self):
+        android = sealed_boot(b'Android kernel'.ljust(64, b'\0'))
+        cases = [(plain_ubuntu(kernel=b'Linux version 7.5.0-newer (builder@host) #1 SMP'), {}, 'kernel: boot_a holds 7.5.0-newer'),
+                 (plain_ubuntu(cmdline=b'rdinit=/init quiet'), {}, 'command line'),
+                 (plain_ubuntu(os_version=0x1e0001a8), {}, 'OS version'),
+                 (plain_ubuntu(), {'init_boot_a': sealed_boot(b'other')}, 'init_boot_a .generic ramdisk.'),
+                 (plain_ubuntu(), {'vendor_boot_a': sealed_boot(b'other')}, 'vendor_boot_a .vendor ramdisk and DTB.'),
+                 (plain_ubuntu()[:-64] + b'AVBf' + bytes(59) + b'x', {}, 'rest of the image'),
+                 (android, {}, 'neither a combined entry'),
+                 (coexist(b'macos-old', linux=b'other'), {}, 'kernel of the Ubuntu in boot_a')]
+        for i, (boot, others, message) in enumerate(cases):
+            with self.subTest(message):
+                app = self.app(action='update', apply=True, layout='dual')
+                app.args.work = app.work = self.root / f'update-differs-{i}'
+                app.channel.live.update(others, boot_a=boot)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.run_app(app)
+                self.assertFalse(self.writes(app))
+
+    def test_execute_switch(self):
+        base = ['--serial', SERIAL, '--bundle', str(self.bundle), '--work', str(self.root / 'cli')]
+        for argv in (['update', *base, '--execute'], ['update', *base, '--erase-android']):
+            with patch.object(main, 'Installer') as installer:
+                main.cli(argv)
+            args = installer.call_args[0][0]
+            self.assertTrue(args.execute or args.erase_android)
+        for argv in (['install', *base, '--execute'], ['resume', *base, '--execute'], ['inspect', *base, '--execute']):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                main.cli(argv)
+
+    def test_update_matches_the_system_volume_by_code(self):
+        # VERSION with a code identity compares it; a VERSION from before it compares the image digest.
+        cases = [(dict(root_sha256='e' * 64, root_code_sha256='c' * 64), None),
+                 (dict(root_sha256='f' * 64, root_code_sha256='d' * 64), 'programs on the installed system volume differ'),
+                 (dict(root_sha256='f' * 64), None),
+                 (dict(root_sha256='e' * 64), 'root_sha256; installed before code identities')]
+        for i, (installed, refusal) in enumerate(cases):
+            with self.subTest(installed=installed):
+                app = self.app(action='update', apply=True)
+                app.args.work = app.work = self.root / f'update-code-{i}'
+                app.channel.version = dict(installed, version='test-old', data_bytes=8 * GIB)
+                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                if refusal:
+                    with self.assertRaisesRegex(ValueError, refusal + '.*reinstall the system volume'):
+                        self.run_app(app)
+                    self.assertFalse(self.writes(app))
+                else:
+                    self.run_app(app)
+                    self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
+
+    def test_root_code_identity(self):
+        pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+        root = self.root / 'volumes/root.img'
+        root.parent.mkdir()
+        root.write_bytes(b'apfs')
+        records = [dict(path='/image/OS/b', cpu=1, subtype=2, filetype=2, hash_type=2, cdhash='11'),
+                   dict(path='/image/OS/a', cpu=1, subtype=3, filetype=2, hash_type=2, cdhash='22'),
+                   dict(path='/image/OS/a', cpu=1, subtype=2, filetype=6, hash_type=2, cdhash='33')]
+        st = root.stat()
+        inventory = root.parent / 'root-inventory.json'
+        inventory.write_text(json.dumps(dict(root_stat=[st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns], records=records)))
+        expected = hashlib.sha256(json.dumps([records[2], records[1], records[0]], sort_keys=True,
+                                             separators=(',', ':')).encode()).hexdigest()
+        self.assertEqual(pack['root_code'](root), expected)
+        os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+        with self.assertRaisesRegex(ValueError, 'does not describe this root.img'):
+            pack['root_code'](root)
 
     def test_restore_and_readonly_restore(self):
         app = self.app(apply=True)

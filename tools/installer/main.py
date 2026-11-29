@@ -10,11 +10,14 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
+import tarfile
 import uuid
 from dataclasses import asdict, replace
 
 from layout import CFG, GIB, SECTOR, TYPES, Partition, Table, commands, need, parse, plan, show, validate
+import sensors
 from sparse import encode, empty_overlay, logical_size
 from transport import Fastboot, Serial, preflight, quote
 
@@ -34,11 +37,10 @@ def save_json(path, obj):
         os.fsync(stream.fileno())
 
 
-def linux_half(path):
-    """Everything in a combined v2 boot image except the macOS half: OS version, command line, the Linux part
-    of the kernel field (up to the selector its first branch targets, without the image-size field), ramdisk
-    and DTB. None when the image is not a combined image."""
-    data = Path(path).read_bytes()
+def linux_half(data):
+    """Everything in a combined v2 boot image except the macOS half, item by item: OS version, command line,
+    the Linux part of the kernel field (up to the selector its first branch targets, without the image-size
+    field), ramdisk and DTB. None when the image is not a combined image."""
     u32 = lambda at: int.from_bytes(data[at:at + 4], 'little')
     if data[:8] != b'ANDROID!' or u32(40) != 2 or u32(36) != 4096:
         return None
@@ -54,8 +56,21 @@ def linux_half(path):
     k = data[page:page + selector]
     r = page + up(kernel)
     d = r + up(ramdisk)
-    return hashlib.sha256(data[44:48] + data[64:576] + k[:16] + k[24:] +
-                          data[r:r + ramdisk] + data[d:d + dtb]).hexdigest()
+    sha = lambda part: hashlib.sha256(part).hexdigest()
+    return {'OS version': u32(44), 'command line': sha(data[64:576]), 'kernel': sha(k[:16] + k[24:]),
+            'ramdisk': sha(data[r:r + ramdisk]), 'DTB': sha(data[d:d + dtb])}
+
+
+def plain_boot(data):
+    """Kernel, command line and OS version of an Android v4 boot image, the form of the plain Ubuntu boot_a
+    (its ramdisks are in init_boot_a and vendor_boot_a, the DTB in vendor_boot_a). None for other images."""
+    u32 = lambda at: int.from_bytes(data[at:at + 4], 'little')
+    if data[:8] != b'ANDROID!' or u32(40) != 4:
+        return None
+    kernel = data[4096:4096 + u32(8)]
+    release = re.search(rb'Linux version (\S+)', kernel)
+    return dict(kernel=hashlib.sha256(kernel).hexdigest(), cmdline=data[44:1580].partition(b'\0')[0].decode(errors='replace'),
+                os_version=u32(16), release=release[1].decode(errors='replace') if release else 'an unidentified kernel')
 
 
 class Installer:
@@ -66,7 +81,8 @@ class Installer:
         self.work = args.work.resolve()
         self.bundle = args.bundle.resolve() if args.bundle else None
         self.manifest = json.loads((self.bundle / 'install.json').read_text()) if self.bundle else None
-        self.apply = args.erase_android
+        # update writes only boot_a and the ESP: --execute; --erase-android remains its alias.
+        self.apply = args.erase_android or args.execute
         self.verified = set()
 
     def file(self, role):
@@ -216,6 +232,7 @@ class Installer:
         if self.args.layout == 'dual':
             self.linux_next()
         self.preview('installer-device boot-info')
+        self.preview_sensor_read()
         self.preview('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
         self.preview('base64 /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
         self.preview('sha256sum /run/gpt.bin')
@@ -246,9 +263,11 @@ class Installer:
         for name in ('userdata', 'metadata'):
             self.preview(shlex.join([*self.fb.base, 'erase', name]))
         for name, file in [('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
-                           ('macos_data', self.work / 'data-init.sparse')] + (
-                               [('boot_a', self.file(boot_role))] if self.args.layout == 'macos' else []):
+                           ('macos_data', self.work / 'data-init.sparse')]:
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(file)]))
+        self.preview_sensor_write(new)
+        if self.args.layout == 'macos':
+            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
         if not self.apply:
             print('Read-only plan. Add --erase-android to execute this destructive installation.')
             return
@@ -260,6 +279,8 @@ class Installer:
         # Prepare host images before touching the GPT or erasing any partition.
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
         empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size)
+        # Read-only, before any write. Without a pack the installation goes on; only the sensors stay off.
+        self.sensor_pack()
         self.backup(live_sizes)
         self.state = dict(serial=self.args.serial, layout=self.args.layout,
                           manifest_sha256=digest(self.bundle / 'install.json'),
@@ -334,7 +355,67 @@ class Installer:
         self.verify_files(['root', 'esp', 'boot_' + self.args.layout])
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
         empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size)
+        if 'sensors:macos_esp' not in self.state['completed'] and not (self.work / 'sensors/erhai-sensors.pack').is_file():
+            self.sensor_pack()
         self.finish_install(new)
+
+    def preview_sensor_read(self):
+        self.preview('installer-device sensors')
+        self.preview('base64 /run/sensors/persist.tar -> ' + str(self.work / 'sensors/persist.tar'))
+        self.preview('sha256sum /run/sensors/persist.tar')
+        self.preview('make-erhai-sensor-pack.py -> ' + str(self.work / 'sensors/erhai-sensors.pack'))
+
+    def sensor_pack(self):
+        """This tablet's sensor pack, built on the host from its persist registry and SoC identity; the RAM
+        environment mounts persist read-only and ends the read within its own deadline. None, with a warning,
+        when the pack cannot be built: macOS still installs and runs, without automatic brightness and rotation."""
+        stage = self.work / 'sensors'
+        try:
+            text = self.channel.run('installer-device sensors', timeout=120)
+            shutil.rmtree(stage, ignore_errors=True)
+            stage.mkdir(parents=True)
+            self.channel.download('/run/sensors/persist.tar', stage / 'persist.tar')
+            need(digest(stage / 'persist.tar') == self.channel.run('sha256sum /run/sensors/persist.tar').split()[0],
+                 'Sensor registry transfer mismatch')
+            return sensors.build(text, stage)
+        except (RuntimeError, ValueError, tarfile.TarError) as error:
+            shutil.rmtree(stage, ignore_errors=True)
+            print('WARNING No sensor pack was built: ' + ' '.join(str(error).split()), flush=True)
+            print('WARNING macOS works without it, but automatic brightness and automatic rotation stay off. '
+                  'To add it later, run update with this bundle; it builds the pack when the ESP has none:', flush=True)
+            print('WARNING   ' + shlex.join(['python3', 'tools/install', 'update', '--serial', self.args.serial,
+                                           '--bundle', str(self.bundle), '--work', '/path/to/new-private-work',
+                                           '--execute']), flush=True)
+            return None
+
+    def preview_sensor_write(self, table):
+        esp = CFG['disk'] + str(table.part('macos_esp').number)
+        self.preview('fastboot boot installer.img; upload ' + str(self.work / 'sensors/erhai-sensors.pack') +
+                     ' -> /run/erhai-sensors.pack; sha256sum /run/erhai-sensors.pack')
+        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat -o rw {esp} /run/esp')
+        self.preview(f'cp /run/erhai-sensors.pack /run/esp/{sensors.PACK}.NEW && sync && '
+                     f'mv /run/esp/{sensors.PACK}.NEW /run/esp/{sensors.PACK} && sync')
+        self.preview(f'sha256sum /run/esp/{sensors.PACK}; umount /run/esp; sync; reboot-bootloader')
+
+    def write_sensor_pack(self, table):
+        """Add the pack to the freshly written ESP from the RAM installer, which boot_a still holds."""
+        self.reconnect()
+        self.install_pack(self.work / 'sensors/erhai-sensors.pack', CFG['disk'] + str(table.part('macos_esp').number))
+        self.channel.reboot_bootloader()
+        need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
+
+    def install_pack(self, pack, esp):
+        target = '/run/esp/' + sensors.PACK
+        self.channel.upload(pack, '/run/erhai-sensors.pack')
+        need(self.channel.run('sha256sum /run/erhai-sensors.pack').split()[0] == digest(pack),
+             'Sensor pack transfer mismatch')
+        self.channel.run('blockdev --setrw ' + CFG['disk'])
+        self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o rw {esp} /run/esp')
+        try:
+            self.channel.run(f'cp /run/erhai-sensors.pack {target}.NEW && sync && mv {target}.NEW {target} && sync')
+            need(self.channel.run('sha256sum ' + target).split()[0] == digest(pack), 'Sensor pack readback mismatch')
+        finally:
+            self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
 
     def finish_install(self, new):
         self.channel.reboot_bootloader()
@@ -346,6 +427,8 @@ class Installer:
         actions += [('flash', name, file) for name, file in [
             ('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
             ('macos_data', self.work / 'data-init.sparse')]]
+        if (self.work / 'sensors/erhai-sensors.pack').is_file():
+            actions.append(('sensors', 'macos_esp', None))
         if self.args.layout == 'macos':
             actions.append(('flash', 'boot_a', self.file('boot_macos')))
         for operation, name, file in actions:
@@ -354,6 +437,8 @@ class Installer:
                 continue
             if operation == 'erase':
                 self.fb.run('erase', name)
+            elif operation == 'sensors':
+                self.write_sensor_pack(new)
             else:
                 self.fb.flash(name, file)
             self.state['completed'].append(key)
@@ -376,7 +461,9 @@ class Installer:
         print(base + ' --phase backup')
         print(base + ' --phase prepare --rootfs /path/to/rootfs.squashfs')
         print(base + ' --phase install --erase-linux')
-        print('Then reinstall the matching coexistence boot_a and refresh the Linux switch archive; see INSTALL.')
+        print('Once Ubuntu has started, return to bootloader fastboot and write the coexistence entry over its boot_a:')
+        print(shlex.join(['python3', 'tools/install', 'update', '--serial', self.args.serial, '--bundle', str(self.bundle),
+                          '--work', '/path/to/new-private-work', '--execute']))
 
     def installed_version(self):
         need(all(any(p.name == name and p.kind == kind for p in self.table.parts)
@@ -404,11 +491,16 @@ class Installer:
         boot_changes = info['boot_a']['sha256'] != self.manifest['files'][boot_role]['sha256']
         self.preview(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
         for name in ('BOOT.BIN', 'VERSION'):
-            self.preview('base64 /run/esp/EFI/DARWIN/' + name + ' -> ' + str(self.work / 'update-backup' / name))
             self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
+        for name in ('BOOT.BIN', 'VERSION'):
+            self.preview('base64 /run/esp/EFI/DARWIN/' + name + ' -> ' + str(self.work / 'update-backup' / name) +
+                         ' (when either differs from the bundle)')
+        self.preview(f'test -f /run/esp/{sensors.PACK}')
         if boot_changes:
             self.preview('base64 /dev/disk/by-partlabel/boot_a -> ' + str(self.work / 'update-backup/boot_a.img'))
         self.preview('umount /run/esp')
+        self.preview('when the ESP has no sensor pack:')
+        self.preview_sensor_read()
         for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:
             self.preview('upload ' + str(self.file(role)) + ' -> /run/' + name)
             self.preview('sha256sum /run/' + name)
@@ -418,60 +510,119 @@ class Installer:
         self.preview('mv /run/esp/EFI/DARWIN/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.BIN && mv /run/esp/EFI/DARWIN/VERSION.NEW /run/esp/EFI/DARWIN/VERSION && sync')
         for name in ('BOOT.BIN', 'VERSION'):
             self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
-        self.preview('umount /run/esp; sync; reboot-bootloader')
+        self.preview('umount /run/esp')
+        self.preview(f'when a sensor pack was built: upload, mount -t vfat -o rw {esp_device} /run/esp, '
+                     f'cp and mv /run/esp/{sensors.PACK}, sha256sum, umount')
+        self.preview('sync; reboot-bootloader')
         if boot_changes:
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
+            self.preview('fastboot boot installer.img; sha256sum /dev/disk/by-partlabel/boot_a; reboot-bootloader')
         if not self.apply:
-            print('Read-only update plan. --erase-android authorizes execution; update never erases Android or Data.')
+            print('Read-only update plan. Add --execute to write it; update never erases Android or Data.')
             return
-        need(installed and installed['root_sha256'] == self.manifest['root_sha256'] and
-             installed['data_bytes'] == self.manifest['data_bytes'],
-             'Boot-only update requires the same root image and logical Data size in VERSION')
+        need(isinstance(installed, dict), 'The ESP has no readable VERSION; a boot-only update cannot check compatibility')
+        # A boot payload fits the installed system volume when its trust cache covers the same Mach-O code; the
+        # APFS image bytes differ between builds. Installations from before the code identity compare the image.
+        if 'root_code_sha256' in installed and 'root_code_sha256' in self.manifest:
+            need(installed['root_code_sha256'] == self.manifest['root_code_sha256'],
+                 'The programs on the installed system volume differ from this bundle\'s (root_code_sha256); '
+                 'reinstall the system volume')
+        else:
+            need(installed.get('root_sha256') == self.manifest['root_sha256'],
+                 'The installed system volume image differs from this bundle\'s (root_sha256; installed before code '
+                 'identities were recorded); reinstall the system volume')
+        need(installed['data_bytes'] == self.manifest['data_bytes'], 'The logical Data size differs from this bundle\'s')
         self.verify_files(['payload', 'version', boot_role])
         need(self.file(boot_role).stat().st_size == info['boot_a']['bytes'], 'boot_a image capacity differs')
         backup = self.work / 'update-backup'
         backup.mkdir(parents=True)
         self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
         try:
-            for name in ('BOOT.BIN', 'VERSION'):
-                remote = '/run/esp/EFI/DARWIN/' + name
-                self.channel.download(remote, backup / name)
-                need(digest(backup / name) == self.channel.run('sha256sum ' + quote(remote)).split()[0],
-                     f'{name} backup transfer mismatch')
+            live = {name: self.channel.run('sha256sum /run/esp/EFI/DARWIN/' + name).split()[0]
+                    for name in ('BOOT.BIN', 'VERSION')}
+            esp_changes = (live['BOOT.BIN'], live['VERSION']) != (self.manifest['files']['payload']['sha256'],
+                                                                  self.manifest['files']['version']['sha256'])
+            has_pack = self.channel.run(f'if [ -f /run/esp/{sensors.PACK} ]; then echo present; fi') == 'present'
+            if esp_changes:
+                for name in ('BOOT.BIN', 'VERSION'):
+                    self.channel.download('/run/esp/EFI/DARWIN/' + name, backup / name)
+                    need(digest(backup / name) == live[name], f'{name} backup transfer mismatch')
             if boot_changes:
                 self.channel.download('/dev/disk/by-partlabel/boot_a', backup / 'boot_a.img')
                 need(digest(backup / 'boot_a.img') == info['boot_a']['sha256'], 'boot_a backup mismatch')
                 if boot_role == 'boot_dual':
-                    # Replace only the macOS half of our own entry. Anything else in boot_a (a plain Ubuntu boot
-                    # after a kernel upgrade, Android after a switch) would be overwritten with an older kernel
-                    # or with Ubuntu; stop before the ESP is writable.
-                    live = linux_half(backup / 'boot_a.img')
-                    need(live is not None and live == linux_half(self.file(boot_role)),
-                         'boot_a does not hold this bundle\'s Ubuntu with the macOS entry (Ubuntu kernel upgraded, '
-                         'or Android active); nothing was written. Switch to Ubuntu, or use a bundle built for its kernel')
+                    # Write the entry only over this bundle's Ubuntu: our entry with another macOS half, or the plain
+                    # Ubuntu boot the entry is built from (after the Linux installer). Anything else (Ubuntu after a
+                    # kernel upgrade, Android after a switch) would be replaced with another kernel or with Ubuntu;
+                    # stop before the ESP is writable.
+                    differences = self.ubuntu_differences((backup / 'boot_a.img').read_bytes(), info)
+                    need(not differences, 'boot_a does not hold the Ubuntu this bundle\'s macOS entry is built for; '
+                         'nothing was written:\n  ' + '\n  '.join(differences) + '\nSwitch to Ubuntu if Android is '
+                         'active; after an Ubuntu kernel upgrade, use a bundle built for that kernel')
             self.channel.run('umount /run/esp')
-            # Both new files are staged in RAM and checked before ESP becomes writable.
-            for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:
-                self.channel.upload(self.file(role), '/run/' + name)
-                need(self.channel.run('sha256sum /run/' + name).split()[0] == self.manifest['files'][role]['sha256'],
-                     f'{name} transfer mismatch')
-            self.channel.run('blockdev --setrw ' + CFG['disk'])
-            self.channel.run(f'mount -t vfat -o rw {esp_device} /run/esp')
-            self.channel.run('cp /run/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.NEW && '
-                             'cp /run/VERSION.NEW /run/esp/EFI/DARWIN/VERSION.NEW && sync && '
-                             'mv /run/esp/EFI/DARWIN/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.BIN && '
-                             'mv /run/esp/EFI/DARWIN/VERSION.NEW /run/esp/EFI/DARWIN/VERSION && sync')
-            for role, name in [('payload', 'BOOT.BIN'), ('version', 'VERSION')]:
-                need(self.channel.run('sha256sum /run/esp/EFI/DARWIN/' + name).split()[0] ==
-                     self.manifest['files'][role]['sha256'], 'ESP update readback mismatch')
+            # An installation that could not build the sensor pack gets it now; the read is read-only.
+            pack = None if has_pack else self.sensor_pack()
+            if esp_changes:
+                # Both new files are staged in RAM and checked before ESP becomes writable.
+                for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:
+                    self.channel.upload(self.file(role), '/run/' + name)
+                    need(self.channel.run('sha256sum /run/' + name).split()[0] == self.manifest['files'][role]['sha256'],
+                         f'{name} transfer mismatch')
+                self.channel.run('blockdev --setrw ' + CFG['disk'])
+                self.channel.run(f'mount -t vfat -o rw {esp_device} /run/esp')
+                self.channel.run('cp /run/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.NEW && '
+                                 'cp /run/VERSION.NEW /run/esp/EFI/DARWIN/VERSION.NEW && sync && '
+                                 'mv /run/esp/EFI/DARWIN/BOOT.NEW /run/esp/EFI/DARWIN/BOOT.BIN && '
+                                 'mv /run/esp/EFI/DARWIN/VERSION.NEW /run/esp/EFI/DARWIN/VERSION && sync')
+                for role, name in [('payload', 'BOOT.BIN'), ('version', 'VERSION')]:
+                    need(self.channel.run('sha256sum /run/esp/EFI/DARWIN/' + name).split()[0] ==
+                         self.manifest['files'][role]['sha256'], 'ESP update readback mismatch')
         finally:
             self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
+        if pack:
+            self.install_pack(pack, esp_device)
         self.channel.reboot_bootloader()
         if boot_changes:
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
             self.fb.flash('boot_a', self.file(boot_role))
-        print('Boot payload updated; root and Data were not written.')
+            self.reconnect()
+            need(self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1] == [digest(self.file(boot_role))],
+                 'boot_a readback differs from the written image; the backup is in ' + str(backup))
+            self.channel.reboot_bootloader()
+        print('Boot payload ' + ('updated' if esp_changes else 'unchanged') +
+              ('; sensor pack added' if pack else '') +
+              ('; boot_a written and read back' if boot_changes else '') + '. Root and Data were not written.')
+        if boot_changes and boot_role == 'boot_dual':
+            print('NEXT In Ubuntu, store this boot_a in the switch archive and install the macOS menu entry; see '
+                  'boot/select/README.')
         self.fb.run('reboot')
+
+    def ubuntu_differences(self, live, info):
+        """What keeps boot_a from taking this bundle's coexistence entry, item by item; empty when it may."""
+        entry = linux_half(self.file('boot_dual').read_bytes())
+        combined = linux_half(live)
+        if combined is not None:
+            return [f'{item} of the Ubuntu in boot_a\'s combined entry differs from this bundle\'s'
+                    for item in entry if combined[item] != entry[item]]
+        plain = plain_boot(live)
+        if plain is None:
+            return ['boot_a holds neither a combined entry nor an Android v4 boot image such as plain Ubuntu']
+        ubuntu = self.manifest.get('ubuntu')
+        if not ubuntu:
+            return ['this bundle does not record the plain Ubuntu boot its entry is built from; rebuild the bundle']
+        differences = []
+        if plain['kernel'] != ubuntu['kernel_sha256']:
+            differences.append(f'kernel: boot_a holds {plain["release"]}, this bundle is built for {ubuntu["kernelrelease"]}')
+        if plain['cmdline'] != ubuntu['cmdline']:
+            differences.append(f'command line: boot_a has "{plain["cmdline"]}", this bundle "{ubuntu["cmdline"]}"')
+        if plain['os_version'] != ubuntu['os_version']:
+            differences.append(f'OS version: boot_a has {plain["os_version"]:#x}, this bundle {ubuntu["os_version"]:#x}')
+        for name, content in (('init_boot_a', 'generic ramdisk'), ('vendor_boot_a', 'vendor ramdisk and DTB')):
+            if info[name]['sha256'] != ubuntu[name]:
+                differences.append(f'{name} ({content}) differs from the Ubuntu release this bundle is built for')
+        if not differences and info['boot_a']['sha256'] != ubuntu['boot_a']:
+            differences.append('boot_a: kernel, command line and OS version match, the rest of the image (AVB) differs')
+        return differences
 
     def restore_android(self):
         backup = self.args.backup.resolve()
@@ -532,13 +683,16 @@ def cli(argv=None):
     p.add_argument('--port', help='Optional USB ACM path; auto-detected when exactly one exists')
     p.add_argument('--fastboot', default='fastboot', help='Fastboot executable')
     p.add_argument('--erase-android', action='store_true', help='Execute the printed transaction (install/restore destroy data)')
+    p.add_argument('--execute', action='store_true', help='update: write the printed boot_a and ESP changes')
     args = p.parse_args(argv)
     if args.action in ('install', 'resume', 'update') and not args.bundle:
         p.error('--bundle is required')
     if args.action == 'inspect' and not (args.bundle or args.installer_image):
         p.error('inspect needs --installer-image or --bundle')
-    if args.action == 'inspect' and args.erase_android:
-        p.error('inspect is always read-only; omit --erase-android')
+    if args.action == 'inspect' and (args.erase_android or args.execute):
+        p.error('inspect is always read-only; omit --erase-android and --execute')
+    if args.execute and args.action != 'update':
+        p.error('--execute applies to update; install, resume and restore-android need --erase-android')
     if args.action == 'restore-android' and (not args.backup or not (args.bundle or args.installer_image)):
         p.error('restore-android needs --backup and --bundle or --installer-image')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', args.serial):
