@@ -836,7 +836,8 @@ def turnip_sources(output, inputs):
     patches += sorted((native / 'tooling/metal/turnip-a830/mesa').glob('*.patch'))
     patches += [REPO / 'userland/turnip/patches/turnip-iokit.patch',
                 REPO / 'userland/turnip/patches/turnip-device-generations.patch',
-                REPO / 'userland/turnip/patches/turnip-a8xx-planar-luma-base.patch']
+                REPO / 'userland/turnip/patches/turnip-a8xx-planar-luma-base.patch',
+                REPO / 'userland/turnip/patches/turnip-a8xx-line-offset-bits.patch']
     for patch in patches:
         run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
     abi = directory / 'abi'

@@ -1,0 +1,23 @@
+SPDX-License-Identifier: MIT
+
+A8xx: give a texture descriptor's line offset in bits.
+
+The a8xx descriptor's TEX_LINE_OFFSET counts bits, as the image view's descriptor writes it; the
+helper that sets it for the descriptors made by hand (a buffer read as a texture by the 3D copy
+path, an attachment read from GMEM) passed the pitch in bytes. The GPU then stepped a buffer's rows
+at an eighth of their pitch rounded up to 64 bytes: a copy of 1216-byte rows into the luma plane of
+an NV12 image read its rows 192 bytes apart. Convert in the helper, as upstream Mesa's main branch
+does.
+
+--- a/src/freedreno/vulkan/tu_descriptor_set.h
++++ b/src/freedreno/vulkan/tu_descriptor_set.h
+@@ -426,7 +426,8 @@
+ tu_desc_set_tex_line_offset(uint32_t *desc, uint32_t tex_line_offset)
+ {
+    if (CHIP >= A8XX) {
+-      desc[6] = pkt_field_set(A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET, desc[6], tex_line_offset);
++      /* TEX_LINE_OFFSET is in bits */
++      desc[6] = pkt_field_set(A8XX_TEX_MEMOBJ_6_TEX_LINE_OFFSET, desc[6], tex_line_offset * 8);
+    } else {
+       desc[2] = pkt_field_set(A6XX_TEX_MEMOBJ_2_PITCH, desc[2], tex_line_offset);
+    }
