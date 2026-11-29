@@ -43,6 +43,8 @@
 
 ## 致谢与许可
 
-本项目建立在 UniXNU 及多个设备移植项目的成果之上，来源和许可见 [NOTICE](NOTICE)。本仓库的原创代码以 BSD-2-Clause-Patent 许可；XNU 补丁以 APSL-2.0 许可；取自 Linux 的代码以 GPL-2.0-only 许可。每个文件以其文件头的 SPDX 标识为准，许可证全文在 [LICENSES/](LICENSES/)。
+本项目建立在 UniXNU 及多个设备移植项目的成果之上，来源和许可见 [NOTICE](NOTICE)。
+
+很多驱动和启动参数以 `Piano` / `piano-` 开头（例如 PianoVideo、PianoA830、`piano-video=6`、`kern.piano_bootargs`）。它们来自 Leo Zhang 的 [UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)，piano 是小米平板 8 Pro 的代号；这台平板与一加平板 2 Pro 同为 Snapdragon 8 Elite（SM8750）。这些驱动按钉住的上游版本取源码、再打本项目的补丁，所以沿用上游的名字，以便继续合入上游的修复；本项目自己写的驱动用 `Erhai` 前缀。名字里的 piano 不表示它们只适用于小米平板。本仓库的原创代码以 BSD-2-Clause-Patent 许可；XNU 补丁以 APSL-2.0 许可；取自 Linux 的代码以 GPL-2.0-only 许可。每个文件以其文件头的 SPDX 标识为准，许可证全文在 [LICENSES/](LICENSES/)。
 
 参与贡献请读 [CONTRIBUTING.md](CONTRIBUTING.md)。

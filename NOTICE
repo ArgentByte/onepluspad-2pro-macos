@@ -17,6 +17,12 @@ Each entry names the upstream, the pinned revision, its licence, the files
 taken and what was changed here. Entries are added in the same commit that
 imports the code.
 
+The Piano* driver names, piano-* boot arguments and kern.piano_* sysctls are
+kept from UniXNU-xiaomipad8pro, where piano is the Xiaomi Pad 8 Pro codename
+(the same SM8750 SoC). They are built from pinned upstream sources with this
+project's patches and keep upstream names to stay mergeable; drivers written
+here use the Erhai prefix.
+
 GunyahVM (yzddMr6), revision 5ba760ec, GPL-2.0-only
   tools/apple_aea.py from src/gunyahvm/macos_aea.py, unchanged in substance.
   image/packed_ramdisk.py is the GPL-2.0-or-later exception, adapted via

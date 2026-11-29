@@ -45,4 +45,6 @@ Use `tools/build desktop --esp --persistent-data` to build the desktop. The [bui
 
 This project builds on UniXNU and several device ports; sources and licences are listed in [NOTICE](NOTICE). Original code in this repository is licensed under BSD-2-Clause-Patent, the XNU patches under APSL-2.0, and code taken from Linux under GPL-2.0-only. The SPDX identifier in each file is authoritative; licence texts are in [LICENSES/](LICENSES/).
 
+Many drivers and boot arguments start with `Piano` / `piano-` (for example PianoVideo, PianoA830, `piano-video=6`, `kern.piano_bootargs`). They come from Leo Zhang's [UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro); piano is the codename of the Xiaomi Pad 8 Pro, which uses the same Snapdragon 8 Elite (SM8750) as the OnePlus Pad 2 Pro. These drivers are built from the pinned upstream sources plus this project's patches, so they keep the upstream names and can keep taking upstream fixes; drivers written here use the `Erhai` prefix. The name does not mean they are specific to the Xiaomi tablet.
+
 To contribute, read [CONTRIBUTING.en.md](CONTRIBUTING.en.md).
