@@ -11,11 +11,21 @@ mkdir -p /run /sys/kernel/config /dev/disk/by-partlabel
 mount -t tmpfs tmpfs /run
 exec </dev/console >/dev/console 2>&1
 . /etc/installer-board
-# A bounded RAM session returns to fastboot even if the host disconnects; the
-# installer also parks this image in boot_a, where a plain reboot would start it
-# again. A hang is covered by the kernel's Gunyah watchdog when the platform
-# exposes it.
-(sleep "$SESSION_SECONDS"; sync; reboot-bootloader; reboot -f) &
+# The RAM session returns to fastboot once the host has given no command for
+# SESSION_SECONDS, or one command has run that long: installer-server marks the
+# uptime as each command starts and ends. A host that disconnects or a command
+# that hangs leaves the tablet in fastboot; a slow but working transfer never
+# ends the session. The installer also parks this image in boot_a, where a plain
+# reboot would start it again. A kernel hang is covered by the Gunyah watchdog
+# when the platform exposes it.
+read -r up _ </proc/uptime; echo "${up%.*}" >/run/installer-active
+(
+    while sleep 10; do
+        read -r up _ </proc/uptime; read -r last </run/installer-active || last=
+        [ -z "$last" ] || [ "$((${up%.*} - last))" -lt "$SESSION_SECONDS" ] || break
+    done
+    sync; reboot-bootloader; reboot -f
+) &
 for wd in /sys/class/watchdog/watchdog*; do
     [ -f "$wd/identity" ] || continue
     if [ "$(cat "$wd/identity")" = 'Gunyah Watchdog' ]; then

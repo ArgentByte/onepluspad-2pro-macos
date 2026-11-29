@@ -17,6 +17,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools/installer'))
+import transport
 from transport import Fastboot, Serial
 
 
@@ -26,7 +27,8 @@ class TransportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=REPO / 'out') as directory:
             root = Path(directory)
             source = root / 'input.bin'
-            source.write_bytes(bytes(range(256)) * 800)
+            # Two and a half pieces: incompressible bytes, then a padded image's zeros and text.
+            source.write_bytes(os.urandom(transport.CHUNK) + bytes(transport.CHUNK) + bytes(range(256)) * 8192)
             upload = root / 'upload.bin'
             output = root / 'output.bin'
             # The actual target server is POSIX shell; run it through bash so the
@@ -35,15 +37,27 @@ class TransportTest(unittest.TestCase):
                                        stdin=master, stdout=master, stderr=master,
                                        start_new_session=True)
             try:
-                with contextlib.redirect_stdout(io.StringIO()):
+                log = io.StringIO()
+                with contextlib.redirect_stdout(log):
                     serial = Serial(os.ttyname(slave))
                     self.assertEqual(serial.run("printf 'first\\nsecond\\n'"), 'first\nsecond')
+                    before = serial.sequence
                     serial.upload(source, str(upload))
+                    # One command clears the target, then one per piece; the line is framed again right after.
+                    self.assertEqual(serial.sequence - before, 1 + 3)
+                    self.assertEqual(upload.read_bytes(), source.read_bytes())
+                    self.assertEqual(serial.run('echo after'), 'after')
                     serial.download(str(upload), output)
                     self.assertEqual(source.read_bytes(), output.read_bytes())
                     with self.assertRaises(RuntimeError):
                         serial.run('exit 7')
+                    with self.assertRaisesRegex(RuntimeError, 'Download of .* failed'):
+                        serial.download(str(root / 'missing'), root / 'missing.out')
                     serial.close()
+                # The log names the transfer once and then reports progress only.
+                uploads = [line for line in log.getvalue().splitlines() if line.startswith('SERIAL upload')]
+                self.assertEqual(uploads[0], f'SERIAL upload {source} -> {upload} ({source.stat().st_size} bytes)')
+                self.assertEqual([line.split()[2] for line in uploads[1:]], ['40%', '80%', '100%'])
             finally:
                 process.terminate()
                 process.wait(timeout=5)

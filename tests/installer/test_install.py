@@ -112,6 +112,43 @@ ANDROID_SOC0 = dict(hw_platform=b'MTP\n', platform_subtype=b'Unknown\n', platfor
                     platform_version=b'65536\n', revision=b'2.0\n', soc_id=b'639\n')
 
 
+def fdt(banks, granted):
+    """A flattened device tree holding what tools/erhai-memory.py reads: two-cell address and size, the DDR regions
+    and the memory ABL grants."""
+    strings, body, offsets = bytearray(), bytearray(), {}
+    cells = struct.pack('>I', 2)
+    pairs = lambda rows: b''.join(struct.pack('>QQ', a, b - a) for a, b in rows)
+    def node(name, props, *children):
+        body.extend(struct.pack('>I', 1) + name.encode() + bytes(1 + -(len(name) + 1) % 4))
+        for key, value in props.items():
+            if key not in offsets:
+                offsets[key] = len(strings)
+                strings.extend(key.encode() + b'\0')
+            body.extend(struct.pack('>3I', 3, len(value), offsets[key]) + value + bytes(-len(value) % 4))
+        for child in children:
+            child()
+        body.extend(struct.pack('>I', 2))
+    node('', {'#address-cells': cells, '#size-cells': cells},
+         lambda: node('ddr-regions', {f'region{i}': pairs([row]) for i, row in enumerate(banks)}),
+         lambda: node('memory@80000000', {'device_type': b'memory\0', 'reg': pairs(granted)}),
+         lambda: node('reserved-memory', {'#address-cells': cells, '#size-cells': cells}))
+    body.extend(struct.pack('>I', 9))
+    start = 40 + 16
+    return (struct.pack('>10I', 0xd00dfeed, start + len(body) + len(strings), start, start + len(body), 40, 17, 16, 0,
+                        len(strings), len(body)) + bytes(16) + bytes(body) + bytes(strings))
+
+
+# Synthetic 12 GB and 16 GB maps: one DDR bank, a low and a high grant.
+FDT_12 = fdt([(0x80000000, 0x380000000)], [(0x80000000, 0xc0000000), (0x100000000, 0x380000000)])
+FDT_16 = fdt([(0x80000000, 0x480000000)], [(0x80000000, 0xc0000000), (0x100000000, 0x480000000)])
+
+
+def memory_record(blob, directory):
+    path = Path(directory) / 'live.dtb'
+    path.write_bytes(blob)
+    return runpy.run_path(str(main.MEMORY_RULES))['extract'](path)
+
+
 def registry_tar():
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode='w') as archive:
@@ -149,6 +186,7 @@ class FakeSerial:
         self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = b'old payload'
         self.files['/run/esp/EFI/DARWIN/VERSION'] = json.dumps(version).encode()
         self.files['/run/esp/' + sensors.PACK] = b'installed pack'
+        self.files['/sys/firmware/fdt'] = FDT_12
         self.sensors_fail = False
 
     def close(self):
@@ -288,7 +326,9 @@ class Acceptance(unittest.TestCase):
                                              1, 0, 0xCAC2, 0, 48 * GIB // 4096, 16, 0))
             else:
                 sealed = role.startswith('boot_') or role == 'installer'
-                data = coexist(b'macos-new') if role == 'boot_dual' else sealed_boot(role.encode()) if sealed else role.encode()
+                data = (coexist(b'macos-new') if role == 'boot_dual' else
+                        sealed_boot(b'installer rdinit=/init erhai.installer=1') if role == 'installer' else
+                        sealed_boot(role.encode()) if sealed else role.encode())
                 path.write_bytes(data)
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
         # The plain Ubuntu triplet the bundle's entry is built from: plain_ubuntu() and the fixture's other two.
@@ -297,7 +337,9 @@ class Acceptance(unittest.TestCase):
                       cmdline='rdinit=/init erhai.root=PARTLABEL=linux_rootfs', boot_a=sha(plain_ubuntu()),
                       **{n: sha(sealed_boot(n.encode())) for n in ('init_boot_a', 'vendor_boot_a')})
         self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
-                             root_sha256='f' * 64, root_code_sha256='c' * 64, files=files, ubuntu=ubuntu)
+                             root_sha256='f' * 64, root_code_sha256='c' * 64, root_inputs_sha256='a' * 64,
+                             memory_sha256=main.memory_identity(memory_record(FDT_12, self.root)),
+                             files=files, ubuntu=ubuntu)
         (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
         self.log = io.StringIO()
 
@@ -506,6 +548,62 @@ class Acceptance(unittest.TestCase):
             self.run_app(app)
         self.assertFalse(self.writes(app))
 
+    def test_rerun_after_parking_refuses_the_installer_as_android(self):
+        # A run that parked the RAM installer in boot_a and stopped before the table changed leaves a stock table.
+        first = self.app(apply=True, table=stock_table())
+        run = first.channel.run
+        def disconnect(command, **kw):
+            if command.startswith('blockdev --setrw'):
+                raise TimeoutError('Serial response timed out')
+            return run(command, **kw)
+        first.channel.run = disconnect
+        with self.assertRaises(TimeoutError):
+            self.run_app(first)
+        self.assertEqual(abl_target(first.channel.live['boot_a']), 'installer')
+        self.assertEqual(first.channel.table, stock_table())
+        originals = {n: (first.work / 'backup/android' / (n + '.img')).read_bytes() for n in main.TRIPLET}
+        # Run again in a new directory: the installer in boot_a must not become the Android backup.
+        second = self.app(apply=True, table=stock_table())
+        second.args.work = second.work = self.root / 'second'
+        second.channel.live = dict(first.channel.live)
+        with self.assertRaisesRegex(ValueError, 'RAM installer .* not the original Android boot.*--android-backup'):
+            self.run_app(second)
+        self.assertFalse(self.writes(second))
+        self.assertFalse((second.work / 'backup/android/boot_a.img').exists())
+        # With the earlier run's Android backup it installs, and keeps the original triplet.
+        third = self.app(apply=True, table=stock_table())
+        third.args.work = third.work = self.root / 'third'
+        third.args.android_backup = first.work / 'backup/android'
+        third.channel.live = dict(first.channel.live)
+        self.run_app(third)
+        for name in main.TRIPLET:
+            self.assertEqual((third.work / 'backup/android' / (name + '.img')).read_bytes(), originals[name])
+            self.assertEqual(originals[name], sealed_boot(name.encode()))
+
+    def test_another_memory_map_stops_before_any_write(self):
+        for action, layout in (('install', 'macos'), ('install', 'dual'), ('update', 'dual')):
+            with self.subTest(action=action, layout=layout):
+                app = self.app(action=action, apply=True, layout=layout, table=stock_table() if layout == 'macos' else None)
+                app.args.work = app.work = self.root / f'memory-{action}-{layout}'
+                app.channel.files['/sys/firmware/fdt'] = FDT_16
+                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                with self.assertRaisesRegex(ValueError, 'different memory map'):
+                    self.run_app(app)
+                self.assertFalse(self.writes(app))
+                self.assertFalse(app.work.exists())
+                self.assertEqual(app.channel.commands[-1], 'DOWNLOAD /sys/firmware/fdt')
+        # A bundle without the record is refused as well; the saved map and the live tree give one identity.
+        del self.manifest['memory_sha256']
+        (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
+        with self.assertRaisesRegex(ValueError, 'does not record the memory map'):
+            self.run_app(self.app(apply=True))
+        saved = self.root / 'erhai-memory.json'
+        main.save_json(saved, memory_record(FDT_16, self.root))
+        self.assertEqual(main.memory_identity(json.loads(saved.read_text())),
+                         main.memory_identity(memory_record(FDT_16, self.root)))
+        self.assertNotEqual(main.memory_identity(memory_record(FDT_16, self.root)),
+                            main.memory_identity(memory_record(FDT_12, self.root)))
+
     def test_dual_install_with_host_android_backup(self):
         app = self.app(apply=True, layout='dual')
         backup = self.root / 'android-backup'
@@ -695,8 +793,12 @@ class Acceptance(unittest.TestCase):
                 main.cli(argv)
 
     def test_update_matches_the_system_volume_by_code(self):
-        # VERSION with a code identity compares it; a VERSION from before it compares the image digest.
+        # VERSION with a code identity compares it, and the input identity when both have one; a VERSION from before
+        # the code identity compares the image digest.
         cases = [(dict(root_sha256='e' * 64, root_code_sha256='c' * 64), None),
+                 (dict(root_sha256='e' * 64, root_code_sha256='c' * 64, root_inputs_sha256='a' * 64), None),
+                 (dict(root_sha256='e' * 64, root_code_sha256='c' * 64, root_inputs_sha256='b' * 64),
+                  'built from other inputs'),
                  (dict(root_sha256='f' * 64, root_code_sha256='d' * 64), 'programs on the installed system volume differ'),
                  (dict(root_sha256='f' * 64), None),
                  (dict(root_sha256='e' * 64), 'root_sha256; installed before code identities')]
@@ -731,6 +833,20 @@ class Acceptance(unittest.TestCase):
         os.utime(root, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
         with self.assertRaisesRegex(ValueError, 'does not describe this root.img'):
             pack['root_code'](root)
+
+    def test_root_inputs_identity(self):
+        pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+        root = self.root / 'desktop/volumes/root.img'
+        root.parent.mkdir(parents=True)
+        root.write_bytes(b'apfs')
+        with self.assertRaisesRegex(ValueError, 'systemos-recipe.sha256 is missing'):
+            pack['root_inputs'](root)
+        stamp = root.parent.parent / 'systemos-recipe.sha256'
+        stamp.write_text('1' * 64)
+        first = pack['root_inputs'](root)
+        self.assertEqual(pack['root_inputs'](root), first)
+        stamp.write_text('2' * 64)
+        self.assertNotEqual(pack['root_inputs'](root), first)
 
     def test_restore_and_readonly_restore(self):
         app = self.app(apply=True)

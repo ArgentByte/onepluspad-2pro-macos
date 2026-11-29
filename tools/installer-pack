@@ -12,10 +12,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
-from main import digest
+from main import digest, memory_identity
 from sparse import encode, logical_size, MAGIC
 from layout import GIB, SECTOR, need, data_capacity_mib
 sys.path.insert(0, str(REPO / 'image'))
@@ -44,6 +45,29 @@ def root_code(root):
     return hashlib.sha256(json.dumps(records, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def root_inputs(root):
+    """Input identity of the system volume: what decides its content besides the Mach-O code root_code covers. These
+    are the pinned Apple images it is assembled from, the SystemOS recipe digest the desktop build stamps beside the
+    volumes (files such as the GPU firmware), the scripts that lay it out (mount points, the sbin/mount and sbin/fsck
+    wrappers, the archive options and the container manifest), and the pinned APFS tools, their patches and the
+    guest that run them. A system volume built from the same inputs has the same content."""
+    build = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())['desktop_collection']['build']
+    apple = {m['component']: m.get('plain_sha256', m['sha256'])
+             for m in tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())['member']
+             if m['source'] == build and m['component'] in ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS')}
+    need(len(apple) == 3, f'pins/apple.lock.toml lacks a system image of {build}')
+    stamp = root.parent.parent / 'systemos-recipe.sha256'
+    need(stamp.is_file(), f'{stamp} is missing; rebuild the desktop volumes')
+    tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
+    files = ['image/assemble_root.py', 'image/build_volumes.py', 'image/system-template.sh', 'image/system-cryptex.sh']
+    files += ['image/' + patch for name in ('apfsprogs', 'linux-apfs-rw') for patch in tools[name].get('patches', [])]
+    record = dict(apple=apple, systemos_recipe=stamp.read_text().strip(),
+                  tools={name: tools[name]['commit'] for name in ('apfsprogs', 'linux-apfs-rw')},
+                  guest=[tools['guest']['release'], *(deb['sha256'] for deb in tools['guest']['debs'])],
+                  files={name: hashlib.sha256((REPO / name).read_bytes()).hexdigest() for name in files})
+    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def ubuntu_identity(package):
     """The plain Ubuntu boot triplet of the pinned kernel package that the coexistence entry is built from. The
     Linux installer writes this triplet; the host installer writes the entry only over it."""
@@ -64,6 +88,7 @@ def main():
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--linux-boot', type=Path, help=argparse.SUPPRESS)
     p.add_argument('--root-code-sha256', help=argparse.SUPPRESS)
+    p.add_argument('--root-inputs-sha256', help=argparse.SUPPRESS)
     p.add_argument('--installer-image', type=Path)
     p.add_argument('--root', type=Path, help='Complete raw root.img, including manifest')
     p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
@@ -71,6 +96,7 @@ def main():
     p.add_argument('--boot-macos', type=Path, help='Sealed direct macOS boot.img')
     p.add_argument('--boot-dual', type=Path, help='Sealed matching coexistence boot.img')
     p.add_argument('--data-size-mib', type=int, help='Logical seed size used to build BOOT.BIN')
+    p.add_argument('--memory-map', type=Path, help='The memory map BOOT.BIN and the boot images were built with')
     p.add_argument('--version')
     p.add_argument('--output', type=Path)
     p.add_argument('--layout', choices=('dual', 'macos'), required=True,
@@ -84,7 +110,7 @@ def main():
     if args.print_data_size_mib:
         print(capacity)
         return
-    for key in ('inputs', 'installer_image', 'payload', 'boot_macos', 'data_size_mib', 'version', 'output'):
+    for key in ('inputs', 'installer_image', 'payload', 'boot_macos', 'data_size_mib', 'memory_map', 'version', 'output'):
         if getattr(args, key) is None:
             p.error('--' + key.replace('_', '-') + ' is required for packaging')
     if args.layout == 'dual' and args.boot_dual is None:
@@ -102,10 +128,10 @@ def main():
         build = runpy.run_path(str(REPO / 'tools/build'))
         container = build['container_image'](args.inputs.resolve(), out)
         command = ['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
-                   '--memory=14g', '--memory-swap=20g', '--cpus=8', '--user', f'{os.getuid()}:{os.getgid()}',
+                   '--memory=14g', '--memory-swap=20g', '--cpus', str(min(8, os.cpu_count() or 1)), '--user', f'{os.getuid()}:{os.getgid()}',
                    '-v', f'{REPO}:/project:ro', '-v', f'{out}:/output', '-e', 'PYTHONDONTWRITEBYTECODE=1']
         # The inventory names root.img by device, inode, size and mtime: check it here, outside the container.
-        native_args = ['--root-code-sha256', root_code(args.root.resolve()),
+        native_args = ['--root-code-sha256', root_code(args.root.resolve()), '--root-inputs-sha256', root_inputs(args.root.resolve()),
                        '--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
                        '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
         with tempfile.TemporaryDirectory(dir=out.parent) as staged:
@@ -113,7 +139,7 @@ def main():
                 pin = build['PIN']['linux_boot']
                 args.linux_boot = Path(staged) / pin['filename']
                 build['stage_file'](pin, args.inputs.resolve(), args.linux_boot)
-            for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual', 'linux_boot'):
+            for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual', 'linux_boot', 'memory_map'):
                 path = getattr(args, key)
                 if path:
                     command += ['-v', f'{path.resolve()}:/input/{key}:ro']
@@ -139,8 +165,11 @@ def main():
     root_hash = encode(args.root, out / 'root.sparse')
     add('root', out / 'root.sparse', 'root.sparse')
     # Root identity is the raw disk's content digest, independent of sparse chunking.
+    # The installer refuses a tablet whose memory map differs, and an update over a system volume of other code or inputs.
     version = dict(version=args.version, root_sha256=root_hash, data_bytes=args.data_size_mib * 1024 ** 2,
-                   root_code_sha256=args.root_code_sha256 or root_code(args.root))
+                   root_code_sha256=args.root_code_sha256 or root_code(args.root),
+                   root_inputs_sha256=args.root_inputs_sha256 or root_inputs(args.root),
+                   memory_sha256=memory_identity(json.loads(args.memory_map.read_text())))
     # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
     project = project_identity(args.payload)
     if project:

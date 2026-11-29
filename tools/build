@@ -1002,6 +1002,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     step('Install bundle', python, REPO / 'tools/installer-pack', '--inputs', inputs,
          '--installer-image', installer / 'installer.img', '--root', root, '--payload', output / 'BOOT.BIN',
          '--boot-macos', work / 'direct/boot.img', *selector, '--layout', layout, '--data-size-mib', size,
+         '--memory-map', memory_map,
          '--version', (REPO / 'VERSION').read_text().strip(), *(['--esp-files', esp_files] if esp_files else []),
          '--output', work / 'bundle')
     if not dry_run:

@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import sys
 import tarfile
+import tempfile
 import uuid
 from dataclasses import asdict, replace
 
@@ -22,6 +24,7 @@ from sparse import encode, empty_overlay, logical_size
 from transport import Fastboot, Serial, preflight, quote
 
 TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
+MEMORY_RULES = Path(__file__).resolve().parents[1] / 'erhai-memory.py'
 
 
 def digest(path):
@@ -35,6 +38,15 @@ def save_json(path, obj):
         stream.write('\n')
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def memory_identity(record):
+    """SHA-256 of the RAM layout that tools/erhai-memory.py derives from a memory map (the record its extract()
+    returns for a live device tree, or the erhai-memory.json saved from one): the DDR banks, the main range, the
+    holes in it and the low runs outside it, which a build compiles into its firmware and device tree."""
+    layout = runpy.run_path(str(MEMORY_RULES))['physical_layout'](record['banks'], record['granted'], record['reserved'])
+    fields = {name: layout[name] for name in ('banks', 'main', 'excluded', 'outside')}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def linux_half(data):
@@ -129,15 +141,26 @@ class Installer:
 
     def inspect(self):
         if self.args.memory_output:
-            import runpy
-            import tempfile
-            with tempfile.TemporaryDirectory() as temporary:
-                fdt = Path(temporary) / 'live.dtb'
-                self.channel.download('/sys/firmware/fdt', fdt)
-                extractor = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'erhai-memory.py'))
-                memory = extractor['extract'](fdt)
-                save_json(self.args.memory_output, memory)
+            save_json(self.args.memory_output, self.live_memory())
             print('Saved board memory grant: ' + str(self.args.memory_output))
+
+    def live_memory(self):
+        """This tablet's memory map, extracted from its live device tree."""
+        with tempfile.TemporaryDirectory() as temporary:
+            fdt = Path(temporary) / 'live.dtb'
+            self.channel.download('/sys/firmware/fdt', fdt)
+            return runpy.run_path(str(MEMORY_RULES))['extract'](fdt)
+
+    def check_memory(self):
+        """The bundle's firmware and device tree carry the memory map it was built with; on a tablet with another
+        map (12 GB and 16 GB models, or a map copied from someone else's inputs) macOS would fail at the first
+        start after the disk was erased. Read-only, before anything is written."""
+        expected = self.manifest.get('memory_sha256')
+        need(expected, 'This bundle does not record the memory map it was built for; rebuild it')
+        need(memory_identity(self.live_memory()) == expected,
+             'This bundle was built for a different memory map than this tablet\'s (memory_sha256); nothing was '
+             'written. Remove erhai-memory.json from the build\'s inputs directory and build the bundle again with '
+             '--serial, which reads this tablet\'s map')
 
     def preview(self, command):
         print('PLAN ' + command, flush=True)
@@ -178,13 +201,19 @@ class Installer:
                 original = self.args.android_backup / (name + '.img')
                 need(original.is_file() and original.stat().st_size == info[name]['bytes'],
                      f'Supply a full original {name}.img in --android-backup')
-                import shutil
                 shutil.copyfile(original, android / original.name)
         elif self.existing == 'stock':
             # A stock GPT alone does not prove a stock boot. Refuse the known
             # mainline marker; an explicitly supplied archive covers custom boot.
             with (current / 'boot_a.img').open('rb') as stream:
                 head = stream.read(4096)
+            # An earlier run parks the RAM installer in boot_a before it changes the table; if it stopped in between,
+            # the table is still stock and boot_a is not Android's.
+            need(b'erhai.installer=1' not in head,
+                 'boot_a holds the RAM installer that an earlier installation put there before it stopped; it is not '
+                 'the original Android boot. Run again with that installation\'s Android backup, '
+                 '--android-backup EARLIER_WORK/backup/android, or first flash EARLIER_WORK/backup/current/boot_a.img '
+                 'to boot_a')
             need(b'erhai.boot=mainline' not in head, 'Current boot is Linux; supply --android-backup')
             source = 'current-stock-layout'
             for name in TRIPLET:
@@ -220,6 +249,7 @@ class Installer:
 
     def install(self):
         self.validate_bundle()
+        self.check_memory()
         need(self.manifest.get('layout', self.args.layout) == self.args.layout,
              'Bundle was built for a different layout')
         new = plan(self.table, self.args.layout, self.manifest['root_bytes'], self.manifest['data_bytes'])
@@ -234,10 +264,10 @@ class Installer:
         self.preview('installer-device boot-info')
         self.preview_sensor_read()
         self.preview('sgdisk --backup=/run/gpt.bin ' + CFG['disk'])
-        self.preview('base64 /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
+        self.preview('download /run/gpt.bin -> ' + str(self.work / 'backup/gpt.bin'))
         self.preview('sha256sum /run/gpt.bin')
         for name in TRIPLET:
-            self.preview('base64 /dev/disk/by-partlabel/' + name + ' -> ' +
+            self.preview('download /dev/disk/by-partlabel/' + name + ' -> ' +
                          str(self.work / 'backup/current' / (name + '.img')))
         if self.args.android_backup:
             self.preview('copy original host Android triplet -> ' + str(self.work / 'backup/android'))
@@ -247,7 +277,7 @@ class Installer:
             self.preview('installer-device android-archive')
             for name in TRIPLET:
                 remote = '/run/linux/var/lib/erhai/switch/android/' + name.removesuffix('_a') + '.img'
-                self.preview('base64 ' + remote + ' -> ' + str(self.work / 'backup/android' / (name + '.img')))
+                self.preview('download ' + remote + ' -> ' + str(self.work / 'backup/android' / (name + '.img')))
                 self.preview('sha256sum ' + remote)
             self.preview('umount /run/linux')
         self.preview('sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
@@ -361,7 +391,7 @@ class Installer:
 
     def preview_sensor_read(self):
         self.preview('installer-device sensors')
-        self.preview('base64 /run/sensors/persist.tar -> ' + str(self.work / 'sensors/persist.tar'))
+        self.preview('download /run/sensors/persist.tar -> ' + str(self.work / 'sensors/persist.tar'))
         self.preview('sha256sum /run/sensors/persist.tar')
         self.preview('make-erhai-sensor-pack.py -> ' + str(self.work / 'sensors/erhai-sensors.pack'))
 
@@ -484,6 +514,7 @@ class Installer:
 
     def update(self):
         self.validate_bundle()
+        self.check_memory()
         installed = self.installed_version()
         esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
         boot_role = 'boot_' + ('dual' if any(p.name == 'linux_rootfs' for p in self.table.parts) else 'macos')
@@ -493,11 +524,11 @@ class Installer:
         for name in ('BOOT.BIN', 'VERSION'):
             self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
         for name in ('BOOT.BIN', 'VERSION'):
-            self.preview('base64 /run/esp/EFI/DARWIN/' + name + ' -> ' + str(self.work / 'update-backup' / name) +
+            self.preview('download /run/esp/EFI/DARWIN/' + name + ' -> ' + str(self.work / 'update-backup' / name) +
                          ' (when either differs from the bundle)')
         self.preview(f'test -f /run/esp/{sensors.PACK}')
         if boot_changes:
-            self.preview('base64 /dev/disk/by-partlabel/boot_a -> ' + str(self.work / 'update-backup/boot_a.img'))
+            self.preview('download /dev/disk/by-partlabel/boot_a -> ' + str(self.work / 'update-backup/boot_a.img'))
         self.preview('umount /run/esp')
         self.preview('when the ESP has no sensor pack:')
         self.preview_sensor_read()
@@ -527,6 +558,11 @@ class Installer:
             need(installed['root_code_sha256'] == self.manifest['root_code_sha256'],
                  'The programs on the installed system volume differ from this bundle\'s (root_code_sha256); '
                  'reinstall the system volume')
+            # The rest of the volume (scripts, mount points, firmware files) follows from its inputs.
+            if 'root_inputs_sha256' in installed and 'root_inputs_sha256' in self.manifest:
+                need(installed['root_inputs_sha256'] == self.manifest['root_inputs_sha256'],
+                     'The installed system volume was built from other inputs than this bundle\'s (root_inputs_sha256: '
+                     'the Apple images, its files or the scripts that assemble it); reinstall the system volume')
         else:
             need(installed.get('root_sha256') == self.manifest['root_sha256'],
                  'The installed system volume image differs from this bundle\'s (root_sha256; installed before code '

@@ -67,7 +67,7 @@ def native(work):
         subprocess.run(['dpkg-deb', '-x', work / 'inputs' / deb['filename'], sysroot], check=True)
     shutil.copy2(sysroot / 'usr/bin/busybox', root / 'bin/busybox')
     shutil.copy2(sysroot / 'sbin/sgdisk', root / 'bin/sgdisk')
-    applets = 'sh mount umount mountpoint mkdir ln cat sed head tr awk sleep sync stty watchdog blockdev dd base64 sha256sum stat cp mv rm printf reboot insmod tar'.split()
+    applets = 'sh mount umount mountpoint mkdir ln cat sed head tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip sha256sum stat cp mv rm printf reboot insmod tar'.split()
     for name in applets:
         (root / 'bin' / name).symlink_to('busybox')
     libraries = ('ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6', 'libgcc_s.so.1',
@@ -150,7 +150,8 @@ def main():
     p.add_argument('--inputs', type=Path, required=True)
     p.add_argument('--linux-image', type=Path, required=True, help='Pinned rebuilt Image from boot/select')
     p.add_argument('--output', type=Path, required=True, help='New build directory')
-    p.add_argument('--session-seconds', type=int, default=900, help='RAM session recovery deadline')
+    p.add_argument('--session-seconds', type=int, default=900,
+                   help='return to fastboot after this long without a host command, or with one still running')
     args = p.parse_args()
     if args.session_seconds <= 0:
         p.error('RAM installer needs a finite positive recovery deadline')
@@ -167,7 +168,7 @@ def main():
     linux = runpy.run_path(str(REPO / 'tools/boot-build-linux.py'))
     image = linux['toolchain'](args.inputs.resolve(), work)
     subprocess.run(['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
-                    '--memory=14g', '--memory-swap=20g', '--cpus=8', '--user', f'{os.getuid()}:{os.getgid()}',
+                    '--memory=14g', '--memory-swap=20g', '--cpus', str(min(8, os.cpu_count() or 1)), '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{REPO}:/project:ro', '-v', f'{work}:/work', '-e', 'PYTHONDONTWRITEBYTECODE=1',
                     image, 'python3', '-c',
                     'import runpy; from pathlib import Path; runpy.run_path("/project/tools/installer-build")["native"](Path("/work"))'],

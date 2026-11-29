@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """POSIX USB ACM transport; Python standard library only, Linux and macOS."""
 import base64
+import binascii
+from collections import deque
 import glob
 import grp
+import gzip
 import os
 from pathlib import Path
 import select
@@ -12,6 +15,7 @@ import sys
 import termios
 import time
 import tty
+import zlib
 
 
 RULE = '70-onepluspad-2pro-macos-installer.rules'
@@ -21,6 +25,9 @@ RULE_HELP = (f'  sudo install -m 644 tools/installer/{RULE} /etc/udev/rules.d/\n
 ACCESS_HELP = 'This user cannot open the installer USB serial port. Install the udev rule once, then retry:\n' + RULE_HELP
 MODEM_HELP = ('ModemManager is running and would type AT commands into the installer shell. Install the current\n'
               'udev rule, which keeps it away from the tablet, then retry:\n' + RULE_HELP)
+# Raw bytes per upload command. Each command starts a few processes on the tablet, about a second in all
+# for a 200 MB payload at this size, and one piece still crosses a slow link well within the reply timeout.
+CHUNK = 4 << 20
 
 
 def quote(value):
@@ -77,34 +84,39 @@ class Serial:
         settings = termios.tcgetattr(self.fd)
         settings[4] = settings[5] = termios.B115200
         termios.tcsetattr(self.fd, termios.TCSANOW, settings)
-        self.buffer = b''
+        self.partial = b''
+        self.lines = deque()
         self.sequence = 0
 
     def close(self):
         os.close(self.fd)
 
     def write(self, data, deadline):
-        while data:
+        view = memoryview(data)
+        while view:
             if not select.select([], [self.fd], [], max(0, deadline - time.monotonic()))[1]:
                 raise TimeoutError('Serial write timed out')
-            n = os.write(self.fd, data)
-            data = data[n:]
+            view = view[os.write(self.fd, view):]
 
     def line(self, deadline):
-        while b'\n' not in self.buffer:
+        while not self.lines:
             if not select.select([self.fd], [], [], max(0, deadline - time.monotonic()))[0]:
                 raise TimeoutError('Serial response timed out')
-            chunk = os.read(self.fd, 65536)
+            chunk = os.read(self.fd, 1 << 20)
             if not chunk:
                 raise ConnectionError('Installer serial disconnected')
-            self.buffer += chunk
-        line, self.buffer = self.buffer.split(b'\n', 1)
-        return line.rstrip(b'\r')
+            *complete, self.partial = (self.partial + chunk).split(b'\n')
+            self.lines.extend(complete)
+        return self.lines.popleft().rstrip(b'\r')
 
-    def run(self, command, timeout=180, label=None):
+    def run(self, command, timeout=180, label=None, data=None, quiet=False):
+        """Run one shell command on the tablet. With data, the command prints READY and then reads the data from
+        its standard input: nothing follows the command line until the shell has passed it on, as a shell may
+        read ahead of the line it was asked for."""
         self.sequence += 1
         token = f'I{self.sequence}'
-        print('SERIAL ' + (label or command), flush=True)
+        if not quiet:
+            print('SERIAL ' + (label or command), flush=True)
         deadline = time.monotonic() + timeout
         self.write((token + ' ' + command + '\n').encode(), deadline)
         output = bytearray()
@@ -116,6 +128,10 @@ class Serial:
                 continue
             if not started:
                 continue
+            if data is not None and line == b'READY':
+                self.write(data, deadline)
+                data = None
+                continue
             if line.startswith(f'END {token} '.encode()):
                 if int(line.split()[-1]):
                     raise RuntimeError(output.decode(errors='replace'))
@@ -123,23 +139,36 @@ class Serial:
             output += line + b'\n'
 
     def download(self, remote, local):
-        encoded = self.run(f'base64 {quote(remote)}', timeout=600)
+        """Copy a tablet file or partition to the host, compressed on the tablet: partitions are mostly
+        padding and payloads mostly compressible, so a few times less crosses the line."""
+        encoded = self.run(f'gzip -c <{quote(remote)} | base64', timeout=600, label=f'download {remote} -> {local}')
+        try:
+            data = gzip.decompress(base64.b64decode(encoded))
+        except (binascii.Error, EOFError, OSError, zlib.error) as error:
+            raise RuntimeError(f'Download of {remote} failed: {error}') from None
         with Path(local).open('xb') as stream:
-            stream.write(base64.b64decode(encoded))
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
 
     def upload(self, local, remote):
-        self.run(f': > {quote(remote)}')
+        """Stream a host file to the tablet in CHUNK pieces, each compressed and base64 encoded. One command per
+        piece reads exactly the text sent after its READY (head -c), so there is one exchange per piece, not per
+        line. The text has no spaces: should a reader stop early, what the shell reads of the rest as a command
+        line has no command in it. The caller checks the whole file's digest on the tablet."""
+        size = Path(local).stat().st_size
+        print(f'SERIAL upload {local} -> {remote} ({size} bytes)', flush=True)
+        self.run(f': > {quote(remote)}', quiet=True)
+        sent = shown = 0
         with Path(local).open('rb') as stream:
-            while chunk := stream.read(48 * 1024):
-                data = base64.b64encode(chunk).decode()
-                # Keep logs readable: the command is still printed without binary data.
-                self._upload_chunk(data, remote)
-
-    def _upload_chunk(self, data, remote):
-        self.run(f"printf %s {quote(data)} | base64 -d >> {quote(remote)}",
-                 label=f"upload {len(data) * 3 // 4} bytes -> {remote}")
+            while chunk := stream.read(CHUNK):
+                text = base64.b64encode(gzip.compress(chunk, compresslevel=1, mtime=0)) + b'\n'
+                self.run(f"printf 'READY\\n'; head -c {len(text)} | base64 -d | gunzip -c >> {quote(remote)}",
+                         data=text, quiet=True)
+                sent += len(chunk)
+                if sent * 10 // size > shown:
+                    shown = sent * 10 // size
+                    print(f'SERIAL upload {sent * 100 // size}% ({sent} of {size} bytes)', flush=True)
 
     def reboot_bootloader(self):
         # ACK before reboot; do not require a reply over a disappearing USB link.
