@@ -16,8 +16,6 @@ import tempfile
 import tomllib
 from types import SimpleNamespace
 
-from project_identity import firmware
-
 ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "boards/erhai"
 BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000 vm_compression_limit=1572864"
@@ -116,7 +114,8 @@ def split_boot_args(text):
 def write_identity_with_tail(src, dst, tail):
     """Copy board identity and inject firmware versions plus optional boot arguments."""
     text = src.read_text()
-    values = firmware()
+    # Loaded by path: boot-build-coexist runs this file through runpy, without tools/ on sys.path.
+    values = runpy.run_path(str(ROOT / 'tools/project_identity.py'))['firmware']()
     if tail:
         values['piano-boot-args'] = tail
     needle = "[adt.chosen.string]\n"
