@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 [source]
 url = "https://github.com/yzddmr6/linux-sm8750.git"
-commit = "91cf63eb6f80c6dec942f7bdc95cb6b031677387"
+commit = "658c139dd9f3f51acd019545febb65f7a7956be2"
 license = "GPL-2.0-only"
 
 [[source.file]]
