@@ -161,6 +161,8 @@ void putTx(const uint8_t *data,unsigned n){memcpy(payload+rxSize,data,n);cache<f
 void publishFault(IOService *owner){
     if(!installed)return;
     auto f=fault(claim.plan,rd);
+    // FSR[10:9] is the descriptor format and FAR holds no fault until a fault bit is set.
+    if(!(f.fsr&kFsrFaults))return;
     owner->setProperty("QupDmaFaultStatus",f.fsr,32);
     owner->setProperty("QupDmaFaultAddress",(uint64_t(f.farHi)<<32)|f.farLo,64);
 }

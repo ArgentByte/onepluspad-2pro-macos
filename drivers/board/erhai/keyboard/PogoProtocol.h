@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Adapted from drivers/input/keyboard/oneplus-pogo-keyboard.c,
-// linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
+// linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2. The touchpad switch
+// follows the vendor driver named at touchpadDisabled().
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -26,15 +27,33 @@ inline unsigned emit(uint8_t (&wire)[32],uint8_t cmd,const uint8_t *data,unsigne
     return i;
 }
 inline unsigned little16(const uint8_t *p) { return p[0]|unsigned(p[1])<<8; }
+// The cover's own touchpad switch (vendor pogo_keyboard_core.c, OnePlusOSS
+// android_kernel_modules_and_devicetree_oneplus_sm8750 cc463675855a): the byte
+// after the MAC address of a power-on sync (01 02 brand mac[6] state) or of a
+// heartbeat (05 02 status brand mac[6] state), and the general report
+// 3b 03 0c 01 state. 1 means switched off.
+inline int touchpadDisabled(const uint8_t *d,unsigned n) {
+    if(n>9 && d[0]==1 && d[1]==2) return d[9];
+    if(n>10 && d[0]==5 && d[1]==2) return d[10];
+    return -1;
+}
+inline int touchpadStatus(const uint8_t *d,unsigned n) {
+    return n>=3 && d[0]==0x0c && d[1]==1 ? d[2] : -1;
+}
+// General command 0x3a, sub-command 0x11 with 0: switch the touchpad on.
+constexpr uint8_t touchpadOn[3]={0x11,0x01,0x00};
 struct Parser {
     uint8_t frame[265];
     unsigned used,sync,crcErrors,badTail;
     unsigned touchHeaders,touchCrcErrors,touchBadTail;
+    // Bytes outside any frame other than the 0x55/0xaa fill, and the last 16 of them.
+    unsigned junk; uint8_t junkTail[16];
     void reset() { used=sync=0; }
     bool push(uint8_t b) {
         if(!used) {
             if(b==0x55) { if(sync<8) ++sync; return false; }
             if((b==0xf1||b==0xf2) && sync>=4) frame[used++]=b;
+            else if(b!=0xaa) junkTail[junk++%16]=b;
             sync=0; return false;
         }
         frame[used++]=b;

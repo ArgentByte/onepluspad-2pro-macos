@@ -75,6 +75,11 @@ struct Session {
     CapsReceipt fresh,changed;
     bool awaitHeartbeat,awaitChange;
     uint64_t lastRx;
+    // The cover's touchpad switch: last reported byte, the byte in this power
+    // cycle's sync, -1 while unknown; changes and 0x3b/0x0c reports seen.
+    int touchpadState,touchpadAtSync;
+    unsigned touchpadChanges,touchpadReports,heartbeatLength;
+    bool touchpadOnSent;
 };
 Session session;
 static volatile uint32_t sleepWant, sleepDone;
@@ -146,6 +151,16 @@ void counts() {
     count("ControlReplyTimeouts",session.controlReplyTimeouts);
     count("CommandEchoes",session.echoes);count("CommandReplies",session.replies);count("KeyboardReports",session.keyPackets);
     count("TouchpadHeaders",session.parser.touchHeaders);
+    count("RxJunkBytes",session.parser.junk);
+    if(session.parser.junk){
+        uint8_t tail[16];const unsigned kept=session.parser.junk<16?session.parser.junk:16;
+        for(unsigned i=0;i<kept;++i)tail[i]=session.parser.junkTail[(session.parser.junk-kept+i)%16];
+        session.owner->setProperty("RxJunkTail",tail,kept);
+    }
+    auto state=[&](const char *name,int v){if(v>=0)count(name,unsigned(v));else session.owner->removeProperty(name);};
+    state("CoverTouchpadDisabled",session.touchpadState);state("CoverTouchpadDisabledAtSync",session.touchpadAtSync);
+    count("CoverTouchpadStateChanges",session.touchpadChanges);count("CoverTouchpadStatusReports",session.touchpadReports);
+    count("CoverHeartbeatLength",session.heartbeatLength);
     count("TouchpadCrcErrors",session.parser.touchCrcErrors);count("TouchpadBadTrailers",session.parser.touchBadTail);
     count("TouchpadOfflineFrames",session.touchOffline);count("TouchpadRejectedFrames",session.touchRejected);
     count("TouchpadSuppressedFrames",session.touchSuppressed);
@@ -244,11 +259,26 @@ void frame(const uint8_t *f) {
     if(f[1]!=erhaiwire::cover || f[2]!=erhaiwire::host)return;
     ++session.frames; session.lastRx=erhaiuart::milliseconds();
     const bool matches=p.command && cmd==unsigned(p.command)+1 && n && d[0]==p.sub;
+    auto touchpad=[](int v){
+        if(v<0)return;
+        if(session.touchpadState>=0 && v!=session.touchpadState)++session.touchpadChanges;
+        session.touchpadState=v;
+    };
+    if(cmd==0x2f && n>=3 && d[1]==2) {
+        const int v=erhaiwire::touchpadDisabled(d,n);
+        if(d[0]==1 && v>=0 && session.touchpadAtSync<0)session.touchpadAtSync=v;
+        if(d[0]==5)session.heartbeatLength=n;
+        touchpad(v);
+    }
     if(cmd==0x39 || cmd==0x3b) {
         if(cmd==0x39) {
             ++session.passthroughFrames;
             if(n && d[0]==8)++session.versionFrames;
-        } else ++session.generalFrames;
+        } else {
+            ++session.generalFrames;
+            const int v=erhaiwire::touchpadStatus(d,n);
+            if(v>=0){++session.touchpadReports;touchpad(v);}
+        }
         const bool lcdState=cmd==0x3b && n==4 && d[0]==2 && d[1]==2;
         if(lcdState && d[2]==0 && d[3]==1)++session.awakeFrames;
         // Record only the control header and the documented LCD result.
@@ -466,9 +496,25 @@ bool awake(unsigned attempts=3) {
     }
     return false;
 }
+// The cover reports a touchpad switch in its sync and heartbeat packets and
+// takes 0x3a/0x11 to set it (vendor pogo_keyboard_set_touch_status). macOS has
+// no control for it, so each control session starts by switching the touchpad
+// on; a later change reported by the cover is left alone.
+void switchTouchpadOn() {
+    const int before=session.touchpadState;
+    const Result r=transfer(0x3a,erhaiwire::touchpadOn,sizeof(erhaiwire::touchpadOn),true);
+    if(r==Result::unavailable)return;
+    session.touchpadOnSent=true;
+    const auto &p=session.pending;
+    char line[128];
+    snprintf(line,sizeof(line),"rc=%u ack=%d before=%d uptime=%llu junk=%u touch-headers=%u",unsigned(r),
+             r==Result::okay && p.length>=3?int(p.payload[2]):-1,before,(unsigned long long)erhaiuart::milliseconds(),
+             session.parser.junk,session.parser.touchHeaders);
+    session.owner->setProperty("CoverTouchpadOn",line);
+}
 void clearControls(const char *state) {
     session.knownVersion=session.knownAwake=session.businessEcho=false;
-    session.awaitHeartbeat=session.awaitChange=false;
+    session.awaitHeartbeat=session.awaitChange=false;session.touchpadOnSent=false;
     session.sent={};session.echoed={};session.fresh={};session.changed={};
     session.owner->setProperty("CoverControlReady",kOSBooleanFalse);
     session.owner->setProperty("CoverAwakeConfirmed",kOSBooleanFalse);
@@ -479,6 +525,7 @@ void clearControls(const char *state) {
     session.owner->removeProperty("ControlReadyUptimeMS");
     session.owner->removeProperty("InitialVersionConfirmed");
     session.owner->removeProperty("InitialAwakeConfirmed");
+    session.owner->removeProperty("CoverTouchpadOn");
     session.owner->setProperty("CoverControlPhase",state);
 }
 void queryControls(bool afterBusinessEcho=false) {
@@ -520,6 +567,7 @@ bool leds(uint64_t generation,bool target,bool output) {
     return true;
 }
 void worker(void *,wait_result_t) {
+    session.touchpadState=session.touchpadAtSync=-1;
     if(!erhaiuart::setupPins()){phase("connector registers unavailable");return;}
     setCoverAttached(false);
     session.owner->setProperty("ChargerReady",kOSBooleanFalse);
@@ -586,6 +634,7 @@ void worker(void *,wait_result_t) {
                 session.parser.reset();session.synced=session.heartbeat=session.restarted=false;
                 session.pending={};session.lastRx=poweredAt=erhaiuart::milliseconds();rxBefore=session.rxBytes;
                 session.powerOn=poweredAt;session.lastCommand=0;
+                session.touchpadState=session.touchpadAtSync=-1;
                 handshakeAttempted=false;powered=true;
                 erhaiuart::power(true);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanTrue);phase("powered, receiving sync");
                 continue;
@@ -614,6 +663,8 @@ void worker(void *,wait_result_t) {
             if(generation!=seenLeds || (session.heartbeat && session.capsSeen!=caps && now-lastLed>=1000)){
                 if(leds(generation,caps,generation!=seenLeds)){seenLeds=generation;lastLed=now;}
             }
+            // A confirmed awake exchange proves the line carries host frames.
+            if(session.knownAwake && !session.touchpadOnSent){switchTouchpadOn();counts();}
         }
         now=erhaiuart::milliseconds();
         if(now-poweredAt>=2000 && now-session.lastRx>=500){
