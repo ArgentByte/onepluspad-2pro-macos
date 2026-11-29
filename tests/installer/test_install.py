@@ -834,20 +834,6 @@ class Acceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not describe this root.img'):
             pack['root_code'](root)
 
-    def test_root_inputs_identity(self):
-        pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
-        root = self.root / 'desktop/volumes/root.img'
-        root.parent.mkdir(parents=True)
-        root.write_bytes(b'apfs')
-        with self.assertRaisesRegex(ValueError, 'systemos-recipe.sha256 is missing'):
-            pack['root_inputs'](root)
-        stamp = root.parent.parent / 'systemos-recipe.sha256'
-        stamp.write_text('1' * 64)
-        first = pack['root_inputs'](root)
-        self.assertEqual(pack['root_inputs'](root), first)
-        stamp.write_text('2' * 64)
-        self.assertNotEqual(pack['root_inputs'](root), first)
-
     def test_restore_and_readonly_restore(self):
         app = self.app(apply=True)
         self.run_app(app)

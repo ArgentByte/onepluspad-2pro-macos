@@ -16,6 +16,8 @@ DEFAULT_PASSWORD = 'yzddmr6'
 
 PROJECT = Path(__file__).resolve().parents[2]
 SUPPORT = PROJECT / 'tools/build-support'
+sys.path.insert(0, str(PROJECT / 'image'))
+import root_inputs
 BUNDLE = 'NativeAdrenoMetal.bundle'
 # The project's own components live in the project image, which the boot bundle carries together with the kernel collection and
 # the trust cache that names their code: a new bundle brings all three, and nothing of an earlier one is left in use. At boot each
@@ -178,7 +180,6 @@ def desktop_recipe(output, recipe, work):
 def final_trustcache(work):
     # Sign/stamp before volume assembly. Inventory the final APFS contents,
     # including recipe overlays, instead of guessing a list of staging binaries.
-    sys.path.insert(0, str(PROJECT / 'image'))
     import trust_gate
     scanner = trust_gate.prepare_scanner(work)
     inventory = trust_gate.scan(work / 'root.img', work / 'scratch-data.img', work, scanner,
@@ -204,29 +205,35 @@ def _recipe_volume_digests(profile_path):
     return hashes
 
 
+def drop_stale(directory, digests, root_identity):
+    """Remove the volumes whose inputs changed since they were built; the volume build makes them again. The
+    system volume follows root_inputs, the same identity the install bundle carries."""
+    work = directory / 'volumes'
+    if not work.is_dir():
+        return
+    for volume, names in (('Data', ('data.img', 'scratch-data.img')), ('Project', ('project.img', 'scratch-project.img'))):
+        stamp = directory / f'{volume.lower()}-recipe.sha256'
+        if not stamp.is_file() or stamp.read_text() != digests[volume]:
+            for stale in names:
+                (work / stale).unlink(missing_ok=True)
+    if (root_inputs.recorded(work / root_inputs.STAMP) or {}).get('root_inputs_sha256') != root_identity:
+        for stale in ('systemos.img', 'root.img', 'root.json', root_inputs.STAMP):
+            (work / stale).unlink(missing_ok=True)
+
+
 def build(output, inputs, recipe, size):
     directory = output / 'desktop'
     directory.mkdir(exist_ok=True)
     profile = desktop_recipe(output, recipe, directory)
     digests = _recipe_volume_digests(profile)
+    root_identity = root_inputs.identity(digests['SystemOS'])
+    drop_stale(directory, digests, root_identity)
     work = directory / 'volumes'
-    data_stamp = directory / 'data-recipe.sha256'
-    sys_stamp = directory / 'systemos-recipe.sha256'
-    project_stamp = directory / 'project-recipe.sha256'
-    if work.is_dir():
-        if not data_stamp.is_file() or data_stamp.read_text() != digests['Data']:
-            for stale in ('data.img', 'scratch-data.img'):
-                (work / stale).unlink(missing_ok=True)
-        if not sys_stamp.is_file() or sys_stamp.read_text() != digests['SystemOS']:
-            for stale in ('systemos.img', 'root.img', 'root.json'):
-                (work / stale).unlink(missing_ok=True)
-        if not project_stamp.is_file() or project_stamp.read_text() != digests['Project']:
-            for stale in ('project.img', 'scratch-project.img'):
-                (work / stale).unlink(missing_ok=True)
     volumes = runpy.run_path(str(SUPPORT / 'volumes.py'))
     volumes['build'](directory, inputs, profile, size)
-    data_stamp.write_text(digests['Data'])
-    sys_stamp.write_text(digests['SystemOS'])
-    project_stamp.write_text(digests['Project'])
+    (directory / 'data-recipe.sha256').write_text(digests['Data'])
+    (directory / 'project-recipe.sha256').write_text(digests['Project'])
+    # root.img now holds what these inputs make: kept only when they had not changed, built from them otherwise.
+    root_inputs.record(work, root_identity)
     final_trustcache(work)
     return work
