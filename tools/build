@@ -84,12 +84,14 @@ def in_container(output, image, script, *args):
 
 
 def drivers(output, inputs):
+    # The utilities, Bluetooth and rotation builds check out driver-inputs/native first when they run before this.
     directory = output / 'driver-inputs'
-    directory.mkdir()
+    directory.mkdir(exist_ok=True)
     sdk = inputs / PIN['mac_sdk']['directory']
     if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
         sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {sdk}')
-    shutil.copytree(sdk, directory / sdk.name, symlinks=True)
+    if not (directory / sdk.name).is_dir():
+        shutil.copytree(sdk, directory / sdk.name, symlinks=True)
     kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
     native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
     checkout('native', native, inputs, directory / 'native')
