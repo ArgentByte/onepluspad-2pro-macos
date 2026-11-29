@@ -62,7 +62,10 @@ def checkout(name, pin, inputs, destination, *, objects_only=False):
         return
     run('git', 'init', '-q', destination)
     run(*git, 'remote', 'add', 'origin', pin['url'])
-    run(*git, 'fetch', '-q', '--depth=1', source if source.is_dir() else 'origin', pin['commit'])
+    # A local cache made for an earlier pin may lack the commit: then fetch it from the pinned URL.
+    if not source.is_dir() or subprocess.run(git + ['fetch', '-q', '--depth=1', source, pin['commit']],
+                                             stderr=subprocess.DEVNULL).returncode:
+        run(*git, 'fetch', '-q', '--depth=1', 'origin', pin['commit'])
     run(*git, 'checkout', '-q', '--detach', pin['commit'])
 
 
