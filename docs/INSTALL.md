@@ -53,7 +53,7 @@ sudo udevadm control --reload
 
 | 进行到哪一步 | 平板停在哪 | 怎么回来 |
 | --- | --- | --- |
-| 只读预览，或者写盘之前 | RAM 安装环境；会话结束或最多 900 秒后回到 fastboot | 什么都没改。`fastboot reboot` 回到原来的系统 |
+| 只读预览，或者写盘之前 | RAM 安装环境；会话结束，或主机 900 秒没有发来命令后，回到 fastboot | 什么都没改。`fastboot reboot` 回到原来的系统 |
 | `boot_a` 已换成 RAM 安装环境，分区表还没改 | 每次重启都进 RAM 安装环境，之后回到 fastboot | 分区表没变。把备份的 `boot_a` 刷回去，回到原来的系统，见[恢复](RECOVERY.md#安装中途停下) |
 | 分区表已改好，擦除或刷写没做完 | 同上 | 用同一个安装包和同一个 `--work` 运行 `resume`，见[中断后续跑](#中断后续跑) |
 | 分区表没写完整 | 同上 | `resume` 会拒绝；按[恢复](RECOVERY.md#安装中途停下)处理 |
@@ -142,7 +142,7 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --w
 
 ### 中断后续跑
 
-改表前已将旧 `boot_a` 完整备份，并换成 RAM 安装器：它带 AVB 尾部、填满整个分区，安装器整分区读回核对哈希后才改表。不能只擦除 `boot_a`：这台机器的 ABL 在 `boot_a` 缺 AVB 尾部时拒绝 `fastboot boot`（`Load Error`），安装就无法继续。之后任何复位都只会启动只读的 RAM 安装器，不会在已改的分区上启动旧 Ubuntu。主机断开时 RAM 会话仍受 900 秒期限约束，到期回 fastboot。
+改表前已将旧 `boot_a` 完整备份，并换成 RAM 安装器：它带 AVB 尾部、填满整个分区，安装器整分区读回核对哈希后才改表。不能只擦除 `boot_a`：这台机器的 ABL 在 `boot_a` 缺 AVB 尾部时拒绝 `fastboot boot`（`Load Error`），安装就无法继续。之后任何复位都只会启动只读的 RAM 安装器，不会在已改的分区上启动旧 Ubuntu。主机断开时，RAM 会话在最后一条命令之后 900 秒回到 fastboot；只要主机还在发命令，传输再慢也不会中途结束。
 
 GPT 已完整写入后，从 fastboot 使用原包和原工作目录续跑：
 

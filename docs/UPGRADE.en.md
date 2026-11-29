@@ -18,7 +18,7 @@ The project's own components (graphics plugin, Wi‑Fi and Bluetooth services, c
 
 ## When it applies
 
-- The programs on the new bundle's system volume and its Data capacity must match the installed ones. The installer checks the system volume's code identity (the code-signing hashes of all its programs) and the Data length in `VERSION`, not the image bytes: after a fresh clone or a rebuild in another build directory, `update` still upgrades in place, without reinstalling or erasing data. If they differ it refuses and writes nothing; changing the system volume or the Data capacity is not an upgrade and needs a new [installation](INSTALL.en.md).
+- The programs on the new bundle's system volume and its Data capacity must match the installed ones. The installer checks the system volume's code identity (the code-signing hashes of all its programs), its build inputs (the Apple system images, the files on the volume and the scripts that assemble it) and the Data length in `VERSION`, not the image bytes: after a fresh clone or a rebuild in another build directory, `update` still upgrades in place, without reinstalling or erasing data. If they differ it refuses and writes nothing; changing the system volume or the Data capacity is not an upgrade and needs a new [installation](INSTALL.en.md).
 - If the installed ESP has no recognizable `VERSION`, it refuses rather than guess compatibility.
 - With dual boot, the installer updates `boot_a` only when it holds the coexistence entry for this bundle's Ubuntu kernel. If Ubuntu's kernel has been upgraded, or Android is currently switched in, it stops and writes nothing; switch back to Ubuntu first, or use a bundle built for the current kernel.
 

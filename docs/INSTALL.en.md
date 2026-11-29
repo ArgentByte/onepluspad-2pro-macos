@@ -53,7 +53,7 @@ On an error the installer stops and does not retry writes. The tablet ends up in
 
 | Progress | Where the tablet stops | How to get back |
 | --- | --- | --- |
-| Read-only preview, or before any write | RAM installer; returns to fastboot when the session ends, after at most 900 seconds | Nothing changed. `fastboot reboot` returns to the previous system |
+| Read-only preview, or before any write | RAM installer; returns to fastboot when the session ends, or once the host has sent no command for 900 seconds | Nothing changed. `fastboot reboot` returns to the previous system |
 | `boot_a` holds the RAM installer, partition table not yet changed | Every restart enters the RAM installer, which then returns to fastboot | The partition table is unchanged. Flash the saved `boot_a` back to return to the previous system; see [recovery](RECOVERY.en.md#installation-stopped-midway) |
 | Partition table written, erasing or flashing not finished | Same as above | Run `resume` with the same bundle and the same `--work`; see [resume after interruption](#resume-after-interruption) |
 | Partition table not completely written | Same as above | `resume` refuses; follow [recovery](RECOVERY.en.md#installation-stopped-midway) |
@@ -142,7 +142,7 @@ The entry is written only when `boot_a` holds exactly the Ubuntu this bundle is 
 
 ### Resume after interruption
 
-Before changing GPT, the installer backs up the complete old `boot_a` and replaces it with the RAM installer, which carries an AVB footer and fills the partition; the installer reads the whole partition back and checks its hash before the table changes. Erasing `boot_a` is not enough: this tablet's ABL refuses `fastboot boot` when `boot_a` lacks an AVB footer (`Load Error`), which would strand the installation. Any reset afterwards starts only the read-only RAM installer, never old Ubuntu on re-pointed partitions. The RAM session retains its 900-second deadline if the host disconnects, and then returns to fastboot.
+Before changing GPT, the installer backs up the complete old `boot_a` and replaces it with the RAM installer, which carries an AVB footer and fills the partition; the installer reads the whole partition back and checks its hash before the table changes. Erasing `boot_a` is not enough: this tablet's ABL refuses `fastboot boot` when `boot_a` lacks an AVB footer (`Load Error`), which would strand the installation. Any reset afterwards starts only the read-only RAM installer, never old Ubuntu on re-pointed partitions. If the host disconnects, the RAM session returns to fastboot 900 seconds after the last command; however slow a transfer is, the session does not end while the host is still sending commands.
 
 After GPT has been fully written, resume from fastboot with the original bundle and work directory:
 
