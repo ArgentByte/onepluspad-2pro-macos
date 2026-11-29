@@ -31,9 +31,8 @@ Runs macOS natively on the OnePlus Pad 2 Pro (sold outside China as the OnePlus 
 Details for each item are in [support status](docs/STATUS.en.md).
 
 <p align="center">
-  <img src="docs/images/screenshot-desktop.png" alt="Desktop" width="32%">
-  <img src="docs/images/photo-about.jpg" alt="About This Mac" width="32%">
-  <img src="docs/images/screenshot-safari.png" alt="Safari" width="32%">
+  <img src="docs/images/screenshot-desktop.jpg" alt="Desktop" width="58%">
+  <img src="docs/images/photo-about.jpg" alt="About This Mac" width="38%">
 </p>
 
 **Not available**: Apple Account, iCloud, the App Store, online system updates, FileVault, x86 apps, external displays. Video is currently decoded in software, so video playback uses a lot of power.

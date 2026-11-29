@@ -31,9 +31,8 @@
 逐项说明见[支持状态](docs/STATUS.md)。
 
 <p align="center">
-  <img src="docs/images/screenshot-desktop.png" alt="桌面" width="32%">
-  <img src="docs/images/photo-about.jpg" alt="关于本机" width="32%">
-  <img src="docs/images/screenshot-safari.png" alt="Safari" width="32%">
+  <img src="docs/images/screenshot-desktop.jpg" alt="桌面" width="58%">
+  <img src="docs/images/photo-about.jpg" alt="关于本机" width="38%">
 </p>
 
 **不能用**：Apple 账户、iCloud、App Store、系统在线更新、FileVault、x86 应用、外接显示器。视频目前用软件解码，播放视频比较耗电。

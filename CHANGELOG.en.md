@@ -5,7 +5,7 @@
 
 ## 0.1.0 (preview)
 
-
+2026-11-29
 
 The first preview that can be installed and used day to day. It is not mature and is not recommended as your main system; see the [warning on the front page](README.en.md).
 
