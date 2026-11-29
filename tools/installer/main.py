@@ -4,7 +4,6 @@
 # 0d1d32e870c94e5aff06f5b5b01aa5f3372ceaaf, tools/install.py (adapted workflow).
 """Standalone host installation, upgrade and recovery transactions."""
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -210,7 +209,8 @@ class Installer:
                 self.preview('base64 ' + remote + ' -> ' + str(self.work / 'backup/android' / (name + '.img')))
                 self.preview('sha256sum ' + remote)
             self.preview('umount /run/linux')
-        self.preview('sync; reboot-bootloader; fastboot erase boot_a; fastboot boot installer.img')
+        self.preview('sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
+                     'sha256sum /dev/disk/by-partlabel/boot_a')
         self.preview('installer-device inspect')
         self.preview('blockdev --setrw ' + CFG['disk'])
         self.preview(shlex.join(cmd))
@@ -241,29 +241,12 @@ class Installer:
                           manifest_sha256=digest(self.bundle / 'install.json'),
                           table=asdict(new), completed=[])
         self.save_state()
-        # Erase is defined over the entire partition, including the AVB footer;
-        # flashing a short unsealed image could leave the old footer intact.
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-        self.fb.run('erase', 'boot_a')
         original = self.table
-        self.reconnect()
+        self.park_boot()
         # Compare the complete live GPT after potentially long backup transfers.
         need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
-        # The erase must have taken before the table changes: an image left in boot_a would start the old
-        # coexistence boot after any reset, on a linux_rootfs that the new table points at other data.
-        def read_back(command, length):
-            text = self.channel.run('test -b /dev/disk/by-partlabel/boot_a && ' + command + ' | base64')
-            try:
-                data = base64.b64decode(text.strip().splitlines()[-1], validate=True)
-            except (IndexError, ValueError):
-                data = b''
-            need(len(data) == length, 'Could not read boot_a back after the erase; the GPT is unchanged, stop')
-            return data
-        head = read_back('head -c 8 /dev/disk/by-partlabel/boot_a', 8)
-        footer = read_back('tail -c 64 /dev/disk/by-partlabel/boot_a | head -c 4', 4)
-        need(head != b'ANDROID!' and footer != b'AVBf',
-             'boot_a still holds a boot image after the erase; the GPT is unchanged, stop')
         self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.channel.run(shlex.join(cmd))
         checked = self.channel.run('sgdisk --verify ' + CFG['disk'])
@@ -276,6 +259,22 @@ class Installer:
         self.channel.close()
         self.channel = None
         self.connect()
+
+    def park_boot(self):
+        """Put the sealed RAM installer in boot_a before the table changes, then start it again.
+        An old system left in boot_a would start after any reset on partitions the new table re-points;
+        an erased boot_a is no way out either, as this bootloader then refuses `fastboot boot` (Load
+        Error). A reset now starts the read-only RAM installer, whose session ends in fastboot."""
+        image = self.args.installer_image or self.file('installer')
+        with image.open('rb') as stream:
+            stream.seek(-64, os.SEEK_END)
+            sealed = stream.read(4) == b'AVBf'
+        need(sealed and image.stat().st_size == int(self.fb.variable('partition-size:boot_a'), 16),
+             'The RAM installer image must be AVB sealed to fill boot_a')
+        self.fb.flash('boot_a', image)
+        self.reconnect()
+        text = self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a')
+        need(text.split()[:1] == [digest(image)], 'boot_a does not hold the RAM installer; the GPT is unchanged, stop')
 
     def save_state(self):
         path = self.work / 'install-state.json'
@@ -337,7 +336,7 @@ class Installer:
             self.save_state()
         print('Installation written. Keep the complete host backup.')
         if self.args.layout == 'dual':
-            print('boot_a remains erased; resets return to fastboot until Linux is installed.')
+            print('boot_a holds the RAM installer: until Linux is installed, a reset starts it and it returns to fastboot.')
             self.linux_next()
         else:
             self.fb.run('reboot')
@@ -451,7 +450,8 @@ class Installer:
             need(path.stat().st_size == record['android'][name]['bytes'] and
                  digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
         show(original)
-        self.preview('sync; reboot-bootloader; fastboot erase boot_a; fastboot boot installer.img')
+        self.preview('sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
+                     'sha256sum /dev/disk/by-partlabel/boot_a')
         self.preview('upload saved gpt.bin to RAM; sgdisk --load-backup=/run/restore-gpt.bin ' + CFG['disk'])
         self.preview('fastboot erase userdata; fastboot erase metadata')
         for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
@@ -462,8 +462,7 @@ class Installer:
             return
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-        self.fb.run('erase', 'boot_a')
-        self.reconnect()
+        self.park_boot()
         self.channel.upload(backup / 'gpt.bin', '/run/restore-gpt.bin')
         need(self.channel.run('sha256sum /run/restore-gpt.bin').split()[0] == record['gpt_sha256'], 'GPT transfer mismatch')
         self.channel.run('blockdev --setrw ' + CFG['disk'])

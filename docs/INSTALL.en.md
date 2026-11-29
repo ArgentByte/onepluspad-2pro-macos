@@ -42,7 +42,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout macos --work /path/to/private-install --erase-android
 ```
 
-After backup, the tool returns to fastboot, erases all of `boot_a` including its AVB footer, temporarily boots the RAM installer again, edits GPT, returns to fastboot, checks new capacities, erases `userdata` and `metadata`, writes the three macOS partitions, then writes the direct `boot_a` and reboots. It leaves `init_boot_a` and `vendor_boot_a` unchanged and installs no OS switching menu. Android system and firmware partitions remain; recovery uses the original host backup.
+After backup, the tool returns to fastboot, writes the RAM installer to `boot_a`, temporarily boots it again, reads it back, edits GPT, returns to fastboot, checks new capacities, erases `userdata` and `metadata`, writes the three macOS partitions, then writes the direct `boot_a` and reboots. It leaves `init_boot_a` and `vendor_boot_a` unchanged and installs no OS switching menu. Android system and firmware partitions remain; recovery uses the original host backup.
 
 ## 4. Linux and macOS dual boot
 
@@ -51,7 +51,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout dual --work /path/to/private-install --erase-android
 ```
 
-This tool creates both sets of partitions and installs macOS. It leaves `boot_a` erased, so normal resets also stop in fastboot due to the missing AVB footer. Write the coexistence entry only after installing Linux. Output lists commands to restore the saved Android triplet, boot Android and invoke the Linux project's own installer:
+This tool creates both sets of partitions and installs macOS. It leaves the RAM installer in `boot_a`: a reset in the meantime starts it, and its session ends in fastboot. Write the coexistence entry only after installing Linux. Output lists commands to restore the saved Android triplet, boot Android and invoke the Linux project's own installer:
 
 ```sh
 python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
@@ -68,7 +68,7 @@ The Linux installer retains its own prerequisites: rooted Android, KernelSU swit
 
 ### Resume after interruption
 
-Before changing GPT, the installer backs up the complete old `boot_a` and erases it. ABL stops in fastboot when the boot partition lacks an AVB footer. Erasing the whole partition avoids leaving an old footer behind a short flashed image. Even if the RAM installer's bootloader return becomes a normal reset, it cannot start old Ubuntu. The RAM session retains its 900-second deadline if the host disconnects.
+Before changing GPT, the installer backs up the complete old `boot_a` and replaces it with the RAM installer, which carries an AVB footer and fills the partition; the installer reads the whole partition back and checks its hash before the table changes. Erasing `boot_a` is not enough: this tablet's ABL refuses `fastboot boot` when `boot_a` lacks an AVB footer (`Load Error`), which would strand the installation. Any reset afterwards starts only the read-only RAM installer, never old Ubuntu on re-pointed partitions. The RAM session retains its 900-second deadline if the host disconnects, and then returns to fastboot.
 
 After GPT has been fully written, resume from fastboot with the original bundle and work directory:
 
@@ -102,6 +102,6 @@ python3 tools/install restore-android --serial DEVICE_SERIAL \
   --erase-android
 ```
 
-The tool checks the backup's device, disk and protected partitions, returns to fastboot to erase `boot_a`, temporarily boots the RAM installer to restore GPT, then uses fastboot to erase `userdata` and `metadata` and restore the original slot-A triplet with `boot_a` last before booting Android. It restores **the partition table saved before installation**; a backup from a dual- or three-system layout retains those partitions. It cannot recover erased Android files or previous Linux/macOS filesystems. Complete Android setup again and retain the unlocked bootloader and host backup.
+The tool checks the backup's device, disk and protected partitions, returns to fastboot to write the RAM installer to `boot_a`, temporarily boots it to restore GPT, then uses fastboot to erase `userdata` and `metadata` and restore the original slot-A triplet with `boot_a` last before booting Android. It restores **the partition table saved before installation**; a backup from a dual- or three-system layout retains those partitions. It cannot recover erased Android files or previous Linux/macOS filesystems. Complete Android setup again and retain the unlocked bootloader and host backup.
 
 Normal installation and update do not write slot B, vbmeta, xbl/abl/tz/hyp/aop/devcfg/uefi, persist, calibration, dtbo, recovery or misc. Triplet recovery is the only operation that writes `init_boot_a` and `vendor_boot_a`.

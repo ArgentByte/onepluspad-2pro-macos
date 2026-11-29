@@ -42,7 +42,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout macos --work /path/to/private-install --erase-android
 ```
 
-完成备份后，工具回 fastboot 擦除整个 `boot_a`（包括 AVB 尾部），重新临时启动 RAM 安装器再改表、回 fastboot、核对新容量、擦除 `userdata` 和 `metadata`，写入 macOS 三个分区，最后写直启 `boot_a` 并重启。不改 `init_boot_a`、`vendor_boot_a`，不安装系统切换菜单。原厂 Android 的系统和固件分区保留，恢复入口是主机上的原厂备份。
+完成备份后，工具回 fastboot 把 RAM 安装器写入 `boot_a`，重新临时启动它、读回核对后再改表、回 fastboot、核对新容量、擦除 `userdata` 和 `metadata`，写入 macOS 三个分区，最后写直启 `boot_a` 并重启。不改 `init_boot_a`、`vendor_boot_a`，不安装系统切换菜单。原厂 Android 的系统和固件分区保留，恢复入口是主机上的原厂备份。
 
 ## 4. Linux 与 macOS 双系统
 
@@ -51,7 +51,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --layout dual --work /path/to/private-install --erase-android
 ```
 
-本工具创建两套分区并安装 macOS；`boot_a` 保持擦除状态，普通复位也会因缺少 AVB 尾部停在 fastboot。Linux 安装完成后才写共存入口。输出中会列出恢复原厂三件套、启动 Android 后调用 Linux 项目安装器的命令：
+本工具创建两套分区并安装 macOS；`boot_a` 里留着 RAM 安装器，这期间复位会启动它，会话结束后回到 fastboot。Linux 安装完成后才写共存入口。输出中会列出恢复原厂三件套、启动 Android 后调用 Linux 项目安装器的命令：
 
 ```sh
 python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
@@ -68,7 +68,7 @@ Linux 安装器仍有自己的前提（root Android、KernelSU 切换组件、ad
 
 ### 中断后续跑
 
-改表前已将旧 `boot_a` 完整备份并擦除；ABL 遇到缺 AVB 尾部的启动分区会停在 fastboot。擦除整个分区避免短镜像刷写后旧尾部残留。RAM 安装器请求返回 bootloader 即使变成普通复位，也不会启动旧 Ubuntu。主机断开时 RAM 会话仍受 900 秒期限约束。
+改表前已将旧 `boot_a` 完整备份，并换成 RAM 安装器：它带 AVB 尾部、填满整个分区，安装器整分区读回核对哈希后才改表。不能只擦除 `boot_a`：这台机器的 ABL 在 `boot_a` 缺 AVB 尾部时拒绝 `fastboot boot`（`Load Error`），安装就无法继续。之后任何复位都只会启动只读的 RAM 安装器，不会在已改的分区上启动旧 Ubuntu。主机断开时 RAM 会话仍受 900 秒期限约束，到期回 fastboot。
 
 GPT 已完整写入后，从 fastboot 使用原包和原工作目录续跑：
 
@@ -102,6 +102,6 @@ python3 tools/install restore-android --serial DEVICE_SERIAL \
   --erase-android
 ```
 
-工具核对备份所属设备、磁盘与保留分区，先回 fastboot 擦除 `boot_a`，重新临时启动 RAM 安装器恢复保存的 GPT，再通过 fastboot 擦除 `userdata` 和 `metadata`、恢复原厂 A 槽三件套（`boot_a` 最后写），然后启动 Android。恢复的是**安装前保存的分区表**；若备份来自双系统或三系统，相关分区仍会存在。不会恢复已擦除的 Android 文件，也不会恢复之前的 Linux/macOS 文件系统。启动后重新完成 Android 设置；保留解锁状态和主机备份。
+工具核对备份所属设备、磁盘与保留分区，先回 fastboot 把 RAM 安装器写入 `boot_a`，重新临时启动它恢复保存的 GPT，再通过 fastboot 擦除 `userdata` 和 `metadata`、恢复原厂 A 槽三件套（`boot_a` 最后写），然后启动 Android。恢复的是**安装前保存的分区表**；若备份来自双系统或三系统，相关分区仍会存在。不会恢复已擦除的 Android 文件，也不会恢复之前的 Linux/macOS 文件系统。启动后重新完成 Android 设置；保留解锁状态和主机备份。
 
 常规安装与升级不写 B 槽、vbmeta、xbl/abl/tz/hyp/aop/devcfg/uefi、persist、校准、dtbo、recovery 或 misc。恢复三件套是唯一写 `init_boot_a`、`vendor_boot_a` 的操作。

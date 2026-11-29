@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the bounded RAM installer from pinned Linux and Ubuntu binaries."""
+"""Build the bounded RAM installer from pinned Linux and Ubuntu binaries, sealed to fill boot_a."""
 import argparse
 import gzip
 import hashlib
@@ -105,9 +105,35 @@ def native(work):
     cmdline = b'rdinit=/init erhai.installer=1 console=tty0 panic=10 softlockup_panic=1 cpuidle.off=1'
     # Disable deep idle in this short maintenance boot so the hypervisor does
     # not freeze the watchdog while the entire guest is idle.
-    coexist['write_v2'](work / 'installer.img', image, (work / 'initramfs.cpio.gz').read_bytes(),
+    payload = work / 'payload.img'
+    coexist['write_v2'](payload, image, (work / 'initramfs.cpio.gz').read_bytes(),
                        dtb, cmdline, version, addresses, capacity)
-    output = dict(kernel_sha256=pin['image_sha256'], image_bytes=(work / 'installer.img').stat().st_size,
+    # Seal to the full boot partition: the installer parks this image in boot_a, and the bootloader refuses
+    # `fastboot boot` unless boot_a carries a valid AVB footer. Unsigned, with the release's rollback slot.
+    seal = runpy.run_path(str(REPO / 'tools/boot-seal-coexist.py'))
+    avb = runpy.run_path(str(work / 'avbtool.py'))
+    release, = (work / 'package/usr/lib/erhai/boot').iterdir()
+    _, header, descriptor, properties, _ = seal['descriptors'](avb, release / 'boot.img')
+    checksum = hashlib.sha256(payload.read_bytes()).digest()
+    sealed = work / 'installer.img'
+    shutil.copyfile(payload, sealed)
+    flags = ['--partition_name', 'boot', '--partition_size', str(capacity), '--algorithm', 'NONE',
+             '--hash_algorithm', descriptor.hash_algorithm,
+             '--salt', hashlib.sha256(b'erhai-avb-salt\0boot\0' + checksum).hexdigest(),
+             '--rollback_index', str(header.rollback_index),
+             '--rollback_index_location', str(header.rollback_index_location)]
+    for index, (key, value) in enumerate(properties.items()):
+        (work / f'prop-{index}').write_bytes(value)
+        flags += ['--prop_from_file', f'{key}:{work / f"prop-{index}"}']
+    subprocess.run([sys.executable, work / 'avbtool.py', 'add_hash_footer', '--image', sealed, *flags], check=True)
+    with sealed.open('rb') as stream:
+        if stream.read(payload.stat().st_size) != payload.read_bytes() or sealed.stat().st_size != capacity:
+            raise ValueError('Sealing changed the RAM image or missed the boot capacity')
+        stream.seek(-64, os.SEEK_END)
+        if stream.read(4) != b'AVBf':
+            raise ValueError('Missing AVB footer at the end of the boot capacity')
+    output = dict(kernel_sha256=pin['image_sha256'], image_bytes=sealed.stat().st_size,
+                  payload_bytes=payload.stat().st_size, payload_sha256=checksum.hex(),
                   initramfs_bytes=(work / 'initramfs.cpio.gz').stat().st_size, session_seconds=seconds,
                   cmdline=cmdline.decode())
     (work / 'build.json').write_text(json.dumps(output, indent=2) + '\n')
@@ -131,6 +157,7 @@ def main():
     for pin in [*lock['deb'], build['PIN']['linux_boot']]:
         build['stage_file'](pin, args.inputs.resolve(), work / 'inputs' / pin['filename'])
     shutil.copyfile(args.linux_image, work / 'Image')
+    runpy.run_path(str(REPO / 'tools/boot-seal-coexist.py'))['avb_tool'](args.inputs.resolve(), work, build['stage_file'])
     (work / 'options.json').write_text(json.dumps({'session_seconds': args.session_seconds}))
     linux = runpy.run_path(str(REPO / 'tools/boot-build-linux.py'))
     image = linux['toolchain'](args.inputs.resolve(), work)

@@ -11,9 +11,11 @@ mkdir -p /run /sys/kernel/config /dev/disk/by-partlabel
 mount -t tmpfs tmpfs /run
 exec </dev/console >/dev/console 2>&1
 . /etc/installer-board
-# A bounded RAM session returns even if the host disconnects. A hang is also
-# covered by the kernel's Gunyah watchdog when the platform exposes it.
-(sleep "$SESSION_SECONDS"; sync; reboot -f) &
+# A bounded RAM session returns to fastboot even if the host disconnects; the
+# installer also parks this image in boot_a, where a plain reboot would start it
+# again. A hang is covered by the kernel's Gunyah watchdog when the platform
+# exposes it.
+(sleep "$SESSION_SECONDS"; sync; reboot-bootloader; reboot -f) &
 for wd in /sys/class/watchdog/watchdog*; do
     [ -f "$wd/identity" ] || continue
     if [ "$(cat "$wd/identity")" = 'Gunyah Watchdog' ]; then

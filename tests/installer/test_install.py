@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline acceptance: real geometry, complete transactions, no physical device IO."""
 import argparse
-import base64
 import contextlib
 from dataclasses import replace
 import hashlib
@@ -72,8 +71,11 @@ def sealed_boot(data):
 
 
 def abl_target(boot):
-    # Model the board's missing-AVB-footer rejection, not signature verification.
-    return 'system' if boot[-64:-60] == b'AVBf' else 'fastboot'
+    # Model the board's missing-AVB-footer rejection, not signature verification. The parked
+    # RAM installer is read-only and its session ends in fastboot.
+    if boot[-64:-60] != b'AVBf':
+        return 'fastboot'
+    return 'installer' if boot.startswith(b'installer') else 'system'
 
 
 def sha(data):
@@ -108,9 +110,6 @@ class FakeSerial:
         print('SERIAL ' + command)
         if command == 'installer-device inspect':
             return self.inspect()
-        if command.startswith('test -b /dev/disk/by-partlabel/boot_a && '):
-            data = self.live['boot_a']
-            return base64.b64encode(data[:8] if ' && head' in command else data[-64:][:4]).decode() + '\n'
         if command == 'installer-device boot-info':
             return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
         if command == 'installer-device version':
@@ -142,7 +141,8 @@ class FakeSerial:
             return 'No problems found. 1230 free sectors available.'
         elif command.startswith('sha256sum '):
             path = shlex.split(command)[1]
-            return sha(self.files[path]) + '  ' + path
+            name = path.removeprefix('/dev/disk/by-partlabel/')
+            return sha(self.live[name] if name in self.live else self.files[path]) + '  ' + path
         elif command.startswith('cp /run/BOOT.NEW '):
             self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = self.files['/run/BOOT.NEW']
             self.files['/run/esp/EFI/DARWIN/VERSION'] = self.files['/run/VERSION.NEW']
@@ -176,9 +176,14 @@ class FakeFastboot:
         if args[:1] == ('getvar',):
             name = args[1]
             value = {'current-slot': 'a', 'unlocked': 'yes', 'is-userspace': 'no'}.get(name)
-            if name.startswith('partition-size:'):
+            if name == 'partition-size:boot_a':
+                value = hex(len(self.channel.live['boot_a']))
+            elif name.startswith('partition-size:'):
                 value = hex(self.channel.table.part(name.split(':', 1)[1]).size)
             return f'(bootloader) {name}: {value}\nOKAY'
+        if args[:1] == ('boot',) and abl_target(self.channel.live['boot_a']) == 'fastboot':
+            # This bootloader refuses `fastboot boot` while boot_a lacks an AVB footer.
+            raise subprocess.CalledProcessError(1, args, "FAILED (remote: 'Failed to load/authenticate boot image: Load Error')")
         if args == ('erase', 'boot_a'):
             self.channel.live['boot_a'] = bytes(4096)
         if 'flash' in args and args[-2] == 'boot_a':
@@ -216,7 +221,8 @@ class Acceptance(unittest.TestCase):
                 path.write_bytes(struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, 4096, 48 * GIB // 4096,
                                              1, 0, 0xCAC2, 0, 48 * GIB // 4096, 16, 0))
             else:
-                path.write_bytes(sealed_boot(role.encode()) if role.startswith('boot_') else role.encode())
+                sealed = role.startswith('boot_') or role == 'installer'
+                path.write_bytes(sealed_boot(role.encode()) if sealed else role.encode())
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
         self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
                              root_sha256='f' * 64, files=files)
@@ -312,10 +318,10 @@ class Acceptance(unittest.TestCase):
                         if command.startswith('sgdisk --set-alignment='):
                             active = True
                         if active:
-                            # ABL model: a sealed final boot can start only after
-                            # every data operation is durable on the device.
+                            # ABL model: a final boot can start only after every
+                            # data operation is durable on the device.
                             boot = app.channel.live['boot_a']
-                            if abl_target(boot) != 'fastboot':
+                            if abl_target(boot) != 'installer':
                                 self.assertEqual(app.state['completed'][:5], [
                                     'erase:userdata', 'erase:metadata', 'flash:macos_esp',
                                     'flash:macos_root', 'flash:macos_data'])
@@ -342,13 +348,13 @@ class Acceptance(unittest.TestCase):
                     instrument(app, point)
                     with self.assertRaises(Reset):
                         self.run_app(app)
-                    self.assertEqual(abl_target(app.channel.live['boot_a']), 'fastboot')
+                    self.assertEqual(abl_target(app.channel.live['boot_a']), 'installer')
                     resumed = self.app(action='resume', apply=True, table=app.channel.table)
                     resumed.args.work = app.work
                     resumed.work = app.work
-                    resumed.channel.live['boot_a'] = bytes(4096)
+                    resumed.channel.live['boot_a'] = app.channel.live['boot_a']
                     self.run_app(resumed)
-                    expected = bytes(4096) if layout == 'dual' else resumed.file('boot_macos').read_bytes()
+                    expected = resumed.file('installer' if layout == 'dual' else 'boot_macos').read_bytes()
                     self.assertEqual(resumed.channel.live['boot_a'], expected)
                     self.assertFalse(any('--delete=' in c for c in resumed.channel.commands))
                     self.assertFalse(any('DOWNLOAD' in c for c in resumed.channel.commands))
@@ -386,7 +392,7 @@ class Acceptance(unittest.TestCase):
         self.run_app(app)
         self.assertTrue((app.work / 'backup/android/boot_a.img').is_file())
         targets = [c[-2] for c in app.fb.commands if 'flash' in c]
-        self.assertEqual(targets, ['macos_esp', 'macos_root', 'macos_data', 'boot_a'])
+        self.assertEqual(targets, ['boot_a', 'macos_esp', 'macos_root', 'macos_data', 'boot_a'])
         self.assertEqual(app.fb.commands[-1], ('reboot',))
 
     def test_dual_install(self):
@@ -395,24 +401,35 @@ class Acceptance(unittest.TestCase):
         self.assertIn('installer-device android-archive', app.channel.commands)
         self.assertNotIn(('reboot',), app.fb.commands)
         self.assertIn('--phase install --erase-linux', self.log.getvalue())
-        self.assertEqual(app.channel.live['boot_a'], bytes(4096))
-        self.assertFalse(any('flash' in c and c[-2] == 'boot_a' for c in app.fb.commands))
+        installer = app.file('installer').read_bytes()
+        self.assertEqual(app.channel.live['boot_a'], installer)
+        self.assertEqual([c[-1] for c in app.fb.commands if 'flash' in c and c[-2] == 'boot_a'],
+                         [str(app.file('installer'))])
 
-    def test_unerased_boot_stops_before_the_table_changes(self):
+    def test_unparked_boot_stops_before_the_table_changes(self):
         app = self.app(apply=True, layout='dual')
-        erase = app.fb.run
-        app.fb.run = lambda *args: None if args == ('erase', 'boot_a') else erase(*args)
-        with self.assertRaisesRegex(ValueError, 'still holds a boot image'):
+        run = app.fb.run
+        app.fb.run = lambda *args: None if 'flash' in args and args[-2] == 'boot_a' else run(*args)
+        with self.assertRaisesRegex(ValueError, 'does not hold the RAM installer'):
             self.run_app(app)
         self.assertFalse(any('--setrw' in c or '--delete=' in c for c in app.channel.commands))
 
     def test_unreadable_boot_stops_before_the_table_changes(self):
         app = self.app(apply=True, layout='dual')
         run = app.channel.run
-        app.channel.run = lambda command, **kw: 'head: /dev/disk/by-partlabel/boot_a: No such file\n' if command.startswith('test -b') else run(command, **kw)
-        with self.assertRaisesRegex(ValueError, 'Could not read boot_a back'):
+        app.channel.run = lambda command, **kw: ("sha256sum: can't open '/dev/disk/by-partlabel/boot_a'\n"
+                                                 if command == 'sha256sum /dev/disk/by-partlabel/boot_a' else run(command, **kw))
+        with self.assertRaisesRegex(ValueError, 'does not hold the RAM installer'):
             self.run_app(app)
         self.assertFalse(any('--setrw' in c or '--delete=' in c for c in app.channel.commands))
+
+    def test_unsealed_installer_stops_before_any_write(self):
+        app = self.app(apply=True, layout='dual')
+        app.args.installer_image = self.root / 'unsealed.img'
+        app.args.installer_image.write_bytes(b'installer'.ljust(4096, b'\0'))
+        with self.assertRaisesRegex(ValueError, 'must be AVB sealed'):
+            self.run_app(app)
+        self.assertFalse(self.writes(app))
 
     def test_dual_install_with_host_android_backup(self):
         app = self.app(apply=True, layout='dual')
@@ -472,7 +489,7 @@ class Acceptance(unittest.TestCase):
             else:
                 self.assertEqual(restore.channel.table, original_table())
                 self.assertEqual([c[-2] for c in restore.fb.commands if 'flash' in c],
-                                 ['init_boot_a', 'vendor_boot_a', 'boot_a'])
+                                 ['boot_a', 'init_boot_a', 'vendor_boot_a', 'boot_a'])
 
 
 if __name__ == '__main__':

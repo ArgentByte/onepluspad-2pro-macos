@@ -79,14 +79,15 @@ def main():
         if path != target:
             shutil.copyfile(path, target)
         files[role] = dict(name=destination, bytes=target.stat().st_size, sha256=digest(target))
-    add('installer', args.installer_image, 'installer.img')
     add('payload', args.payload, 'BOOT.BIN')
-    for role, path in [('boot_macos', args.boot_macos), ('boot_dual', args.boot_dual)]:
+    for role, path in [('installer', args.installer_image), ('boot_macos', args.boot_macos), ('boot_dual', args.boot_dual)]:
         if path:
             with path.open('rb') as stream:
                 stream.seek(-64, os.SEEK_END)
                 need(stream.read(4) == b'AVBf', f'{role} must be AVB sealed')
-            add(role, path, role.replace('_', '-') + '.img')
+            add(role, path, 'installer.img' if role == 'installer' else role.replace('_', '-') + '.img')
+    need(len({files[role]['bytes'] for role in files if role != 'payload'}) == 1,
+         'The installer and boot images must all fill the boot partition')
     root_hash = encode(args.root, out / 'root.sparse')
     add('root', out / 'root.sparse', 'root.sparse')
     # Root identity is the raw disk's content digest, independent of sparse chunking.
