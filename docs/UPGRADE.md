@@ -18,7 +18,7 @@
 
 ## 什么时候能用
 
-- 新安装包的系统卷和 Data 容量必须和已装的一样，安装器按 `VERSION` 里的系统卷标识和 Data 长度核对。不一样就拒绝，什么都不写。换系统卷或者改 Data 容量不属于升级，要重新[安装](INSTALL.md)。
+- 新安装包系统卷里的程序和 Data 容量必须和已装的一样。安装器按 `VERSION` 里系统卷的代码身份（全部程序的代码签名哈希）和 Data 长度核对，不要求系统卷镜像逐字节相同：重新克隆仓库、换构建目录重建之后，仍可直接升级，不用重装、不清数据。不一样就拒绝，什么都不写；换系统卷或者改 Data 容量不属于升级，要重新[安装](INSTALL.md)。
 - 已装系统的 ESP 上没有可识别的 `VERSION` 时拒绝，不猜兼容性。
 - 双系统时，安装器只在 `boot_a` 是这个安装包里 Ubuntu 内核的共存入口时才更新它。Ubuntu 的内核升级过、或者当前切到了 Android，就停下，什么都不写；先切回 Ubuntu，或者换用按当前内核构建的安装包。
 
@@ -32,10 +32,10 @@
    python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
      --work /path/to/private-update
    python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
-     --work /path/to/private-update --erase-android
+     --work /path/to/private-update --execute
    ```
 
-   两条命令都会先显示已装的版本和新版本。第一条只预览；第二条才执行。这里沿用安装的执行开关 `--erase-android`，但 **update 不擦 Android，不写系统卷和 Data，不改分区表**。
+   两条命令都会先显示已装的版本和新版本。第一条只预览；第二条才执行。**update 不擦 Android，不写系统卷和 Data，不改分区表。** 旧写法 `--erase-android` 在这里和 `--execute` 等效。ESP 上没有传感器校准包时，update 会再读一次并补写。
 
 4. 完成后平板自动重启，进入新版本。
 

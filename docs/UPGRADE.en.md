@@ -18,7 +18,7 @@ The project's own components (graphics plugin, Wi‑Fi and Bluetooth services, c
 
 ## When it applies
 
-- The new bundle's system volume and Data capacity must match the installed ones; the installer checks the system volume identity and Data length in `VERSION`. If they differ it refuses and writes nothing. Changing the system volume or the Data capacity is not an upgrade and needs a new [installation](INSTALL.en.md).
+- The programs on the new bundle's system volume and its Data capacity must match the installed ones. The installer checks the system volume's code identity (the code-signing hashes of all its programs) and the Data length in `VERSION`, not the image bytes: after a fresh clone or a rebuild in another build directory, `update` still upgrades in place, without reinstalling or erasing data. If they differ it refuses and writes nothing; changing the system volume or the Data capacity is not an upgrade and needs a new [installation](INSTALL.en.md).
 - If the installed ESP has no recognizable `VERSION`, it refuses rather than guess compatibility.
 - With dual boot, the installer updates `boot_a` only when it holds the coexistence entry for this bundle's Ubuntu kernel. If Ubuntu's kernel has been upgraded, or Android is currently switched in, it stops and writes nothing; switch back to Ubuntu first, or use a bundle built for the current kernel.
 
@@ -32,10 +32,10 @@ The project's own components (graphics plugin, Wi‑Fi and Bluetooth services, c
    python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
      --work /path/to/private-update
    python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
-     --work /path/to/private-update --erase-android
+     --work /path/to/private-update --execute
    ```
 
-   Both commands first show the installed version and the new version. The first only previews; the second executes. The installation's execution flag `--erase-android` is reused here, but **update never erases Android, writes the system volume or Data, or changes the partition table**.
+   Both commands first show the installed version and the new version. The first only previews; the second executes. **update does not erase Android, does not write the system volume or Data, and does not change the partition table.** The older spelling `--erase-android` works here the same as `--execute`. If the ESP has no sensor calibration pack, update reads the sensors again and adds it.
 
 4. When it finishes, the tablet restarts into the new version.
 

@@ -25,7 +25,7 @@ This page covers the first installation. To move an installed system to a new ve
 | Installing | A Linux or macOS computer with Python 3.11 or later, fastboot and permission to access USB serial devices. It can be the same Linux computer as the build host |
 | Connection | A USB-C data cable |
 
-
+On a 12-core computer with 32 GB of memory, building from an empty directory to the bundle takes about an hour, not counting downloads. The inputs take about 40 GB and the build directory about 70 GB.
 
 On Linux, install the udev rule once:
 
@@ -61,24 +61,15 @@ On an error the installer stops and does not retry writes. The tablet ends up in
 
 ## 1. Prepare the bundle
 
-The bundle is built locally and contains Apple files and inputs from this tablet; do not distribute it publicly. The full description is in [building](BUILD.en.md#standalone-installer-and-bundle); the order is:
+The bundle is built locally and contains Apple files and inputs from this tablet; it cannot be distributed. Prepare the inputs directory as [build inputs](BUILD.en.md#inputs) describes, put the tablet in bootloader fastboot connected to the computer, then run one command (`--layout macos` for macOS only, `--layout dual` for dual boot):
 
-1. Prepare the input directory as described in [build inputs](BUILD.en.md#inputs).
-2. Build the RAM installer: first `tools/boot-build-linux.py` for the Linux `Image`, then `tools/installer-build` for `installer.img`.
-3. With the tablet in fastboot, read this tablet's memory map (read-only):
+```sh
+tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+```
 
-   ```sh
-   python3 tools/install inspect --serial DEVICE_SERIAL \
-     --installer-image /path/to/ram-installer/installer.img \
-     --memory-output /path/to/inputs/erhai-memory.json
-   ```
+The command first builds the Linux kernel and the RAM installation environment, then starts the tablet once to read its memory map without writing anything; the tablet returns to fastboot and is not touched again. The Data capacity follows from the layout and the system volume's real size. It ends by printing the installation command; the bundle is in `/path/to/build/bundle-macos` (or `bundle-dual`). With a memory map already in the inputs directory, `--serial` can be left out. The step-by-step commands are in [building](BUILD.en.md#step-by-step-developers).
 
-4. Build the continuous desktop: `tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data --reset-after 0`. Without `--reset-after 0` the system restarts automatically after 300 seconds.
-5. Compute the Data capacity for the layout and `root.img` with `tools/installer-pack --print-data-size-mib`, then build the Data seed and `BOOT.BIN` with `--data-size-mib`. The two layouts have different capacities and need separate builds.
-6. Seal the boot entry: `tools/boot-build-direct.py` for macOS only; for dual boot, follow the [coexistence entry](../boot/select/README.en.md).
-7. Package with `tools/installer-pack`.
-
-Auto-brightness and auto-rotation use this tablet's sensor calibration pack, and hardware video decoding uses the video firmware `vpu35_4v.mbn`. Obtain them as described in [building](BUILD.en.md#native-display-zero-copy-dpu--pcc-hardware-video-decode-sensors-and-usb-host) and add them to the ESP with `--esp-files` when packaging.
+Auto-brightness and auto-rotation use this tablet's sensor calibration pack, which the installer makes itself: in the read-only RAM environment it reads the sensor registry from the `persist` partition and the SoC identity, combines them with the bundled stock sensor configuration and writes the pack to the ESP. No Ubuntu and no manual step is needed. If they cannot be read, the installer warns and carries on without auto-brightness and auto-rotation; a later `update --execute` with the same bundle tries again. Keep `--work` outside the project checkout.
 
 ## 2. Read-only preview and backups
 
@@ -138,7 +129,16 @@ python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
   --serial DEVICE_SERIAL --work /path/to/linux-install --phase install --erase-linux
 ```
 
-The Linux installer retains its own prerequisites: rooted Android, KernelSU switching components, adb and its build environment. Follow its installation guide. It owns Linux content and activation, not macOS. Linux installation replaces the coexistence entry; enter fastboot again, run `update` as described in [upgrading](UPGRADE.en.md) to restore the matching coexistence `boot_a`, then follow the [coexistence entry](../boot/select/README.en.md#preserve-switching-between-android-ubuntu-and-macos) in Ubuntu to update the `erhai-switch` archive and install the macOS menu. Without the archive update, switching back from Android restores the old boot entry.
+The Linux installer retains its own prerequisites: rooted Android, KernelSU switching components, adb and its build environment; prepare them as its documentation says. It installs and activates Linux and does nothing for macOS.
+
+Once Linux is installed and the tablet has started Ubuntu once, return it to bootloader fastboot and write the coexistence entry with the bundle you installed from. The first command previews read-only, the second writes:
+
+```sh
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist --execute
+```
+
+The entry is written only when `boot_a` holds exactly the Ubuntu this bundle is built for: the same kernel, command line, OS version, `init_boot_a` and `vendor_boot_a`. Otherwise nothing is written and each difference is listed, for example an upgraded Ubuntu kernel or Android being active. The old `boot_a` is saved to `--work/update-backup/`, the new one is read back, and the tablet restarts into Ubuntu. Then, in Ubuntu, refresh the `erhai-switch` archive and install the "Restart to macOS" entry as [the coexistence entry](../boot/select/README.en.md#preserve-switching-between-android-ubuntu-and-macos) describes. Without the refreshed archive, switching from Android back to Ubuntu restores the old entry.
 
 ### Resume after interruption
 

@@ -25,7 +25,7 @@
 | 安装 | Linux 或 macOS 电脑，Python 3.11 以上、fastboot，有权限访问 USB 串口。可以和构建用同一台 Linux 电脑 |
 | 连接 | 一根 USB-C 数据线 |
 
-
+在 12 核、32 GB 内存的电脑上，不算下载，从空目录构建到安装包约 1 小时。输入目录约 40 GB，构建目录约 70 GB。
 
 Linux 电脑先装一次 udev 规则：
 
@@ -61,24 +61,15 @@ sudo udevadm control --reload
 
 ## 1. 准备安装包
 
-安装包在本地构建，含 Apple 的文件和本机的输入，不能公开分发。完整说明见[构建](BUILD.md#独立安装器与安装包)，顺序是：
+安装包在本地构建，含 Apple 的文件和本机的输入，不能公开分发。按[构建的输入](BUILD.md#输入)准备好输入目录，让平板停在 bootloader fastboot 并连上电脑，然后运行一条命令（只装 macOS 用 `--layout macos`，双系统用 `--layout dual`）：
 
-1. 按[构建的输入](BUILD.md#输入)准备输入目录。
-2. 构建 RAM 安装环境：先 `tools/boot-build-linux.py` 得到 Linux `Image`，再 `tools/installer-build` 得到 `installer.img`。
-3. 平板进 fastboot，读出这台平板的内存表（只读）：
+```sh
+tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+```
 
-   ```sh
-   python3 tools/install inspect --serial DEVICE_SERIAL \
-     --installer-image /path/to/ram-installer/installer.img \
-     --memory-output /path/to/inputs/erhai-memory.json
-   ```
+命令先构建 Linux 内核和 RAM 安装环境，然后临时启动平板一次，只读取这台平板的内存表，平板随即回到 fastboot；之后不再碰平板。Data 容量按布局和系统卷的实际大小自动计算。结束时打印下一步的安装命令，安装包在 `/path/to/build/bundle-macos`（或 `bundle-dual`）。已有内存表时放进输入目录，可以省略 `--serial`。分步命令见[构建](BUILD.md#分步构建开发者)。
 
-4. 构建常驻桌面：`tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data --reset-after 0`。不加 `--reset-after 0` 时，系统会在 300 秒后自动重启。
-5. 用 `tools/installer-pack --print-data-size-mib` 按布局和 `root.img` 算出 Data 容量，再用 `--data-size-mib` 构建 Data 种子和 `BOOT.BIN`。两种布局的容量不同，要分别构建。
-6. 封装启动入口：只装 macOS 用 `tools/boot-build-direct.py`；双系统按[共存入口](../boot/select/README.md)生成。
-7. 用 `tools/installer-pack` 打包。
-
-自动亮度和自动旋转要用本机的传感器校准包，硬件视频解码要用视频固件 `vpu35_4v.mbn`。它们按[构建](BUILD.md#原生显示dpu-零拷贝与-pcc硬件视频解码传感器与-usb-主机)的说明取得，打包时用 `--esp-files` 放进 ESP。
+自动亮度和自动旋转要用这台平板的传感器校准包，安装器会自动生成：它在只读的 RAM 环境里读取 `persist` 分区里的传感器注册表和 SoC 标识，和随仓的原厂传感器配置合成校准包，写进 ESP。不需要 Ubuntu，也不用手动操作。读不到时安装器给出警告并继续安装，这时没有自动亮度和自动旋转；以后用同一个安装包运行 `update --execute` 会再试一次。`--work` 要放在项目目录之外。
 
 ## 2. 只读预览与备份
 
@@ -138,7 +129,16 @@ python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
   --serial DEVICE_SERIAL --work /path/to/linux-install --phase install --erase-linux
 ```
 
-Linux 安装器仍有自己的前提（root Android、KernelSU 切换组件、adb 和构建环境），按它的安装文档准备。它负责 Linux 内容与启动激活，不负责 macOS。Linux 安装完成后会换掉共存入口；再进入 fastboot，按[升级](UPGRADE.md)运行 `update` 恢复匹配的共存 `boot_a`，并按[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)在 Ubuntu 更新 `erhai-switch` 存档和安装 macOS 菜单。未更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
+Linux 安装器仍有自己的前提（root Android、KernelSU 切换组件、adb 和构建环境），按它的安装文档准备。它负责 Linux 内容与启动激活，不负责 macOS。
+
+Linux 装完、平板进过一次 Ubuntu 之后，让平板回到 bootloader fastboot，用安装时的同一个安装包写共存入口。第一条只读预览，第二条执行：
+
+```sh
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist --execute
+```
+
+只有 `boot_a` 正是这个安装包对应的 Ubuntu 时才写入，也就是内核、命令行、OS 版本、`init_boot_a` 和 `vendor_boot_a` 都相同；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/`，写入后读回核对，然后重启进 Ubuntu。之后在 Ubuntu 里按[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)更新 `erhai-switch` 存档，并安装“重启到 macOS”菜单。没更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
 
 ### 中断后续跑
 
