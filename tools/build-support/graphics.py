@@ -55,8 +55,8 @@ def main():
     link(GFX / 'adreno-firmware', [GFX / 'firmware.o', '-framework', 'CoreFoundation', '-framework', 'IOKit', '-lSystem'],
          ['-e', '_main'])
     link(GFX / 'erhai-metal-probe', [GFX / 'probe.o', GFX / 'registry.o', '-lz', '-framework', 'Foundation',
-         '-framework', 'Metal', '-framework', 'IOKit', '-framework', 'Security', '-framework', 'CoreFoundation',
-         '-lobjc', '-lSystem'], ['-e', '_main'])
+         '-framework', 'Metal', '-framework', 'IOKit', '-framework', 'IOSurface', '-framework', 'Security',
+         '-framework', 'CoreFoundation', '-lobjc', '-lSystem'], ['-e', '_main'])
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <Security/Security.h>
 #import <dlfcn.h>
@@ -365,10 +366,359 @@ static int gpuHang(void)
     return 1;
 }
 
+// surface-sync: the CPU and the GPU take turns on two IOSurfaces, as a video decoder's pool buffer and its converted output do. Each
+// round the CPU writes a new pattern into the source through its lock, a compute kernel transforms it into the target, and the CPU
+// reads the target through its lock and compares every word with the transform computed on the CPU. The textures are made once,
+// before the first write, so every round runs over the same imports. A word that misses is counted by what it holds: the transform
+// of the previous round's source (the GPU read a source line the CPU's write had not reached), the previous round's answer (the CPU
+// read a target line from before the GPU's write), or anything else. PASS: every word of every round matches.
+static uint32_t syncSource(uint32_t x, uint32_t y, uint32_t round)
+{
+    uint32_t v = x * 0x9E3779B1u ^ y * 0x85EBCA77u ^ (round + 1u) * 0xC2B2AE3Du;
+    v ^= v >> 15;
+    return v * 0x2C1B3C6Du;
+}
+static uint32_t syncTarget(uint32_t source, uint32_t round) { return source * 0x27D4EB2Fu + round; }
+
+static int surfaceSync(void)
+{
+    enum { Width = 512, Height = 512, Rounds = 8 };
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+        fprintf(stderr, "METAL-PROBE surface-sync no device\n");
+        return 1;
+    }
+    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void step(texture2d<uint, access::read> src [[texture(0)]], texture2d<uint, access::write> dst [[texture(1)]],\n"
+        "                 constant uint &round [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {\n"
+        "    dst.write(uint4(src.read(gid).x * 0x27D4EB2Fu + round, 0u, 0u, 0u), gid);\n"
+        "}\n";
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+    id<MTLComputePipelineState> step = library ?
+        [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"step"] error:&error] : nil;
+    if (!step) {
+        fprintf(stderr, "METAL-PROBE surface-sync setup error=%s\n", text(error.description));
+        return 1;
+    }
+    NSDictionary *properties = @{(id)kIOSurfaceWidth: @(Width), (id)kIOSurfaceHeight: @(Height),
+                                 (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @(Width * 4),
+                                 (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
+    IOSurfaceRef surfaces[2] = {IOSurfaceCreate((__bridge CFDictionaryRef)properties),
+                                IOSurfaceCreate((__bridge CFDictionaryRef)properties)};
+    if (!surfaces[0] || !surfaces[1]) {
+        fprintf(stderr, "METAL-PROBE surface-sync IOSurfaceCreate failed\n");
+        return 1;
+    }
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:Width
+                                                                                height:Height mipmapped:NO];
+    d.storageMode = MTLStorageModeShared;
+    d.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> input = [device newTextureWithDescriptor:d iosurface:surfaces[0] plane:0];
+    d.usage = MTLTextureUsageShaderWrite;
+    id<MTLTexture> output = [device newTextureWithDescriptor:d iosurface:surfaces[1] plane:0];
+    if (!input || !output) {
+        fprintf(stderr, "METAL-PROBE surface-sync texture over IOSurface refused\n");
+        return 1;
+    }
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    const size_t inRow = IOSurfaceGetBytesPerRow(surfaces[0]) / 4, outRow = IOSurfaceGetBytesPerRow(surfaces[1]) / 4;
+    unsigned badRounds = 0;
+    uint64_t total = 1469598103934665603ull, expected = 1469598103934665603ull;
+    for (uint32_t round = 0; round < Rounds; ++round) {
+        uint64_t want_hash = 1469598103934665603ull;
+        IOSurfaceLock(surfaces[0], 0, NULL);
+        uint32_t *in = IOSurfaceGetBaseAddress(surfaces[0]);
+        // Read the source first, so the writes hit lines the CPU's caches hold, as a decoder's do, instead of streaming past them.
+        uint32_t sink = 0;
+        for (uint32_t y = 0; y < Height; ++y)
+            for (uint32_t x = 0; x < Width; ++x) sink += ((volatile const uint32_t *)in)[y * inRow + x];
+        for (uint32_t y = 0; y < Height; ++y)
+            for (uint32_t x = 0; x < Width; ++x) in[y * inRow + x] = syncSource(x, y, round);
+        IOSurfaceUnlock(surfaces[0], 0, NULL);
+        (void)sink;
+
+        id<MTLCommandBuffer> command = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        [encoder setComputePipelineState:step];
+        [encoder setTexture:input atIndex:0];
+        [encoder setTexture:output atIndex:1];
+        [encoder setBytes:&round length:sizeof round atIndex:0];
+        [encoder dispatchThreads:MTLSizeMake(Width, Height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+        [encoder endEncoding];
+        [command commit];
+        [command waitUntilCompleted];
+
+        unsigned staleSource = 0, staleTarget = 0, other = 0;
+        uint64_t hash = 1469598103934665603ull;
+        IOSurfaceLock(surfaces[1], kIOSurfaceLockReadOnly, NULL);
+        const uint32_t *out = IOSurfaceGetBaseAddress(surfaces[1]);
+        for (uint32_t y = 0; y < Height; ++y) {
+            for (uint32_t x = 0; x < Width; ++x) {
+                const uint32_t got = out[y * outRow + x], want = syncTarget(syncSource(x, y, round), round);
+                hash = (hash ^ got) * 1099511628211ull;
+                want_hash = (want_hash ^ want) * 1099511628211ull;
+                if (got == want) continue;
+                const uint32_t previous = round ? syncSource(x, y, round - 1) : 0;
+                if (got == syncTarget(previous, round)) ++staleSource;
+                else if (round && got == syncTarget(previous, round - 1)) ++staleTarget;
+                else ++other;
+            }
+        }
+        IOSurfaceUnlock(surfaces[1], kIOSurfaceLockReadOnly, NULL);
+        total = (total ^ hash) * 1099511628211ull;
+        expected = (expected ^ want_hash) * 1099511628211ull;
+        const unsigned bad = staleSource + staleTarget + other;
+        badRounds += bad != 0;
+        fprintf(stderr, "METAL-PROBE surface-sync round=%u status=%ld words=%u bad=%u stale-source=%u stale-target=%u other=%u hash=%016llx\n",
+                round, (long)command.status, (unsigned)(Width * Height), bad, staleSource, staleTarget, other,
+                (unsigned long long)hash);
+    }
+    fprintf(stderr, "METAL-PROBE surface-sync result=%s bad-rounds=%u/%u hash=%016llx expected=%016llx\n",
+            badRounds || total != expected ? "FAIL" : "PASS", badRounds, (unsigned)Rounds, (unsigned long long)total,
+            (unsigned long long)expected);
+    CFRelease(surfaces[0]);
+    CFRelease(surfaces[1]);
+    return badRounds || total != expected ? 1 : 0;
+}
+
+// tg-barrier: the shape of VideoToolbox's one-pass scaler (VTMTSComputeFunction1x1): each thread of a threadgroup stores one float4
+// into threadgroup memory whose length the encoder sets (setThreadgroupMemoryLength), threads past the count skip the store and go
+// straight to threadgroup_barrier(mem_flags::mem_threadgroup), and after it every thread reads four consecutive slots from a start
+// that reaches other threads' stores (clamped to the count) and weights them. Every value is an integer below 2^24, so the GPU's
+// float sums are exact and equal the CPU's. Threadgroup sizes from 32 to 1024 threads, along x and in two dimensions, with the
+// length the threads need and with 32 KiB; each case runs several times. A miss is counted by the farthest slot it read: in the
+// thread's own 32, 64 or 128-thread block (a wave of that width holds it) or beyond 128.
+typedef struct { uint32_t w, h, count, stride, phase, pad[3]; } TgParams;
+
+static float tgStoreValue(uint32_t group, uint32_t thread) { return (float)((group * 131u + thread * 7u + 3u) & 0xFFFFu); }
+
+static int tgBarrier(void)
+{
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+        fprintf(stderr, "METAL-PROBE tg-barrier no device\n");
+        return 1;
+    }
+    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct P { uint w, h, count, stride, phase, pad0, pad1, pad2; };\n"
+        "kernel void step(device float *out [[buffer(0)]], constant P &p [[buffer(1)]],\n"
+        "                 threadgroup float4 *sub [[threadgroup(0)]], ushort idx [[thread_index_in_threadgroup]],\n"
+        "                 uint2 tg [[threadgroup_position_in_grid]], uint2 groups [[threadgroups_per_grid]]) {\n"
+        "    uint group = tg.y * groups.x + tg.x;\n"
+        "    if (idx <= p.count) {\n"
+        "        float v = float((group * 131u + uint(idx) * 7u + 3u) & 0xFFFFu);\n"
+        "        sub[idx] = float4(v, v + 1.0f, v + 2.0f, v + 3.0f);\n"
+        "    }\n"
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    int start = int((uint(idx) * p.stride + p.phase) % (p.count + 1u));\n"
+        "    float4 acc = float4(0.0f);\n"
+        "    for (int k = 0; k < 4; ++k) acc = fma(sub[clamp(start + k, 0, int(p.count))], float4(float(k + 1)), acc);\n"
+        "    out[group * p.w * p.h + uint(idx)] = acc.x + acc.y + acc.z + acc.w;\n"
+        "}\n";
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+    id<MTLComputePipelineState> step = library ?
+        [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"step"] error:&error] : nil;
+    if (!step) {
+        fprintf(stderr, "METAL-PROBE tg-barrier setup error=%s\n", text(error.description));
+        return 1;
+    }
+    unsigned long long privateLimit = 0;
+    @try { privateLimit = [[(id)device valueForKey:@"maxComputeThreadgroupMemory"] unsignedLongLongValue]; }
+    @catch (NSException *e) { privateLimit = ~0ull; }
+    fprintf(stderr, "METAL-PROBE tg-barrier device maxThreadgroupMemoryLength=%lu maxComputeThreadgroupMemory=%llu "
+            "pipeline threadExecutionWidth=%lu maxTotalThreadsPerThreadgroup=%lu staticThreadgroupMemoryLength=%lu\n",
+            (unsigned long)device.maxThreadgroupMemoryLength, privateLimit, (unsigned long)step.threadExecutionWidth,
+            (unsigned long)step.maxTotalThreadsPerThreadgroup, (unsigned long)step.staticThreadgroupMemoryLength);
+    static const uint32_t shapes[][2] = {{32, 1}, {64, 1}, {96, 1}, {128, 1}, {256, 1}, {512, 1}, {1024, 1},
+                                         {16, 16}, {32, 8}, {8, 32}, {32, 32}};
+    enum { GroupsX = 64, GroupsY = 8, Runs = 4 };
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    unsigned badCases = 0, cases = 0;
+    for (size_t s = 0; s < sizeof shapes / sizeof *shapes; ++s) {
+        const uint32_t w = shapes[s][0], h = shapes[s][1], threads = w * h;
+        if (threads > step.maxTotalThreadsPerThreadgroup) {
+            fprintf(stderr, "METAL-PROBE tg-barrier shape=%ux%u skipped (pipeline limit %lu)\n", w, h,
+                    (unsigned long)step.maxTotalThreadsPerThreadgroup);
+            continue;
+        }
+        const uint32_t lengths[2] = {threads * 16u, 32u * 1024u};
+        for (int l = 0; l < 2; ++l) {
+            if (l && lengths[1] <= lengths[0]) continue;
+            // count: the last thread that stores (VT's per-group count); the threads past it only read.
+            TgParams params = {w, h, threads - 1u - (threads >= 64 ? threads / 8u : 0u), 7u, 5u, {0, 0, 0}};
+            const NSUInteger words = (NSUInteger)GroupsX * GroupsY * threads;
+            id<MTLBuffer> out = [device newBufferWithLength:words * 4 options:MTLResourceStorageModeShared];
+            unsigned bad[4] = {0, 0, 0, 0}, total = 0, failedRuns = 0;
+            for (int run = 0; run < Runs; ++run) {
+                memset(out.contents, 0xff, words * 4);
+                id<MTLCommandBuffer> command = [queue commandBuffer];
+                id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+                [encoder setComputePipelineState:step];
+                [encoder setBuffer:out offset:0 atIndex:0];
+                [encoder setBytes:&params length:sizeof params atIndex:1];
+                [encoder setThreadgroupMemoryLength:lengths[l] atIndex:0];
+                [encoder dispatchThreadgroups:MTLSizeMake(GroupsX, GroupsY, 1) threadsPerThreadgroup:MTLSizeMake(w, h, 1)];
+                [encoder endEncoding];
+                [command commit];
+                [command waitUntilCompleted];
+                if (command.status != MTLCommandBufferStatusCompleted) {
+                    ++failedRuns;
+                    fprintf(stderr, "METAL-PROBE tg-barrier shape=%ux%u length=%u run=%d status=%ld error=%s\n", w, h, lengths[l], run,
+                            (long)command.status, text(command.error.description));
+                    continue;
+                }
+                const float *got = out.contents;
+                for (uint32_t g = 0; g < GroupsX * GroupsY; ++g) {
+                    for (uint32_t t = 0; t < threads; ++t) {
+                        const int start = (int)((t * params.stride + params.phase) % (params.count + 1u));
+                        float want = 0.0f;
+                        int farthest = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            int slot = start + k;
+                            if (slot > (int)params.count) slot = (int)params.count;
+                            const float v = tgStoreValue(g, (uint32_t)slot);
+                            want += (float)(k + 1) * (4.0f * v + 6.0f);
+                            const int d = (slot / 128 != (int)t / 128) ? 3 : (slot / 64 != (int)t / 64) ? 2 : (slot / 32 != (int)t / 32) ? 1 : 0;
+                            if (d > farthest) farthest = d;
+                        }
+                        if (got[g * threads + t] != want) ++bad[farthest];
+                    }
+                }
+            }
+            total = bad[0] + bad[1] + bad[2] + bad[3];
+            ++cases;
+            badCases += total != 0 || failedRuns != 0;
+            fprintf(stderr, "METAL-PROBE tg-barrier shape=%ux%u length=%u runs=%d failed-runs=%u bad=%u in32=%u in64=%u in128=%u beyond128=%u\n",
+                    w, h, lengths[l], Runs, failedRuns, total, bad[0], bad[1], bad[2], bad[3]);
+        }
+    }
+    fprintf(stderr, "METAL-PROBE tg-barrier result=%s bad-cases=%u/%u\n", badCases ? "FAIL" : "PASS", badCases, cases);
+    return badCases ? 1 : 0;
+}
+
+// pass-hazard: one texture written by one pass and read by the next in the same command buffer, as a multi-pass conversion hands its
+// intermediate on: a compute write then a compute read() in another encoder, the same in one encoder's next dispatch, a compute write
+// then a sample() in another encoder, and a render pass's colour then a compute read(). Each round writes another pattern, so a read
+// of memory the previous round left shows. Misses are counted by row modulo 4 (the HEVC difference ran in groups of four rows).
+static uint32_t hazardTexel(uint32_t x, uint32_t y, uint32_t round)
+{
+    return ((x * 3u + y * 5u + round * 17u) & 255u) | (((x ^ y ^ round) & 255u) << 8) | (((y * 7u + round) & 255u) << 16) | (255u << 24);
+}
+
+static int passHazard(void)
+{
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+        fprintf(stderr, "METAL-PROBE pass-hazard no device\n");
+        return 1;
+    }
+    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "static float4 pattern(uint2 p, uint r) {\n"
+        "    return float4(float((p.x * 3u + p.y * 5u + r * 17u) & 255u), float((p.x ^ p.y ^ r) & 255u),\n"
+        "                  float((p.y * 7u + r) & 255u), 255.0f) / 255.0f;\n"
+        "}\n"
+        "static uint pack(float4 v) { uint4 c = uint4(rint(saturate(v) * 255.0f)); return c.x | c.y << 8 | c.z << 16 | c.w << 24; }\n"
+        "kernel void fill(texture2d<float, access::write> t [[texture(0)]], constant uint &r [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {\n"
+        "    t.write(pattern(g, r), g);\n"
+        "}\n"
+        "kernel void fetch(texture2d<float, access::read> t [[texture(0)]], device uint *out [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {\n"
+        "    out[g.y * t.get_width() + g.x] = pack(t.read(g));\n"
+        "}\n"
+        "kernel void take(texture2d<float> t [[texture(0)]], device uint *out [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {\n"
+        "    constexpr sampler s(filter::nearest, coord::pixel, address::clamp_to_edge);\n"
+        "    out[g.y * t.get_width() + g.x] = pack(t.sample(s, float2(g) + 0.5f, level(0.0f)));\n"
+        "}\n"
+        "struct V { float4 p [[position]]; };\n"
+        "vertex V cover(uint i [[vertex_id]]) { float2 q = float2((i << 1) & 2, i & 2); V v; v.p = float4(q * 2.0f - 1.0f, 0.0f, 1.0f); return v; }\n"
+        "fragment float4 paint(V v [[stage_in]], constant uint &r [[buffer(0)]]) { return pattern(uint2(v.p.xy), r); }\n";
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+    id<MTLComputePipelineState> fill = library ? [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"fill"] error:&error] : nil;
+    id<MTLComputePipelineState> fetch = fill ? [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"fetch"] error:&error] : nil;
+    id<MTLComputePipelineState> take = fetch ? [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"take"] error:&error] : nil;
+    MTLRenderPipelineDescriptor *rd = [MTLRenderPipelineDescriptor new];
+    rd.vertexFunction = [library newFunctionWithName:@"cover"];
+    rd.fragmentFunction = [library newFunctionWithName:@"paint"];
+    rd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> paint = take ? [device newRenderPipelineStateWithDescriptor:rd error:&error] : nil;
+    if (!paint) {
+        fprintf(stderr, "METAL-PROBE pass-hazard setup error=%s\n", text(error.description));
+        return 1;
+    }
+    enum { Side = 1024, Rounds = 6 };
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:Side
+                                                                                height:Side mipmapped:NO];
+    d.storageMode = MTLStorageModePrivate;
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture = [device newTextureWithDescriptor:d];
+    id<MTLBuffer> out = [device newBufferWithLength:Side * Side * 4 options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    static const char *const names[] = {"compute-encoder-read", "compute-dispatch-read", "compute-encoder-sample", "render-compute-read"};
+    unsigned badCases = 0;
+    const MTLSize grid = MTLSizeMake(Side, Side, 1), group = MTLSizeMake(16, 16, 1);
+    for (int c = 0; c < 4; ++c) {
+        unsigned bad = 0, byRow[4] = {0, 0, 0, 0}, failed = 0;
+        for (uint32_t round = 0; round < Rounds; ++round) {
+            const uint32_t r = round + 1u + (uint32_t)c * 8u;
+            id<MTLCommandBuffer> command = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder = nil;
+            if (c == 3) {
+                MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+                pass.colorAttachments[0].texture = texture;
+                pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> render = [command renderCommandEncoderWithDescriptor:pass];
+                [render setRenderPipelineState:paint];
+                [render setFragmentBytes:&r length:sizeof r atIndex:0];
+                [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [render endEncoding];
+            } else {
+                encoder = [command computeCommandEncoder];
+                [encoder setComputePipelineState:fill];
+                [encoder setTexture:texture atIndex:0];
+                [encoder setBytes:&r length:sizeof r atIndex:0];
+                [encoder dispatchThreads:grid threadsPerThreadgroup:group];
+                if (c != 1) {
+                    [encoder endEncoding];
+                    encoder = nil;
+                }
+            }
+            if (!encoder) encoder = [command computeCommandEncoder];
+            [encoder setComputePipelineState:c == 2 ? take : fetch];
+            [encoder setTexture:texture atIndex:0];
+            [encoder setBuffer:out offset:0 atIndex:0];
+            [encoder dispatchThreads:grid threadsPerThreadgroup:group];
+            [encoder endEncoding];
+            [command commit];
+            [command waitUntilCompleted];
+            if (command.status != MTLCommandBufferStatusCompleted) {
+                ++failed;
+                fprintf(stderr, "METAL-PROBE pass-hazard case=%s round=%u status=%ld error=%s\n", names[c], round, (long)command.status,
+                        text(command.error.description));
+                continue;
+            }
+            const uint32_t *got = out.contents;
+            for (uint32_t y = 0; y < Side; ++y)
+                for (uint32_t x = 0; x < Side; ++x)
+                    if (got[y * Side + x] != hazardTexel(x, y, r)) { ++bad; ++byRow[y & 3]; }
+        }
+        badCases += bad != 0 || failed != 0;
+        fprintf(stderr, "METAL-PROBE pass-hazard case=%s rounds=%d failed=%u bad=%u row%%4=%u,%u,%u,%u\n", names[c], Rounds, failed, bad,
+                byRow[0], byRow[1], byRow[2], byRow[3]);
+    }
+    fprintf(stderr, "METAL-PROBE pass-hazard result=%s bad-cases=%u/4\n", badCases ? "FAIL" : "PASS", badCases);
+    return badCases ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1], "gpu-hang")) return gpuHang();
+        if (argc == 2 && !strcmp(argv[1], "surface-sync")) return surfaceSync();
+        if (argc == 2 && !strcmp(argv[1], "tg-barrier")) return tgBarrier();
+        if (argc == 2 && !strcmp(argv[1], "pass-hazard")) return passHazard();
         if (argc == 1) {
             fprintf(stderr, "METAL-PROBE start uid=%u\n", geteuid());
             pid_t framework = spawnPhase(argv[0], "framework");
