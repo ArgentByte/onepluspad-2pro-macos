@@ -70,6 +70,7 @@ def prepare_guest(work, inputs, guest):
 
 
 def build(output, inputs, recipe, size):
+    """size: the Data capacity in MiB, or a function of the assembled root.img that returns it."""
     source_lock = REPO / 'pins/apple.lock.toml'
     lock = tomllib.loads(source_lock.read_text())
     build_pin = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
@@ -108,7 +109,16 @@ def build(output, inputs, recipe, size):
         archive = inputs / (name + '-' + pin['commit'][:8] + '.tar.gz')
         if archive.is_file():
             env[pin['archive_env']] = str(archive)
-    for volume in ('Data', 'SystemOS', 'Project'):
+    for volume in ('SystemOS', 'Data', 'Project'):
+        if volume == 'Data':
+            # The root comes first: an install layout derives the Data capacity from its length.
+            if not all((work / name).is_file() for name in ('root.img', 'root.json')):
+                subprocess.run([sys.executable, IMAGE / 'assemble_root.py', images['OS'], work / 'systemos.img', work],
+                               check=True, env=env)
+            mib = size(work / 'root.img') if callable(size) else size
+            if (work / 'data.img').is_file() and (work / 'data.img').stat().st_size != mib << 20:
+                for stale in ('data.img', 'scratch-data.img'):
+                    (work / stale).unlink(missing_ok=True)
         finished = {'SystemOS': ['systemos.img'], 'Data': ['data.img', 'scratch-data.img'],
                     'Project': ['project.img', 'scratch-project.img']}[volume]
         if all((work / name).is_file() for name in finished) or (volume == 'Project' and not recipe):
@@ -118,11 +128,8 @@ def build(output, inputs, recipe, size):
         if recipe:
             command += ['--recipe', recipe.resolve()]
         if volume == 'Data':
-            command += ['--size-mib', str(size)]
+            command += ['--size-mib', str(mib)]
         subprocess.run(command, check=True, env=env)
-    if not all((work / name).is_file() for name in ('root.img', 'root.json')):
-        subprocess.run([sys.executable, IMAGE / 'assemble_root.py', images['OS'], work / 'systemos.img', work],
-                       check=True, env=env)
     if not (work / 'apple.trustcache').is_file():
         subprocess.run([sys.executable, IMAGE / 'apple_trust.py', cache, work / 'apple.trustcache'],
                        check=True, env=env)

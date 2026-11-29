@@ -16,11 +16,11 @@ ssh user@tablet 'sudo -n cat /sys/firmware/fdt' | \
   python3 tools/erhai-memory.py --fdt /dev/stdin --output /path/to/inputs/erhai-memory.json
 ```
 
-The `firmware`, `boot` and `desktop` targets use this file by default. Use `--memory-map /path/to/map.json` to select another saved map from the same tablet. Collect a separate map for each RAM variant. Firmware and XNU put the collection in the first high grant, exclude its holes, and reclaim eligible low pages after the EFI handoff. The final EFI map preserves runtime and active device buffers. The kernel counts outside pages once they enter the VM.
+Without Ubuntu on the tablet, `tools/build bundle --serial DEVICE_SERIAL` reads it through the RAM installer, read-only; see [Standalone installer and bundle](#standalone-installer-and-bundle). The `firmware`, `boot`, `desktop` and `bundle` targets use this file by default. Use `--memory-map /path/to/map.json` to select another saved map from the same tablet. Collect a separate map for each RAM variant. Firmware and XNU put the collection in the first high grant, exclude its holes, and reclaim eligible low pages after the EFI handoff. The final EFI map preserves runtime and active device buffers. The kernel counts outside pages once they enter the VM.
 
 ## Complete desktop build
 
-After placing the inputs below, run one command from this clone. Use a fresh output directory and a Linux filesystem that supports sparse files. The build stages sources, compilers, firmware, graphics libraries, APFS volumes and the boot image locally. Allow about 70 GiB of free working space in addition to input archives and Docker images.
+To produce an install bundle, run [`tools/build bundle`](#standalone-installer-and-bundle) instead; it includes this step. After placing the inputs below, run one command from this clone. Use a fresh output directory and a Linux filesystem that supports sparse files. The build stages sources, compilers, firmware, graphics libraries, APFS volumes and the boot image locally. Allow about 70 GiB of free working space in addition to input archives and Docker images.
 
 ```sh
 tools/build desktop --inputs /path/to/inputs --output /path/to/build --persistent-data
@@ -211,7 +211,33 @@ Project bundle attribution comes from the required `copyright` field in each dri
 
 ## Standalone installer and bundle
 
-The installation host needs only Python and fastboot; packaging below runs on the Linux build host in fixed containers. The RAM installer reuses the pinned Linux Image above without depending on installed Ubuntu. BusyBox, distribution `sgdisk` and runtime libraries are locked in `pins/installer.lock.toml`; downloads are checked without modifying host packages.
+The installation host needs only Python and fastboot. One command on the Linux build host produces the install bundle:
+
+```sh
+tools/build bundle --inputs /path/to/inputs --output /path/to/build \
+  --layout dual --serial DEVICE_SERIAL
+```
+
+`--layout dual` produces a bundle for Ubuntu and macOS side by side; `--layout macos` produces a macOS-only bundle. The command builds the Linux kernel and the RAM installer; then the desktop, always in the configuration an installation uses (`--esp --persistent-data --reset-after 0`); then seals the direct macOS `boot_a`, plus the coexistence selector for dual boot; and finally packs `bundle-dual/` or `bundle-macos/` in the output directory and prints the installation preview command. The Data capacity follows from the layout and the actual root length: the same build assembles the root first and then builds a Data seed of that capacity.
+
+When `--inputs` holds no memory map `erhai-memory.json`, `--serial` makes the command boot the tablet once into the RAM installer it has just built, before the desktop build starts, read the map without writing anything, and save it in `--inputs`; the tablet then returns to fastboot. Put the tablet in bootloader fastboot and connect USB before starting, with the host's serial rule installed as described in [INSTALL](INSTALL.en.md). With a memory map already in place, for example one read from Ubuntu as described [above](#target-memory-map), omit `--serial`; the command then does not touch the tablet.
+
+In an output directory where `desktop` has already run, the kernel, drivers, firmware, graphics libraries and system volumes are reused once their own inputs check out; the Data seed is rebuilt only when its capacity does not match the layout, followed by a new BOOT.BIN. The Linux kernel `linux/Image` is reused by its locked SHA-256. The RAM installer, boot images and bundle are regenerated each time, which takes a few minutes. Building both layouts in turn in one output directory rebuilds the Data seed and BOOT.BIN for the later one; the bundle built first carries its own BOOT.BIN and stays valid. `--dry-run` only lists the commands it would run and whether the Data seed would be reused or rebuilt.
+
+`--esp-files /path/to/esp-files` adds other firmware and this device's calibration files at their relative ESP paths, such as the hardware video decode firmware and sensor pack described above. `--recipe` works as for `desktop`.
+
+Bundles can be large and contain Apple files and device inputs; keep them local. See [INSTALL](INSTALL.en.md). Offline regressions do not touch devices:
+
+```sh
+python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
+python3 tests/installer/test_transport.py -v
+```
+
+The first command also accepts `--recorded-gpt /path/to/private-gpt-capture.txt` containing this tablet's `sgdisk --print`, `--info` and `lsblk` capture. Source fixtures retain only shared geometry; real device GUIDs remain in local logs.
+
+### Step by step (developers)
+
+`bundle` runs the following steps in order; run one by hand when changing or debugging it. These steps run on the Linux build host in fixed containers. The RAM installer reuses the pinned Linux Image above without depending on installed Ubuntu. BusyBox, distribution `sgdisk` and runtime libraries are locked in `pins/installer.lock.toml`; downloads are checked without modifying host packages.
 
 ```sh
 python3 tools/installer-build --inputs /path/to/inputs \
@@ -235,7 +261,7 @@ python3 tools/boot-build-direct.py --inputs /path/to/inputs \
 
 `direct/boot.img` retains the ESP loader's kernel and DTB, packaging them with the pinned slot-A capacity, OS version, AVB properties and rollback metadata. It contains no Linux or pmsg selector. For dual boot, also generate `sealed/boot.img` following the [selector guide](../boot/select/README.en.md). Temporarily boot new images before persistent installation.
 
-Calculate Data capacity using the actual root length first. Pass the result as `--data-size-mib` to the desktop build to rebuild the Data seed and BOOT.BIN, then reuse the value for packaging. Recalculate when the root length or layout changes.
+The Data capacity must match the target layout and the actual root length. `tools/build desktop --layout dual` (or `macos`) takes this value after assembling the root and before building the Data seed, and rebuilds an existing seed of another capacity. When you set `--data-size-mib` yourself, query it first and reuse the value for packaging; recalculate when the root length or layout changes.
 
 ```sh
 data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
@@ -251,12 +277,3 @@ python3 tools/installer-pack --inputs /path/to/inputs \
 ```
 
 For a macOS-only bundle, use `--layout macos` for both the query and packaging, and omit `--boot-dual`. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware and this device's calibration using `--esp-files /path/to/esp-files`, preserving their relative ESP paths. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
-
-Bundles can be large and contain Apple files and device inputs; keep them local. See [INSTALL](INSTALL.en.md). Offline regressions do not touch devices:
-
-```sh
-python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
-python3 tests/installer/test_transport.py -v
-```
-
-The first command also accepts `--recorded-gpt /path/to/private-gpt-capture.txt` containing this tablet's `sgdisk --print`, `--info` and `lsblk` capture. Source fixtures retain only shared geometry; real device GUIDs remain in local logs.

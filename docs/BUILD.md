@@ -16,11 +16,11 @@ ssh user@tablet 'sudo -n cat /sys/firmware/fdt' | \
   python3 tools/erhai-memory.py --fdt /dev/stdin --output /path/to/inputs/erhai-memory.json
 ```
 
-`firmware`、`boot` 和 `desktop` 目标默认读取此文件。可用 `--memory-map /path/to/map.json` 指定同一目标机的另一份内存表。不同内存容量的机型分别取图。固件和 XNU 将内核集合放在首段高位授权区，跳过跨度内的洞，并在 EFI 交接后回收可用低页。最终 EFI 图保留 Runtime 与仍在使用的设备缓冲，内核按实际接管的低页计入 VM。
+平板没装 Ubuntu 时，由 `tools/build bundle --serial DEVICE_SERIAL` 通过 RAM 安装器只读取出，见[独立安装器与安装包](#独立安装器与安装包)。`firmware`、`boot`、`desktop` 和 `bundle` 目标默认读取此文件。可用 `--memory-map /path/to/map.json` 指定同一目标机的另一份内存表。不同内存容量的机型分别取图。固件和 XNU 将内核集合放在首段高位授权区，跳过跨度内的洞，并在 EFI 交接后回收可用低页。最终 EFI 图保留 Runtime 与仍在使用的设备缓冲，内核按实际接管的低页计入 VM。
 
 ## 完整桌面构建
 
-按下表准备输入后，在本仓运行一条命令。使用新的输出目录和支持稀疏文件的 Linux 文件系统。源码、工具链、固件、图形库、APFS 系统卷和启动镜像全部在本地构建。除输入归档和 Docker 镜像外，建议预留约 70 GiB 工作空间。
+要生成安装包，直接运行[`tools/build bundle`](#独立安装器与安装包)，它包含这一步。按下表准备输入后，在本仓运行一条命令。使用新的输出目录和支持稀疏文件的 Linux 文件系统。源码、工具链、固件、图形库、APFS 系统卷和启动镜像全部在本地构建。除输入归档和 Docker 镜像外，建议预留约 70 GiB 工作空间。
 
 ```sh
 tools/build desktop --inputs /path/to/inputs --output /path/to/build --persistent-data
@@ -211,7 +211,33 @@ Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存�
 
 ## 独立安装器与安装包
 
-安装主机仅需 Python 和 fastboot；下面的打包在 Linux 构建主机及固定容器里完成。内存安装镜像复用上节钉住的 Linux Image，无已装 Ubuntu 的依赖。BusyBox、发行版 `sgdisk` 及其运行库见 `pins/installer.lock.toml`，所有文件按锁下载和核对，不修改主机软件包。
+安装主机仅需 Python 和 fastboot。安装包在 Linux 构建主机上用一条命令生成：
+
+```sh
+tools/build bundle --inputs /path/to/inputs --output /path/to/build \
+  --layout dual --serial DEVICE_SERIAL
+```
+
+`--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令依次构建 Linux 内核和 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加共存选择器；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。
+
+`--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按 [INSTALL](INSTALL.md) 装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
+
+在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。Linux 内核按锁定的 SHA-256 复用 `linux/Image`。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 只列出将执行的命令，以及 Data 种子会复用还是重建。
+
+`--esp-files /path/to/esp-files` 把其他固件和本机校准文件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件和传感器包。`--recipe` 的用法与 `desktop` 相同。
+
+安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见 [INSTALL](INSTALL.md)。离线回归不触碰设备：
+
+```sh
+python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
+python3 tests/installer/test_transport.py -v
+```
+
+第一条还可用 `--recorded-gpt /path/to/private-gpt-capture.txt` 输入同机 `sgdisk --print`、`--info` 和 `lsblk` 读数；源码夹具仅保留通用几何，真实设备 GUID 留在本地日志。
+
+### 分步构建（开发者）
+
+`bundle` 依次执行下面各步；单独修改或排查其中一步时可以手动运行。这些打包在 Linux 构建主机及固定容器里完成。内存安装镜像复用上节钉住的 Linux Image，无已装 Ubuntu 的依赖。BusyBox、发行版 `sgdisk` 及其运行库见 `pins/installer.lock.toml`，所有文件按锁下载和核对，不修改主机软件包。
 
 ```sh
 python3 tools/installer-build --inputs /path/to/inputs \
@@ -235,7 +261,7 @@ python3 tools/boot-build-direct.py --inputs /path/to/inputs \
 
 `direct/boot.img` 保留 ESP-loader 的 kernel 和 DTB，使用钉住的 A 槽容量、OS version、AVB 属性与回滚元数据封装；不含 Linux 或 pmsg 选择器。双系统另外按 [选择器文档](../boot/select/README.md) 生成 `sealed/boot.img`。新启动镜像先临时启动确认，再持久安装。
 
-先按实际 root 长度计算 Data 容量。将输出值传给桌面构建的 `--data-size-mib`，重建 Data 种子和 BOOT.BIN；打包时复用同一个值。更换 root 长度或布局时重新计算。
+Data 容量须与目标布局和 root 实际长度一致。`tools/build desktop --layout dual`（或 `macos`）在组装 root 之后、生成 Data 种子之前自动取这个值，容量不符的已有种子会重建。手动指定 `--data-size-mib` 时先查询，打包时复用同一个值；更换 root 长度或布局时重新计算。
 
 ```sh
 data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
@@ -251,12 +277,3 @@ python3 tools/installer-pack --inputs /path/to/inputs \
 ```
 
 单系统使用 `--layout macos` 分别查询和打包，省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件和本机校准文件，保持它们在 ESP 中的相对路径。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
-
-安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见 [INSTALL](INSTALL.md)。离线回归不触碰设备：
-
-```sh
-python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
-python3 tests/installer/test_transport.py -v
-```
-
-第一条还可用 `--recorded-gpt /path/to/private-gpt-capture.txt` 输入同机 `sgdisk --print`、`--info` 和 `lsblk` 读数；源码夹具仅保留通用几何，真实设备 GUID 留在本地日志。
