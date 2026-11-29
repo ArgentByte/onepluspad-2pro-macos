@@ -819,7 +819,7 @@ def metal(output, inputs):
 
 def turnip_sources(output, inputs):
     directory = output / 'turnip'
-    directory.mkdir(parents=True)
+    directory.mkdir(parents=True, exist_ok=True)
     mesa = directory / 'mesa'
     checkout('mesa', PIN['mesa'], inputs, mesa)
     builder = directory / 'builder'
@@ -853,6 +853,9 @@ def turnip_sources(output, inputs):
 
 
 def graphics_compile(output, inputs, script):
+    # Every graphics compile runs in the Turnip work directory and links with the builder's Apple tools, whichever target asks first.
+    (output / 'turnip').mkdir(parents=True, exist_ok=True)
+    checkout('builder', PIN['builder'], inputs, output / 'turnip/builder')
     sdk = output / 'metal/builder/toolchains/sdks/MacOSX26.1.sdk'
     if not sdk.is_dir():
         sdk = output / 'turnip/MacOSX26.1.sdk'
