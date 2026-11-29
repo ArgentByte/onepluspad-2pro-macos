@@ -54,7 +54,15 @@ def encode(source, destination, first_lba=None):
     return content_hash.hexdigest()
 
 
-def empty_overlay(path):
-    # Only its format header is initialized. The driver expands the packed seed.
-    Path(path).write_bytes(struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, BLOCK, 1, 1, 0,
-                                     0xCAC2, 0, 1, 16, 0))
+def empty_overlay(path, partition_bytes):
+    # Only its format header is initialized; the driver expands the packed seed. The image spans the whole
+    # partition (one zero block, then DONT_CARE): given a shorter image, this bootloader writes zeros over
+    # the rest of the partition, five minutes and 185 GB of writes for the data partition.
+    blocks = partition_bytes // BLOCK
+    if blocks < 1 or partition_bytes % BLOCK:
+        raise ValueError('Data partition is not a whole number of blocks')
+    data = struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, BLOCK, blocks, 2 if blocks > 1 else 1, 0,
+                       0xCAC2, 0, 1, 16, 0)
+    if blocks > 1:
+        data += struct.pack('<HHII', 0xCAC3, 0, blocks - 1, 12)
+    Path(path).write_bytes(data)

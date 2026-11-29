@@ -235,7 +235,7 @@ class Installer:
         self.work.mkdir(parents=True, exist_ok=True)
         # Prepare host images before touching the GPT or erasing any partition.
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
-        empty_overlay(self.work / 'data-init.sparse')
+        empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size)
         self.backup(live_sizes)
         self.state = dict(serial=self.args.serial, layout=self.args.layout,
                           manifest_sha256=digest(self.bundle / 'install.json'),
@@ -309,7 +309,7 @@ class Installer:
             return
         self.verify_files(['root', 'esp', 'boot_' + self.args.layout])
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
-        empty_overlay(self.work / 'data-init.sparse')
+        empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size)
         self.finish_install(new)
 
     def finish_install(self, new):
