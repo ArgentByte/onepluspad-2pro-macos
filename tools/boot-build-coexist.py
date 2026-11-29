@@ -218,7 +218,7 @@ def main():
         (work / 'layout.json').write_text(json.dumps(dict(offset=align(u64(linux, 16)), code1=u32(linux, 4))))
         image = build['container_image'](inputs, work)
         subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
-                        '--memory', '14g', '--memory-swap', '20g', '--cpus', '8', '--user', f'{os.getuid()}:{os.getgid()}',
+                        '--memory', '14g', '--memory-swap', '20g', '--cpus', str(min(8, os.cpu_count() or 1)), '--user', f'{os.getuid()}:{os.getgid()}',
                         '-v', f'{work}:/work', '-v', f'{REPO}:/project:ro', '-w', '/work', '-e', 'HOME=/work',
                         '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'LD_LIBRARY_PATH=/work/tools/usr/lib/x86_64-linux-gnu',
                         '-e', 'PATH=/work/tools/usr/bin:/usr/lib/llvm-21/bin:/usr/bin:/bin',

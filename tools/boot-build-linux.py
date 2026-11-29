@@ -126,7 +126,7 @@ def build_image(inputs, work, released):
                'KERNELRELEASE_EXPECTED': release['kernelrelease'], 'CONFIG_SHA256': release['config_sha256'],
                'GCC_SHA256': PIN['toolchain']['gcc_sha256'], 'SYMVERS_SHA256': release['vmlinux_symvers_sha256']}
         subprocess.run(['docker', 'run', '--rm', '--network=none', '--platform', 'linux/amd64',
-                        '--memory', '14g', '--memory-swap', '20g', '--cpus', '8',
+                        '--memory', '14g', '--memory-swap', '20g', '--cpus', str(min(8, os.cpu_count() or 1)),
                         '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{src}:/build/worktrees/kernel-release:ro',
                         '-v', f'{obj}:/build/kernel-release/erhai',
                         '-v', f'{REPO}/boot/linux:/recipe:ro', '-e', 'HOME=/tmp',
