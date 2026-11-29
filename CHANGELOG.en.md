@@ -12,7 +12,8 @@ The first preview that can be installed and used day to day. It is not mature an
 ### What it can do
 
 - **Installation**: install with one command on a computer, macOS alone or as a dual-boot setup with Linux. Before writing, the installer backs up the partition table and boot partitions to the computer, so Android can be restored if something goes wrong.
-- **Upgrades**: only the boot payload is replaced; the system volume and your files and settings in Data stay untouched. - **System**: macOS 27.3 developer beta, booting straight to the desktop. The system files are downloaded from Apple's servers at build time.
+- **Upgrades**: only the boot payload is replaced; the system volume and your files and settings in Data stay untouched.
+- **System**: macOS 27.3 developer beta, booting straight to the desktop in Simplified Chinese by default, with Pinyin input. The system files are downloaded from Apple's servers at build time.
 - **Performance**: all eight CPU cores on, single-threaded about 104% and multi-threaded about 98% of Linux on the same tablet; Adreno 830 hardware graphics acceleration, 120 Hz screen.
 - **Touch and input**: touchscreen, active pen (pressure, tilt), keyboard cover (keyboard, touchpad and gestures), USB keyboards and mice.
 - **Display**: auto-brightness, auto-rotation, screen off when the keyboard cover closes.

@@ -19,7 +19,7 @@ Runs macOS natively on the OnePlus Pad 2 Pro (sold outside China as the OnePlus 
 
 | Area | Status |
 | --- | --- |
-| System | macOS 27.3 developer beta, boots straight to the desktop |
+| System | macOS 27.3 developer beta, boots straight to the desktop; Simplified Chinese by default, with Pinyin input |
 | Performance | All eight cores on, single- and multi-threaded CPU on par with Linux on the same tablet; Adreno 830 hardware graphics acceleration, 120 Hz screen |
 | Touch and input | Touchscreen, active pen (pressure, tilt), keyboard cover (keyboard, touchpad), USB keyboards and mice |
 | Display | Auto-brightness, auto-rotation, screen off when the cover closes |
