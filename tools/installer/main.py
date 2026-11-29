@@ -308,7 +308,7 @@ class Installer:
         self.work.mkdir(parents=True, exist_ok=True)
         # Prepare host images before touching the GPT or erasing any partition.
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
-        empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size)
+        empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size, self.manifest['data_bytes'])
         # Read-only, before any write. Without a pack the installation goes on; only the sensors stay off.
         self.sensor_pack()
         self.backup(live_sizes)
@@ -384,7 +384,7 @@ class Installer:
             return
         self.verify_files(['root', 'esp', 'boot_' + self.args.layout])
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
-        empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size)
+        empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size, self.manifest['data_bytes'])
         if 'sensors:macos_esp' not in self.state['completed'] and not (self.work / 'sensors/erhai-sensors.pack').is_file():
             self.sensor_pack()
         self.finish_install(new)

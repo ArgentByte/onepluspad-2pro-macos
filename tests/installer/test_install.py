@@ -851,6 +851,30 @@ class Acceptance(unittest.TestCase):
                                  ['boot_a', 'init_boot_a', 'vendor_boot_a', 'boot_a'])
 
 
+class EmptyOverlay(unittest.TestCase):
+    def test_zeroes_the_header_block_the_driver_uses(self):
+        """The driver puts its store window at the end of the partition; the blank image must clear that header block."""
+        import struct, tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'data.sparse'
+            partition, data = 45346811 * 4096, 45345280 * 4096      # this tablet's dual layout: header at block 146
+            empty_overlay(image, partition, data)
+            raw = image.read_bytes()
+            self.assertEqual(logical_size(image), partition)
+            offset, block, fills = 28, 0, []
+            for _ in range(struct.unpack_from('<I', raw, 20)[0]):
+                kind, _, count, size = struct.unpack_from('<HHII', raw, offset)
+                if kind == 0xCAC2:
+                    self.assertEqual(struct.unpack_from('<I', raw, offset + 12)[0], 0)
+                    fills.append((block, count))
+                block += count
+                offset += size
+            self.assertEqual(block, partition // 4096)
+            self.assertEqual(fills, [(0, 1), (146, 1)])
+            with self.assertRaises(ValueError):
+                empty_overlay(image, 4096 * 10, 4096 * 10)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--recorded-gpt', type=Path, help='Private sgdisk/lsblk capture; never copied into source')
