@@ -66,8 +66,25 @@ def stock_table():
     return replace(table, parts=table.parts[:14] + [replace(table.part('userdata'), last=table.last)])
 
 
+BOOT_BYTES = 5 * 4096
+
+
 def sealed_boot(data):
-    return (data + bytes(4096))[:4032] + b'AVBf' + bytes(60)
+    return (data + bytes(BOOT_BYTES))[:BOOT_BYTES - 64] + b'AVBf' + bytes(60)
+
+
+def coexist(macos, linux=b'linux'):
+    # Minimal combined v2 image: the kernel field's first branch targets the selector at 64, the macOS half follows.
+    page = 4096
+    kernel = bytearray(linux.ljust(64, b'\0'))
+    kernel[4:8] = (0x14000000 | (64 - 4) // 4).to_bytes(4, 'little')
+    kernel += macos
+    header = bytearray(page)
+    header[:8] = b'ANDROID!'
+    struct.pack_into('<5I', header, 8, len(kernel), 0, 4, 0, 0)
+    struct.pack_into('<2I', header, 36, page, 2)
+    struct.pack_into('<I', header, 1648, 4)
+    return sealed_boot(bytes(header) + bytes(kernel).ljust(page, b'\0') + b'ramd'.ljust(page, b'\0') + b'dtb!')
 
 
 def abl_target(boot):
@@ -151,7 +168,8 @@ class FakeSerial:
     def download(self, remote, local):
         self.commands.append('DOWNLOAD ' + remote)
         print('SERIAL base64 ' + remote + ' -> ' + str(local))
-        data = self.files[remote]
+        name = remote.removeprefix('/dev/disk/by-partlabel/')
+        data = self.live[name] if name in self.live else self.files[remote]
         Path(local).write_bytes(data[:-1] if self.fail_backup and 'boot_a' in remote else data)
 
     def upload(self, local, remote):
@@ -222,7 +240,8 @@ class Acceptance(unittest.TestCase):
                                              1, 0, 0xCAC2, 0, 48 * GIB // 4096, 16, 0))
             else:
                 sealed = role.startswith('boot_') or role == 'installer'
-                path.write_bytes(sealed_boot(role.encode()) if sealed else role.encode())
+                data = coexist(b'macos-new') if role == 'boot_dual' else sealed_boot(role.encode()) if sealed else role.encode()
+                path.write_bytes(data)
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
         self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
                              root_sha256='f' * 64, files=files)
@@ -461,6 +480,7 @@ class Acceptance(unittest.TestCase):
 
     def test_update_keeps_data_and_root(self):
         app = self.app(action='update', apply=True)
+        app.channel.live['boot_a'] = coexist(b'macos-old')
         self.run_app(app)
         writes = self.writes(app)
         self.assertTrue(writes)
@@ -468,6 +488,16 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn('macos_data', str(writes))
         self.assertNotIn('erase', str(app.fb.commands))
         self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
+
+    def test_update_refuses_a_foreign_boot(self):
+        # A plain Ubuntu boot after a kernel upgrade, another kernel's entry, or Android after a switch.
+        for i, live in enumerate((sealed_boot(b'ANDROID!plain'), coexist(b'macos-old', linux=b'other'))):
+            app = self.app(action='update', apply=True)
+            app.args.work = app.work = self.root / f'update-foreign-{i}'
+            app.channel.live['boot_a'] = live
+            with self.assertRaisesRegex(ValueError, 'does not hold this bundle'):
+                self.run_app(app)
+            self.assertFalse(self.writes(app))
 
     def test_update_unchanged_boot_skips_flash(self):
         app = self.app(action='update', apply=True)

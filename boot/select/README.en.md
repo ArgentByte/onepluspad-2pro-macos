@@ -56,7 +56,7 @@ sudo python3 tools/boot-update-switch-store.py --restore --live-boot-sha256 "${l
 sudo erhai-switch verify --slot _a
 ```
 
-Ubuntu kernel package upgrades can replace the triplet and switching archive. To use another kernel release, rebuild the combined image against that release and verify both boot paths.
+An `erhai-kernel` upgrade writes the plain Ubuntu triplet into the switching archive and `boot_a`, replacing the combined entry, after which macOS cannot be started. `launcher/install` therefore holds `erhai-kernel` at the installed version (`apt-mark` shows it as held) when it installs the restart-to-macOS entry, and releases it on uninstall. Until the kernel package can rebuild the combined entry itself, keep the hold; to change kernels, rebuild the combined image against the new kernel and verify both boot paths before installing it. The host installer's `update` writes `boot_a` only when it holds the combined entry for the bundle's kernel, never over a plain Ubuntu or Android boot image.
 
 ## Ubuntu application menu
 

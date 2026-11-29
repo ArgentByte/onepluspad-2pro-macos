@@ -13,10 +13,18 @@ case "${1:-install}" in
     install -D -m 0755 restart "$helper_dir/restart"
     install -D -m 0644 "$action.policy" "$actions_dir/$action.policy"
     install -D -m 0644 "$action.desktop" "$apps_dir/$action.desktop"
+    # An erhai-kernel upgrade writes a plain Ubuntu boot over the combined entry, so macOS could no longer be
+    # started. Keep the package at the installed kernel until it can rebuild the entry itself.
+    if dpkg-query ${DESTDIR:+--admindir="$DESTDIR/var/lib/dpkg"} -W erhai-kernel >/dev/null 2>&1; then
+      echo 'erhai-kernel hold' | dpkg ${DESTDIR:+--root="$DESTDIR"} --set-selections
+    fi
     ;;
   --uninstall)
     rm -f "$apps_dir/$action.desktop" "$actions_dir/$action.policy"
     rm -f "$helper_dir/restart" "$helper_dir/reboot-macos"
+    if dpkg-query ${DESTDIR:+--admindir="$DESTDIR/var/lib/dpkg"} -W erhai-kernel >/dev/null 2>&1; then
+      echo 'erhai-kernel install' | dpkg ${DESTDIR:+--root="$DESTDIR"} --set-selections
+    fi
     ;;
   *) exit 64 ;;
 esac

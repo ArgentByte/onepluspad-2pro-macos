@@ -34,6 +34,30 @@ def save_json(path, obj):
         os.fsync(stream.fileno())
 
 
+def linux_half(path):
+    """Everything in a combined v2 boot image except the macOS half: OS version, command line, the Linux part
+    of the kernel field (up to the selector its first branch targets, without the image-size field), ramdisk
+    and DTB. None when the image is not a combined image."""
+    data = Path(path).read_bytes()
+    u32 = lambda at: int.from_bytes(data[at:at + 4], 'little')
+    if data[:8] != b'ANDROID!' or u32(40) != 2 or u32(36) != 4096:
+        return None
+    page = 4096
+    up = lambda n: -(-n // page) * page
+    kernel, ramdisk, dtb = u32(8), u32(16), u32(1648)
+    code1 = u32(page + 4)
+    if code1 & 0xFC000000 != 0x14000000:
+        return None
+    selector = (code1 & 0x03FFFFFF) * 4 + 4
+    if not 64 <= selector < kernel:
+        return None
+    k = data[page:page + selector]
+    r = page + up(kernel)
+    d = r + up(ramdisk)
+    return hashlib.sha256(data[44:48] + data[64:576] + k[:16] + k[24:] +
+                          data[r:r + ramdisk] + data[d:d + dtb]).hexdigest()
+
+
 class Installer:
     def __init__(self, args, fastboot=None, serial=None):
         self.args = args
@@ -411,6 +435,14 @@ class Installer:
             if boot_changes:
                 self.channel.download('/dev/disk/by-partlabel/boot_a', backup / 'boot_a.img')
                 need(digest(backup / 'boot_a.img') == info['boot_a']['sha256'], 'boot_a backup mismatch')
+                if boot_role == 'boot_dual':
+                    # Replace only the macOS half of our own entry. Anything else in boot_a (a plain Ubuntu boot
+                    # after a kernel upgrade, Android after a switch) would be overwritten with an older kernel
+                    # or with Ubuntu; stop before the ESP is writable.
+                    live = linux_half(backup / 'boot_a.img')
+                    need(live is not None and live == linux_half(self.file(boot_role)),
+                         'boot_a does not hold this bundle\'s Ubuntu with the macOS entry (Ubuntu kernel upgraded, '
+                         'or Android active); nothing was written. Switch to Ubuntu, or use a bundle built for its kernel')
             self.channel.run('umount /run/esp')
             # Both new files are staged in RAM and checked before ESP becomes writable.
             for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:

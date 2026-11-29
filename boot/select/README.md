@@ -56,7 +56,7 @@ sudo python3 tools/boot-update-switch-store.py --restore --live-boot-sha256 "${l
 sudo erhai-switch verify --slot _a
 ```
 
-Ubuntu 内核包升级可以替换三件套与切换存档。升级到另一内核版本后，需要基于对应版本重新构建合体镜像并验证两条启动路径。
+Ubuntu 内核包 `erhai-kernel` 升级时，会把普通 Ubuntu 三件套写进切换存档和 `boot_a`，覆盖合体入口，之后就进不了 macOS。所以 `launcher/install` 安装“重启到 macOS”入口时，会把 `erhai-kernel` 固定在当前版本（`apt-mark` 显示为 hold），卸载入口时解除。内核包还不能自己重建合体入口，在那之前不要解除固定；要换内核，先基于新内核重新构建合体镜像，验证两条启动路径后再安装。主机安装器的 `update` 只在 `boot_a` 是本安装包内核的合体入口时才更新它，不会写入普通 Ubuntu 或 Android 的启动镜像。
 
 ## Ubuntu 应用菜单
 
