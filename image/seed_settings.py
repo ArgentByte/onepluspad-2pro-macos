@@ -48,8 +48,9 @@ DESKTOP_DISABLED = (
 
 def still_wallpaper(home, uid, login_ids, built):
     # DefaultDesktop.heic links to DefaultAerial.heic, the still of an aerial video that the lock screen
-    # then plays (software HEVC decoding, 2-4 cores). Mac Blue is a plain picture.
-    stock = {'relative': 'file:///System/Library/Desktop%20Pictures/Mac%20Blue.heic'}
+    # then plays (software HEVC decoding, 2-4 cores). A stock solid colour is a PNG: it needs no HEVC
+    # decoding at each login (Mac Blue.heic is 6016x6016) and HEIC pictures still decode wrongly here.
+    stock = {'relative': 'file:///System/Library/Desktop%20Pictures/Solid%20Colors/Electric%20Blue.png'}
     # The image extension reads the picture from Files and decodes Configuration as placement (the
     # DesktopPicturePlacement raw value; 1 is Crop, shown as Fill Screen) and backgroundColor (colour
     # components and the colour space property list, here the sRGB name, as binary plist data).
