@@ -3,39 +3,52 @@
 
 [中文](STATUS.md)
 
-This page describes the current support scope: ✅ for supported features, 🟡 for missing features with the limitation stated.
+This page shows what v0.1.0 supports on the OnePlus Pad 2 Pro: ✅ works; 🟡 works only in part, with what is missing. How each item is implemented is in [architecture](ARCHITECTURE.en.md#how-each-subsystem-is-implemented).
 
-OnePlus Pad 2 Pro (`erhai`), macOS 27.3 development build.
+## Features
 
-| Capability | Status |
+| Feature | Status |
 | --- | --- |
-| Native boot | ✅ XNU runs directly with all eight CPU cores; usable memory follows the target memory map, about 14.8 GiB on the 16 GB model |
-| System root volume | ✅ macOS is read from internal UFS storage |
-| Desktop and graphics | ✅ Finder desktop, menu bar and Dock, rendered by the Adreno 830 GPU with native DPU zero-copy flips and neutral PCC color matrix; measured panel scan rate about 119.876 Hz (not an application frame-rate claim) |
-| Native arm64 applications | ✅ Command-line programs and AppKit windows, including ad-hoc signed applications; keyboard editing and saving in original CotEditor |
-| Touch controller and HID integration | ✅ Controller initialization, firmware communication and input driver integration |
-| Temperature monitoring | ✅ Hardware temperature readings |
-| Temporary boot and return | ✅ Boots from a computer through fastboot and returns to Ubuntu after a timed reset |
-| Finder windows and keyboard input | ✅ USB keyboard input opens Finder windows |
-| USB debug and networking | ✅ Live kernel logs, userspace serial console, keyboard and pointer input, and CDC-NCM file transfer |
-| Saved data and persistent installation | ✅ Persistent dedicated Data; Ubuntu can select macOS once, with Ubuntu as the default after reset |
-| Wi-Fi networking | ✅ 5 GHz WPA2, association through the system interface, DHCP, DNS, and HTTPS access |
-| Speaker output | ✅ Native system audio output, six amplifiers, and repeated playback/stop |
-| Battery status | ✅ System battery level, external power connection, and net charging/discharging state |
-| Backlight and auto-brightness | ✅ System brightness control, synchronized dual backlights, ambient-light automatic brightness, and display off/on |
-| Auto-rotation | ✅ Accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping |
-| Keyboard cover | 🟡 Keyboard, media keys, Caps state synchronization and sleep quiescing; the touchpad does not work yet |
-| Microphones | ✅ Built-in dual microphones and 48 kHz stereo system recording |
-| Suspend and wake | ✅ `s2idle` system sleep with power-key, hall-lid and timer wake, plus automatic Wi-Fi rejoin |
-| Bluetooth | ✅ WCN7860 firmware bring-up, HCI transport and BLE scan integration |
-| Hardware video decoding | 🟡 Iris VPU 3.5 driver and VideoToolbox integration; 1080p H.264/HEVC playback still has problems |
-| USB-C host mode | ✅ Type-C UCSI role notifications and xHCI host controller loan/return switching |
-| Advanced touchpad gestures | 🟡 Arrive with the touchpad, which does not work yet |
-| Cameras | ✅ Fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; autofocus, recording and system-wide camera interfaces are not provided |
-| Torch | ✅ Rear four-channel on/off, 400 mA by default and up to 1000 mA |
-| Active pen | ✅ HID pen input, pressure, tilt and scan controls |
-| External displays | 🟡 USB-C port state is available; actual DP link training and external scanout remain unimplemented |
-| Standard PD fast charging | ✅ Standard PD fixed 9 V charging, contract current limits and fallback; a computer USB port (5 V, 0.5 A) cannot supply enough power to cover system load |
+| System | ✅ macOS 27.3 developer beta, boots straight to the desktop. Runs arm64 command-line programs and graphical apps, including ad-hoc signed apps; x86 apps do not run |
+| Performance | ✅ All eight CPU cores enabled; single-threaded about 104% and multi-threaded about 98% of Linux on the same tablet. About 14.8 GiB usable on the 16 GB memory model |
+| Storage | ✅ macOS is installed on the tablet's internal storage; files persist across restarts |
+| Dual boot | ✅ Can share the tablet with Ubuntu. The tablet boots Ubuntu by default; click “Restart to macOS” in Ubuntu's application menu to start macOS once, and the next restart returns to Ubuntu. There is no menu for choosing a system at power-on yet |
+| Screen and graphics | ✅ Adreno 830 GPU hardware acceleration, 120 Hz refresh |
+| Touchscreen | ✅ Touch input |
+| Active pen | ✅ Writing with pressure and tilt. The pen cannot be charged under macOS yet |
+| Keyboard cover | ✅ Keyboard, media keys, Caps Lock light, touchpad |
+| Touchpad gestures | ✅ Tap to click, double-tap to drag, two-finger tap for right-click, two-finger scroll, two-finger pinch to zoom; three- or four-finger swipe to switch desktops or swipe up for Mission Control, four-finger pinch to show the desktop |
+| USB-C peripherals | ✅ USB keyboards, mice and similar devices |
+| Wi‑Fi | ✅ Join 5 GHz WPA2 networks from the system Wi‑Fi menu |
+| Bluetooth | 🟡 Scans nearby Bluetooth Low Energy devices; pairing Bluetooth peripherals (keyboards, mice, headphones) is not available yet |
+| Speakers | ✅ System sound through all six speakers |
+| Microphones | ✅ Recording from the two built-in microphones, 48 kHz stereo |
+| Brightness | ✅ System brightness control and auto-brightness |
+| Auto-rotation | ✅ Rotates to all four orientations; touch follows the rotation |
+| Battery and charging | ✅ Battery level and charging state; 9 V fast charging from USB PD chargers. A computer USB port (5 V, 0.5 A) does not supply enough power, so the battery still drains. The original 67 W fast charging is not supported yet |
+| Sleep and wake | ✅ System sleep; wake with the power key, by opening the keyboard cover, or on a timer, and Wi‑Fi reconnects after waking; the screen turns off when the keyboard cover closes. The more power-saving deep standby is not available yet |
+| Temperature | ✅ The system reads hardware temperatures; CPU frequency scaling keeps thermal protection |
+| Cameras | ✅ Take photos with the dedicated ErhaiCamera app (in the Applications folder), front and rear, fixed focus, saved as PNG. No autofocus, no video recording, and other apps cannot use the cameras |
+| Torch | ✅ The rear flash works as a torch: run `piano-torch on` in Terminal to switch it on and `piano-torch off` to switch it off. 400 mA by default, up to 1000 mA |
+| Video playback | 🟡 Hardware video decoding still has problems and is off by default. Video is decoded in software by the CPU; it plays, but uses more power |
+| External displays | 🟡 No picture output to external displays yet |
 
+## Not available
 
-The default development configuration returns to Ubuntu after five minutes. The continuing configuration uses a boot guard without a fixed session timeout. System files and boot images are generated locally; this repository does not distribute Apple binaries.
+- Apple Account, iCloud, the App Store, online system updates. See the [FAQ](FAQ.en.md#why-the-app-store-icloud-and-apple-account-do-not-work) for why.
+- FileVault disk encryption.
+- x86 apps.
+
+## Known limitations
+
+- The installer supports only the 512 GB model.
+- The aerial lock-screen wallpaper is decoded in software and uses a lot of power; see the [FAQ](FAQ.en.md#why-video-and-the-aerial-lock-screen-use-so-much-power).
+- With dual boot, Ubuntu's kernel package is held at its current version and does not follow Ubuntu upgrades; changing the kernel requires rebuilding the dual-boot entry for the new kernel first, see the [coexistence entry](../boot/select/README.en.md#preserve-switching-between-android-ubuntu-and-macos).
+
+## Planned
+
+Roughly in this order, with no promised version:
+
+- choosing the system at power-on;
+- the original 67 W fast charging and deep standby;
+- external displays, pairing Bluetooth peripherals and charging the pen.

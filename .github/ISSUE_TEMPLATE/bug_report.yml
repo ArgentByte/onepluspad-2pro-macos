@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+name: 问题报告 / Bug report
+description: 报告安装或使用中的问题 / Report a problem with installation or use
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        日志的取法见 [FAQ](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/FAQ.md#怎么取日志)。安全问题请不要在这里提，见 [SECURITY](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/SECURITY.md)。
+        How to collect logs is in the [FAQ](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/docs/FAQ.en.md#how-to-collect-logs). Do not report security problems here; see [SECURITY](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/main/SECURITY.en.md).
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: 终端运行 `ioreg -p IODeviceTree -n chosen -r -l`，复制 `system-firmware-version` 一行 / Run `ioreg -p IODeviceTree -n chosen -r -l` in Terminal and copy the `system-firmware-version` line
+      placeholder: onepluspad-2pro-macos 0.1.0 (0123456789ab)
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: 机型 / Model
+      description: 型号和存储容量 / Model number and storage capacity
+      placeholder: OPD2413, 512 GB
+    validations:
+      required: true
+  - type: dropdown
+    id: layout
+    attributes:
+      label: 安装方式 / Installation method
+      options:
+        - 只装 macOS / macOS only
+        - Linux 与 macOS 双系统 / Linux and macOS dual boot
+        - 临时启动（fastboot boot）/ Temporary boot (fastboot boot)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 出了什么问题 / What happened
+      description: 看到了什么，本来应该怎样 / What you saw, and what you expected instead
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: 系统日志、崩溃报告或 `tools/install` 的完整输出，取法见 FAQ / System log, crash reports or the complete output of `tools/install`; see the FAQ
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 个人信息 / Personal information
+      options:
+        - label: 我已去掉序列号、Wi‑Fi 名称、账户等个人信息 / I have removed serial numbers, Wi‑Fi network names, account names and other personal information
+          required: true

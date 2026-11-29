@@ -3,36 +3,32 @@
 
 [中文](CHANGELOG.md)
 
-## Unreleased
+## 0.1.0 (preview)
 
-Features for the first release, 0.1.0:
 
-- Native boot: ✅ XNU runs directly with all eight CPU cores; usable memory follows the target memory map, about 14.8 GiB on the 16 GB model
-- System root volume: ✅ macOS is read from internal UFS storage
-- Desktop and graphics: ✅ Finder desktop, menu bar and Dock, rendered by the Adreno 830 GPU with native DPU zero-copy flips and neutral PCC color matrix; measured panel scan rate about 119.876 Hz (not an application frame-rate claim)
-- Native arm64 applications: ✅ Command-line programs and AppKit windows, including ad-hoc signed applications; keyboard editing and saving in original CotEditor
-- Touch controller and HID integration: ✅ Controller initialization, firmware communication and input driver integration
-- Temperature monitoring: ✅ Hardware temperature readings
-- Temporary boot and return: ✅ Boots from a computer through fastboot and returns to Ubuntu after a timed reset
-- Finder windows and keyboard input: ✅ USB keyboard input opens Finder windows
-- USB debug and networking: ✅ Live kernel logs, userspace serial console, keyboard and pointer input, and CDC-NCM file transfer
-- Saved data and persistent installation: ✅ Persistent dedicated Data; Ubuntu can select macOS once, with Ubuntu as the default after reset
-- Wi-Fi networking: ✅ 5 GHz WPA2, association through the system interface, DHCP, DNS, and HTTPS access
-- Speaker output: ✅ Native system audio output, six amplifiers, and repeated playback/stop
-- Battery status: ✅ System battery level, external power connection, and net charging/discharging state
-- Backlight and auto-brightness: ✅ System brightness control, synchronized dual backlights, ambient-light automatic brightness, and display off/on
-- Auto-rotation: ✅ Accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping
-- Keyboard cover: 🟡 Keyboard, media keys, Caps state synchronization and sleep quiescing; the touchpad does not work yet
-- Microphones: ✅ Built-in dual microphones and 48 kHz stereo system recording
-- Suspend and wake: ✅ `s2idle` system sleep with power-key, hall-lid and timer wake, plus automatic Wi-Fi rejoin
-- Bluetooth: ✅ WCN7860 firmware bring-up, HCI transport and BLE scan integration
-- Hardware video decoding: 🟡 Iris VPU 3.5 driver and VideoToolbox integration; 1080p H.264/HEVC playback still has problems
-- USB-C host mode: ✅ Type-C UCSI role notifications and xHCI host controller loan/return switching
-- Advanced touchpad gestures: 🟡 Arrive with the touchpad, which does not work yet
-- Cameras: ✅ Fixed-focus front/rear PNG capture through `ErhaiCamera.app` / `erhai-camera`; autofocus, recording and system-wide camera interfaces are not provided
-- Torch: ✅ Rear four-channel on/off, 400 mA by default and up to 1000 mA
-- Active pen: ✅ HID pen input, pressure, tilt and scan controls
-- External displays: 🟡 USB-C port state is available; actual DP link training and external scanout remain unimplemented
-- Standard PD fast charging: ✅ Standard PD fixed 9 V charging, contract current limits and fallback; a computer USB port (5 V, 0.5 A) cannot supply enough power to cover system load
 
-<!-- Responsiveness: performance notes to be added before release. -->
+The first preview that can be installed and used day to day. It is not mature and is not recommended as your main system; see the [warning on the front page](README.en.md).
+
+### What it can do
+
+- **Installation**: install with one command on a computer, macOS alone or as a dual-boot setup with Linux. Before writing, the installer backs up the partition table and boot partitions to the computer, so Android can be restored if something goes wrong.
+- **Upgrades**: only the boot payload is replaced; the system volume and your files and settings in Data stay untouched. - **System**: macOS 27.3 developer beta, booting straight to the desktop. The system files are downloaded from Apple's servers at build time.
+- **Performance**: all eight CPU cores on, single-threaded about 104% and multi-threaded about 98% of Linux on the same tablet; Adreno 830 hardware graphics acceleration, 120 Hz screen.
+- **Touch and input**: touchscreen, active pen (pressure, tilt), keyboard cover (keyboard, touchpad and gestures), USB keyboards and mice.
+- **Display**: auto-brightness, auto-rotation, screen off when the keyboard cover closes.
+- **Connectivity**: Wi‑Fi, Bluetooth, USB-C peripherals.
+- **Sound**: six speakers, two microphones.
+- **Power**: battery level, USB PD 9 V fast charging, sleep and wake.
+- **Cameras**: front and rear photos (dedicated app), torch.
+
+### Known issues
+
+- Hardware video decoding is off by default; video and the aerial lock-screen wallpaper are decoded in software and use a lot of power.
+- External displays do not work yet.
+- Bluetooth peripherals cannot be paired yet.
+- The original 67 W fast charging and deep standby are not supported yet.
+- Apple Account, iCloud, the App Store, online system updates, FileVault and x86 apps are not available.
+- The installer supports only the 512 GB model.
+- With dual boot, Ubuntu's kernel package is held at its current version.
+
+Details for each item are in [support status](docs/STATUS.en.md).
