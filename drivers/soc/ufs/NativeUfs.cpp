@@ -19,6 +19,7 @@
 #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK   // UniXNU-piano: the development build needs neither
 #include "verified_root.h"
 #include "VerifiedBlockPolicy.h"
+
 #endif
 extern "C" {
 extern const struct vr_crypto vr_xnu_crypto;
@@ -28,6 +29,23 @@ extern const uint8_t verified_root_key[];
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSIterator.h>
 #include <IOKit/IOBSD.h>
+
+// A Mac's own storage reports itself internal. Without this, Disk Arbitration and Finder take each volume for an external drive:
+// the SystemOS volume shows on the desktop and in the sidebar with an eject button, and Time Machine offers it as a backup disk.
+static void markInternalStorage(IOService *disk, const char *interconnect)
+{
+  OSDictionary *characteristics = OSDictionary::withCapacity(2);
+  OSString *type = OSString::withCString(interconnect);
+  OSString *location = OSString::withCString("Internal");
+  if (characteristics && type && location) {
+    characteristics->setObject("Physical Interconnect", type);
+    characteristics->setObject("Physical Interconnect Location", location);
+    disk->setProperty("Protocol Characteristics", characteristics);
+  }
+  OSSafeReleaseNULL(type);
+  OSSafeReleaseNULL(location);
+  OSSafeReleaseNULL(characteristics);
+}
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <machine/machine_routines.h>
@@ -1477,6 +1495,7 @@ bool NativeUfsBlock::start (IOService *provider)
   if (!controller || !bounceFree || !windowLock || !IOBlockStorageDevice::start (provider)) {
     return false;
   }
+  markInternalStorage (this, "UFS");
   online = true;
   // native-ufs-maxio=KiB: the read size the layers above may send (IOBlockStorageDriver, the BSD client's DKIOCGETMAXBYTECOUNTREAD that
   // sizes the file systems' clusters); set before registerService, which starts IOBlockStorageDriver. Write keys stay absent.

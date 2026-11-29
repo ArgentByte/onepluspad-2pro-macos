@@ -10,6 +10,23 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <IOKit/IOBSD.h>
+
+// A Mac's own storage reports itself internal. Without this, Disk Arbitration and Finder take each volume for an external drive:
+// the SystemOS volume shows on the desktop and in the sidebar with an eject button, and Time Machine offers it as a backup disk.
+static void markInternalStorage(IOService *disk, const char *interconnect)
+{
+  OSDictionary *characteristics = OSDictionary::withCapacity(2);
+  OSString *type = OSString::withCString(interconnect);
+  OSString *location = OSString::withCString("Internal");
+  if (characteristics && type && location) {
+    characteristics->setObject("Physical Interconnect", type);
+    characteristics->setObject("Physical Interconnect Location", location);
+    disk->setProperty("Protocol Characteristics", characteristics);
+  }
+  OSSafeReleaseNULL(type);
+  OSSafeReleaseNULL(location);
+  OSSafeReleaseNULL(characteristics);
+}
 #include <sys/param.h>
 #include <libkern/crypto/sha2.h>
 #include <mach/machine.h>
@@ -468,6 +485,7 @@ public:
   IOService *projectDisk = nullptr;
   void publishProject() {
     if (!projectDisk) return;
+    markInternalStorage(projectDisk, "RAM");
     projectDisk->registerService();
     projectDisk->release();
     projectDisk = nullptr;
@@ -626,6 +644,7 @@ static void publishWhenBSDMatched(void *argument, wait_result_t)
 bool NativeRamBlock::start(IOService *provider)
 {
   if (!IOBlockStorageDevice::start(provider)) return false;
+  markInternalStorage(this, "RAM");
   // DRAM capacity is the sum of the board banks, not an interval from the lowest bank.
   IOLog("NativeRamBlock: RAM window 0x%lx..0x%lx (%lu MiB); DRAM total %llu MiB; max_mem %llu MiB\n", gPhysBase,
         gPhysBase + gPhysSize, gPhysSize >> 20, (unsigned long long)(gDramSize >> 20), (unsigned long long)(max_mem >> 20));
