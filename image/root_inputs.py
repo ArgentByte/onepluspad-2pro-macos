@@ -2,6 +2,7 @@
 """Input identity of the system volume (root.img): what decides its content besides the Mach-O code its
 inventory covers. The desktop build rebuilds root.img when the identity changes and records it beside the
 image; the install bundle carries the recorded value, and an update requires the installed one."""
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -22,9 +23,15 @@ def identity(systemos_recipe):
     if len(apple) != 3:
         raise ValueError(f'pins/apple.lock.toml lacks a system image of {build}')
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
-    files = ['image/assemble_root.py', 'image/build_volumes.py', 'image/system-template.sh', 'image/system-cryptex.sh']
+    files = ['image/assemble_root.py', 'image/system-template.sh', 'image/system-cryptex.sh']
     files += ['image/' + patch for name in ('apfsprogs', 'linux-apfs-rw') for patch in tools[name].get('patches', [])]
-    record = dict(apple=apple, systemos_recipe=systemos_recipe,
+    # Of build_volumes.py only what the system volume takes (its UUID and the archive options): the rest of that file
+    # builds the Data seed and the project image, and a change there must not make an upgrade demand a new root.
+    layout = {node.targets[0].id: ast.literal_eval(node.value)
+              for node in ast.parse((REPO / 'image/build_volumes.py').read_text()).body
+              if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id in ('UUID', 'ARCHIVE_OPTIONS')}
+    record = dict(apple=apple, systemos_recipe=systemos_recipe, layout=[layout['UUID']['SystemOS'], layout['ARCHIVE_OPTIONS']],
                   tools={name: tools[name]['commit'] for name in ('apfsprogs', 'linux-apfs-rw')},
                   guest=[tools['guest']['release'], *(deb['sha256'] for deb in tools['guest']['debs'])],
                   files={name: hashlib.sha256((REPO / name).read_bytes()).hexdigest() for name in files})
