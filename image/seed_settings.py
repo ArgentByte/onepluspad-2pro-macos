@@ -6,10 +6,8 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import struct
 import tomllib
 import uuid
-import zlib
 
 LOGIN = 'Library/Preferences/com.apple.loginwindow.plist'
 DISABLED = 'private/var/db/com.apple.xpc.launchd/disabled.plist'
@@ -18,14 +16,12 @@ STAFF = 'private/var/db/dslocal/nodes/Default/groups/staff.plist'
 ADMIN = 'private/var/db/dslocal/nodes/Default/groups/admin.plist'
 SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 # loginwindow keeps the password delay after display sleep or the screen saver as the keybag grace
-# period. Without a keybag it derives the delay from com.apple.screensaver askForPassword on each
-# lock request while its oneTimeSSMigrationComplete default reads false, else it uses 0 (immediate).
-# ManagedClient rebuilds /Library/Managed Preferences from directory MCX settings at startup and login,
-# so the forced false lives in the local directory, on the "guest" computer record, which applies to a
-# machine without a record of its own.
-SCREEN_LOCK = 'Library/Preferences/com.apple.screensaver.plist'
+# period. Without a keybag (no Secure Enclave here) it derives the delay from com.apple.screensaver
+# askForPassword/askForPasswordDelay only while its oneTimeSSMigrationComplete default reads false,
+# else it locks immediately. ManagedClient rebuilds /Library/Managed Preferences from directory MCX at
+# startup and login, so the forced false lives in the local directory, on the "guest" computer record,
+# which applies to a machine without a record of its own. The delay itself stays macOS's own.
 COMPUTERS = 'private/var/db/dslocal/nodes/Default/computers'
-SCREEN_SAVER = 'file:///System/Library/Screen%20Savers/FloatingMessage.saver'
 SKIP_PANES = (
     'Accessibility AdditionalPrivacySettings Appearance AppleID AppStore Biometric Diagnostics '
     'DisplayTone EnableLockdownMode FileVault iCloudDiagnostics iCloudStorage Intelligence Location '
@@ -46,41 +42,6 @@ DESKTOP_DISABLED = (
 )
 
 
-def still_wallpaper(home, uid, login_ids, built):
-    # DefaultDesktop.heic links to DefaultAerial.heic, the still of an aerial video that the lock screen
-    # then plays (software HEVC decoding, 2-4 cores). Mac Blue is a plain picture.
-    stock = {'relative': 'file:///System/Library/Desktop%20Pictures/Mac%20Blue.heic'}
-    # The image extension reads the picture from Files and decodes Configuration as placement (the
-    # DesktopPicturePlacement raw value; 1 is Crop, shown as Fill Screen) and backgroundColor (colour
-    # components and the colour space property list, here the sRGB name, as binary plist data).
-    background = {'components': [0.0, 0.0, 0.0, 1.0],
-                  'colorSpace': plistlib.dumps('kCGColorSpaceSRGB', fmt=plistlib.FMT_BINARY)}
-    config = plistlib.dumps({'placement': 1, 'backgroundColor': background}, fmt=plistlib.FMT_BINARY)
-    choice = {'Provider': 'com.apple.wallpaper.choice.image', 'Files': [stock], 'Configuration': config}
-    # An image cannot be a screen saver, so WallpaperAgent would fall back to the default aerial video
-    # for the screen saver and the lock screen. Use the stock drawn-text screen saver instead.
-    module = plistlib.dumps({'module': {'relative': SCREEN_SAVER}}, fmt=plistlib.FMT_BINARY)
-    saver = {'Provider': 'com.apple.wallpaper.choice.screen-saver', 'Files': [], 'Configuration': module}
-    def stamped(value):
-        content = {'Choices': [value], 'Shuffle': '$null', 'EncodedOptionValues': '$null'}
-        return {'Content': content, 'LastSet': built, 'LastUse': built}
-    both = {'Type': 'individual', 'Desktop': stamped(choice), 'Idle': stamped(saver)}
-    store = {'Displays': {}, 'Spaces': {}, 'AllSpacesAndDisplays': both, 'SystemDefault': both}
-    yield (home + '/Library/Application Support/com.apple.wallpaper/Store/Index.plist',
-           plistlib.dumps(store, fmt=plistlib.FMT_BINARY), 0o600, uid, 20)
-    # SecurityAgent stretches this neutral pixel while waiting for the first login.
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    pixel = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
-             + chunk(b'IDAT', zlib.compress(bytes((0, 49, 60, 75)))) + chunk(b'IEND', b''))
-    metadata = {'Content': {'Choices': [choice], 'OptionValues': '$null', 'Shuffle': '$null',
-                            'UseAsDesktopWallpaperAndScreenSaverWallpaper': False}}
-    for guid in login_ids:
-        directory = 'private/var/db/Wallpapers/' + guid
-        yield directory + '/Wallpaper.png', pixel, 0o644, 0, 0
-        yield directory + '/Metadata.plist', plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
-
-
 def forced(domain, values):
     """Directory MCX that ManagedClient composites into forced (managed) preferences."""
     settings = {'mcx_application_data': {domain: {'Forced': [{'mcx_preference_settings': values}]}}}
@@ -88,19 +49,13 @@ def forced(domain, values):
             'mcx_flags': [plistlib.dumps({'has_mcx_settings': True}).decode()]}
 
 
-UNLOCKED_WAKE = forced('com.apple.loginwindow', {'oneTimeSSMigrationComplete': False})
+KEYBAG_GRACE = forced('com.apple.loginwindow', {'oneTimeSSMigrationComplete': False})
 
 
-def unlocked_wake(home, uid):
-    """With a password-less boot, wake to the desktop; locking from the menu still asks for the password."""
-    guest = dict(name=['guest'], generateduid=[str(uuid.uuid4()).upper()], **UNLOCKED_WAKE)
+def keybag_grace():
+    """Let the stock screen lock delay apply without a keybag (see the note above); macOS's own values stay."""
+    guest = dict(name=['guest'], generateduid=[str(uuid.uuid4()).upper()], **KEYBAG_GRACE)
     yield COMPUTERS + '/guest.plist', plistlib.dumps(guest, fmt=plistlib.FMT_BINARY), 0o600, 0, 0
-    # The machine default; an administrator can set askForPassword and askForPasswordDelay here.
-    yield SCREEN_LOCK, plistlib.dumps({'askForPassword': 0}, fmt=plistlib.FMT_BINARY), 0o644, 0, 0
-    # Replace the user template copy (askForPassword 1, askForPasswordDelay 300) so the machine default
-    # applies from the first lock; keep its tokenRemovalAction.
-    yield (home + '/Library/Preferences/com.apple.screensaver.plist',
-           plistlib.dumps({'tokenRemovalAction': 0}, fmt=plistlib.FMT_BINARY), 0o600, uid, 20)
 
 
 def launchd_overrides(settings, previous):
@@ -186,13 +141,10 @@ def files(settings, originals):
             yield updated(group, members, 0o600)
     if settings.get('skip_setup', True):
         yield home + '/.skipbuddy', b'', 0o600, uid, 20
-    built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
-    login_ids = record['generateduid'] + [guid for a in accounts if a.get('name', [''])[0] in
-                                         ('root', '_securityagent') for guid in a.get('generateduid', [])]
-    yield from still_wallpaper(home, uid, login_ids, built)
+    # Wallpaper, screen saver and lock delay stay macOS's defaults.
+    yield from keybag_grace()
     if settings.get('auto_login'):
         yield updated(LOGIN, {'autoLoginUser': name})
-        yield from unlocked_wake(home, uid)
         built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
         yield 'private/var/db/erhai-build-utc', built.strftime('%m%d%H%M%Y.%S\n').encode(), 0o644, 0, 0
         key = bytes.fromhex('7d895223d2bcddeaa3b91f')
