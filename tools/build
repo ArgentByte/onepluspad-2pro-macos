@@ -671,7 +671,8 @@ def volatile_data_mib(memory_map):
     return min(sum(end - start for start, end in granted) // 4 // 2**20, 1536)
 
 
-def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None):
+def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None,
+              project=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
     image_lock = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
@@ -719,18 +720,21 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         inventory_dir = output / 'desktop/volumes'
         previous = inventory_dir / 'inventory.json'
         inventory = json.loads(previous.read_text()) if previous.is_file() else None
-        if not inventory or inventory['root_stat'] != trust_gate.root_stat(root_image) or inventory['seed_sha256'] != digest(data):
+        if project and not project.is_file():
+            sys.exit(f'Missing local project image: {project}')
+        if (not inventory or inventory['root_stat'] != trust_gate.root_stat(root_image) or inventory['seed_sha256'] != digest(data)
+                or inventory.get('project_sha256') != (digest(project) if project else None)):
             inventory_dir = output / 'boot-trust-inventory'
             inventory_dir.mkdir(exist_ok=True)
             tools = output / 'desktop/volumes/tools'
             if tools.is_dir() and not (inventory_dir / 'tools').exists():
                 (inventory_dir / 'tools').symlink_to(tools.resolve(), target_is_directory=True)
             scanner = trust_gate.prepare_scanner(inventory_dir)
-            trust_gate.scan(root_image, data, inventory_dir, scanner)
+            trust_gate.scan(root_image, data, inventory_dir, scanner, project_image=project)
         mounts += ['-v', f'{root_image.resolve()}:/trust-root.img:ro',
                    '-v', f'{inventory_dir.resolve()}:/trust-inventory:ro']
         command += ['--root-image', '/trust-root.img', '--trust-inventory', '/trust-inventory/inventory.json']
-        for name, path in [('data-seed', data), ('trust-cache', trust)]:
+        for name, path in [('data-seed', data), ('trust-cache', trust), *([('project-image', project)] if project else [])]:
             mounts += ['-v', f'{path.resolve()}:/{name}:ro']
             command += ['--' + name, '/' + name]
         # Boot the desktop with the RAM Data seed. The firmware keeps the panel state.
@@ -907,6 +911,7 @@ def main():
     parser.add_argument('--esp', action='store_true', help='load the separate BOOT.BIN from the ESP at boot')
     parser.add_argument('--persistent-data', action='store_true', help='enable persistent APFS Data on the dedicated partition')
     parser.add_argument('--data-seed', type=Path, help='packed desktop RAM Data image for boot')
+    parser.add_argument('--project-image', type=Path, help='packed project image for boot; supply the one built with the trust cache')
     parser.add_argument('--root-image', type=Path, help='assembled root image for final Mach-O trust coverage')
     parser.add_argument('--trust-cache', type=Path, help='matching desktop trust cache for boot')
     parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
@@ -929,6 +934,8 @@ def main():
         parser.error('--recipe requires volumes or desktop')
     if args.target in ('wifi', 'bluetooth', 'rotate') and args.data_seed:
         parser.error('--data-seed requires boot')
+    if args.project_image and (args.target != 'boot' or not args.data_seed):
+        parser.error('--project-image requires boot with --data-seed')
     if args.target not in ('wifi', 'bluetooth', 'rotate') and (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
         parser.error('--data-seed and --trust-cache must be supplied together for boot')
     output = args.output.resolve()
@@ -1014,7 +1021,8 @@ def main():
         work = module['build'](output, inputs, args.recipe, args.data_size_mib)
         run(sys.executable, __file__, 'boot', '--inputs', inputs, '--output', output, *mode,
             *(['--esp'] if args.esp else []), *(['--development'] if args.development else []), '--reset-after', args.reset_after,
-            '--memory-map', memory_map, '--data-seed', work / 'scratch-data.img', '--trust-cache', work / 'graphics.trustcache')
+            '--memory-map', memory_map, '--data-seed', work / 'scratch-data.img', '--trust-cache', work / 'graphics.trustcache',
+            '--project-image', work / 'scratch-project.img')
         return
     if args.target == 'graphics':
         graphics(output, inputs)
@@ -1075,7 +1083,8 @@ def main():
                 or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
             run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
         firmware(output, inputs, args.esp, memory_map=memory_map)
-        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map, args.development, args.root_image)
+        pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map, args.development, args.root_image,
+                  args.project_image)
         return
     if args.target == 'kernel' and kernel.is_file():
         print(kernel)

@@ -17,6 +17,78 @@ DEFAULT_PASSWORD = 'yzddmr6'
 PROJECT = Path(__file__).resolve().parents[2]
 SUPPORT = PROJECT / 'tools/build-support'
 BUNDLE = 'NativeAdrenoMetal.bundle'
+# The project's own components live in the project image, which the boot bundle carries together with the kernel collection and
+# the trust cache that names their code: a new bundle brings all three, and nothing of an earlier one is left in use. At boot each
+# of these directories of the image is shown read-only over the directory of the same path (System/... of the system, every other
+# of the Data volume). Such a view makes the whole directory read-only, so only directories that are the project's own or the
+# sealed system's are listed. The Data volume itself holds the user's data and settings only.
+PROJECT_MOUNTS = (
+    'Library/Application Support/onepluspad-2pro-macos',
+    'Library/Firmware/ErhaiAudio',
+    'Library/Firmware/WCN7860',
+    'Library/Firmware/novatek',
+    'Library/GPUBundles',
+    'System/Library/LaunchAgents',
+    'System/Library/LaunchDaemons',
+    'opt/erhai',
+    'private/var/piano',
+)
+# Directories that the user and other software install into stay writable directories of the Data volume. A component staged for
+# one of them goes to the image's own tree instead, and text files that name its path are rewritten. The third field says whether
+# the old path stays as a symbolic link to the new one (image/project-links.sh makes it at boot): programs a person runs by name
+# or sees in the Finder, and the script an installed Data volume's rc.server names.
+RELOCATED = (
+    ('usr/local/bin/', 'opt/erhai/bin/', True),
+    ('usr/local/libexec/', 'opt/erhai/libexec/', False),
+    ('Library/PrivilegedHelperTools/', 'opt/erhai/libexec/', False),
+    ('Library/Scripts/', 'opt/erhai/libexec/', True),
+    ('Applications/', 'opt/erhai/Applications/', True),
+    ('Library/LaunchDaemons/', 'System/Library/LaunchDaemons/', False),
+    ('Library/LaunchAgents/', 'System/Library/LaunchAgents/', False),
+)
+RELOCATED_LIST = 'opt/erhai/share/relocated'
+
+
+def relocate(files, work):
+    """Move Project files out of shared directories; returns the list image/project-links.sh reads."""
+    moved = {}
+    entries = {}
+    for item in files:
+        if item['volume'] != 'Project':
+            continue
+        for old, new, link in RELOCATED:
+            if item['path'].startswith(old):
+                target = new + item['path'][len(old):]
+                moved['/' + item['path']] = '/' + target
+                # An application bundle is one entry: the bundle directory.
+                parts = 2 if old == 'Applications/' else None
+                head = '/'.join(item['path'].split('/')[:parts])
+                entries[head] = ('link' if link else 'move', new + head[len(old):])
+                item['path'] = target
+                break
+    if any(any(c in path for c in ' \t\n') for path in entries):
+        raise ValueError('relocated paths must not contain white space')
+    staging = work / 'relocated'
+    for index, item in enumerate(files):
+        if item['volume'] != 'Project':
+            continue
+        data = Path(item['source']).read_bytes()
+        named = [old for old in moved if old.encode() in data]
+        if not named:
+            continue
+        if data[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+            raise ValueError(f"{item['source']} names {named[0]}, which the image holds at {moved[named[0]]}; change its source")
+        # Longest first: a path may begin another.
+        for old in sorted(named, key=len, reverse=True):
+            data = data.replace(old.encode(), moved[old].encode())
+        copy = staging / str(index) / Path(item['path']).name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(data)
+        item['source'] = str(copy)
+    listing = staging / 'list'
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    listing.write_text(''.join(f'{kind}\t{old}\t{new}\n' for old, (kind, new) in sorted(entries.items())))
+    return listing
 
 
 def save_private(path, text):
@@ -47,7 +119,7 @@ def desktop_recipe(output, recipe, work):
         settings = dict(user=DEFAULT_USER, password=DEFAULT_PASSWORD, auto_login=True, accessibility_keyboard=True, skip_setup=True)
 
     files = []
-    def add(source, target, volume='Data', mode=0o644):
+    def add(source, target, volume='Project', mode=0o644):
         files.append(dict(source=str(source), path=target, volume=volume, mode=mode))
 
     identity = runpy.run_path(str(PROJECT / 'tools/project_identity.py'))
@@ -80,12 +152,17 @@ def desktop_recipe(output, recipe, work):
         add(graphics / name, 'Library/PrivilegedHelperTools/' + name, mode=0o755)
     add(PROJECT / 'userland/firmware-loader/org.unixnu.adreno-firmware.plist',
         'Library/LaunchDaemons/org.unixnu.adreno-firmware.plist')
-    add(PROJECT / 'image/desktop-rc.sh', 'private/etc/rc.server', mode=0o755)
+    add(PROJECT / 'image/project-links.sh', 'opt/erhai/libexec/erhai-project-links', mode=0o755)
+    add(PROJECT / 'image/org.erhai.project-links.plist', 'System/Library/LaunchDaemons/org.erhai.project-links.plist')
+    # /private/etc is the administrator's: this one line stays in the Data volume and only starts the image's script.
+    add(PROJECT / 'image/desktop-rc.sh', 'private/etc/rc.server', 'Data', mode=0o755)
     add(PROJECT / 'image/bringup/erhai-state.sh', 'Library/Scripts/erhai-state.sh', mode=0o755)
 
     for item in options.get('file', []):
         files.append(dict(item, source=str((recipe.parent / item['source']).resolve())))
-    lines = ['[settings]']
+    files.append(dict(source=str(relocate(files, work)), path=RELOCATED_LIST, volume='Project', mode=0o644))
+    used = [m for m in PROJECT_MOUNTS if any(f['volume'] == 'Project' and Path(f['path']).is_relative_to(m) for f in files)]
+    lines = ['project_mounts = ' + json.dumps(used), '', '[settings]']
     lines.extend(f'{json.dumps(k)} = {json.dumps(v, ensure_ascii=False)}' for k, v in settings.items())
     for item in files:
         lines.append('\n[[file]]')
@@ -104,7 +181,8 @@ def final_trustcache(work):
     sys.path.insert(0, str(PROJECT / 'image'))
     import trust_gate
     scanner = trust_gate.prepare_scanner(work)
-    inventory = trust_gate.scan(work / 'root.img', work / 'scratch-data.img', work, scanner)
+    inventory = trust_gate.scan(work / 'root.img', work / 'scratch-data.img', work, scanner,
+                                project_image=work / 'scratch-project.img')
     (work / 'graphics.trustcache').write_bytes(
         trust_gate.make_trust(inventory['records'], (work / 'apple.trustcache').read_bytes()))
 
@@ -112,8 +190,10 @@ def final_trustcache(work):
 def _recipe_volume_digests(profile_path):
     cfg = tomllib.loads(profile_path.read_text())
     hashes = {}
-    for vol in ('Data', 'SystemOS'):
+    for vol in ('Data', 'SystemOS', 'Project'):
         h = hashlib.sha256()
+        if vol == 'Project':
+            h.update(json.dumps(cfg.get('project_mounts', [])).encode() + b'\0')
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
             h.update((PROJECT / 'image/seed_settings.py').read_bytes())
@@ -132,6 +212,7 @@ def build(output, inputs, recipe, size):
     work = directory / 'volumes'
     data_stamp = directory / 'data-recipe.sha256'
     sys_stamp = directory / 'systemos-recipe.sha256'
+    project_stamp = directory / 'project-recipe.sha256'
     if work.is_dir():
         if not data_stamp.is_file() or data_stamp.read_text() != digests['Data']:
             for stale in ('data.img', 'scratch-data.img'):
@@ -139,9 +220,13 @@ def build(output, inputs, recipe, size):
         if not sys_stamp.is_file() or sys_stamp.read_text() != digests['SystemOS']:
             for stale in ('systemos.img', 'root.img', 'root.json'):
                 (work / stale).unlink(missing_ok=True)
+        if not project_stamp.is_file() or project_stamp.read_text() != digests['Project']:
+            for stale in ('project.img', 'scratch-project.img'):
+                (work / stale).unlink(missing_ok=True)
     volumes = runpy.run_path(str(SUPPORT / 'volumes.py'))
     volumes['build'](directory, inputs, profile, size)
     data_stamp.write_text(digests['Data'])
     sys_stamp.write_text(digests['SystemOS'])
+    project_stamp.write_text(digests['Project'])
     final_trustcache(work)
     return work

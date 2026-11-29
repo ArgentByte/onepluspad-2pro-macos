@@ -489,6 +489,27 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn('erase', str(app.fb.commands))
         self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
 
+    def test_update_changes_the_project_image_and_keeps_data(self):
+        # The project's components are part of BOOT.BIN: a new image arrives with the payload alone, whether the
+        # installed bundle had an older image or predates the image (its components then sit in the Data volume).
+        for i, before in enumerate(('b' * 64, None)):
+            self.manifest['project_sha256'] = 'a' * 64
+            (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
+            app = self.app(action='update', apply=True)
+            app.args.work = app.work = self.root / f'update-project-{i}'
+            if before:
+                app.channel.version['project_sha256'] = before
+            app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+            self.run_app(app)
+            writes = self.writes(app)
+            self.assertTrue(writes)
+            self.assertNotIn('macos_root', str(writes))
+            self.assertNotIn('macos_data', str(writes))
+            self.assertFalse(app.fb.commands and any('flash' in c or 'erase' in c for c in app.fb.commands))
+            self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
+            self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/VERSION'], app.file('version').read_bytes())
+            self.assertIn('Project image: ' + (before or 'none'), self.log.getvalue())
+
     def test_update_refuses_a_foreign_boot(self):
         # A plain Ubuntu boot after a kernel upgrade, another kernel's entry, or Android after a switch.
         for i, live in enumerate((sealed_boot(b'ANDROID!plain'), coexist(b'macos-old', linux=b'other'))):

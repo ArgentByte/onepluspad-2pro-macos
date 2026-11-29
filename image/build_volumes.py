@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build SystemOS or the packed Data seed from the pinned raw IPSW members.
+"""Build SystemOS, the packed Data seed or the packed project image from the pinned raw IPSW members.
 
 Use a separate work directory for each concurrent invocation. An optional TOML recipe
 has a [settings] table (user, password, auto_login, accessibility_keyboard,
-disable_fskitd, skip_setup), plus [[file]] entries with volume ("Data" or "SystemOS"),
+disable_fskitd, skip_setup), plus [[file]] entries with volume ("Data", "SystemOS" or "Project"),
 source (regular file, relative to the recipe), path (volume-relative), optional uid,
 gid and mode (integer). FSKit uses the system default unless disable_fskitd is
 explicitly true. Keep recipes containing credentials private.
+
+The project image holds the project's own components. The boot bundle carries it, and at boot
+each directory listed in the recipe's project_mounts is shown read-only over the directory of
+the same path: System/... of the system, every other of the Data volume. Such a view makes the
+whole directory read-only, so list only directories nobody else writes. Every Project file lies
+below one of those directories; the image records them in /.project-mounts for the kernel.
 """
 import argparse
 import io
@@ -19,7 +25,9 @@ from apfs_vm import HERE, Tools, job, q, run
 from packed_ramdisk import pack
 import seed_settings as seed
 
-UUID = {'SystemOS': '8846FE78-2910-4297-AF97-D59BB6F8FC16', 'Data': '8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6'}
+UUID = {'SystemOS': '8846FE78-2910-4297-AF97-D59BB6F8FC16', 'Data': '8748FE31-7E7F-4BFA-A7E2-7A4F5E14D0F6',
+        'Project': '5E1D2B7C-93A4-4F06-8C2E-6B0F4D9A71C3'}
+MOUNTS = '.project-mounts'
 
 
 # File data is copied decompressed. APFS compression and link representation
@@ -33,9 +41,34 @@ def empty(path, size):
         dest.truncate(size)
 
 
+def project_mounts(recipe):
+    """The directories the project image provides, validated against its files."""
+    mounts = [PurePosixPath(m) for m in recipe.get('project_mounts', [])]
+    files = [PurePosixPath(i['path']) for i in recipe.get('file', []) if i['volume'] == 'Project']
+    for mount in mounts:
+        if mount.is_absolute() or '..' in mount.parts or not mount.parts or len(str(mount)) > 200:
+            raise ValueError(f'invalid project mount: {mount}')
+        if any(other != mount and other.is_relative_to(mount) for other in mounts):
+            raise ValueError(f'project mount contains another: {mount}')
+        if not any(file.is_relative_to(mount) and file != mount for file in files):
+            raise ValueError(f'project mount without files: {mount}')
+    for file in files:
+        if not any(file.is_relative_to(mount) for mount in mounts):
+            raise ValueError(f'project file outside the project mounts: {file}')
+    listing = ''.join(f'{mount}\n' for mount in mounts).encode()
+    if len(listing) > 4000:
+        raise ValueError('too many project mounts for the kernel to read')
+    return listing
+
+
 def overlay(path, volume, recipe, settings, originals):
     with tarfile.open(path, 'x') as tar:
         has_launchd_overrides = False
+        if volume == 'Project':
+            listing = project_mounts(recipe)
+            entry = tarfile.TarInfo(MOUNTS)
+            entry.mode, entry.size = 0o644, len(listing)
+            tar.addfile(entry, io.BytesIO(listing))
         for item in recipe.get('file', []):
             if item['volume'] not in UUID:
                 raise ValueError('invalid overlay volume')
@@ -131,6 +164,35 @@ ls -l Library/Apple System/Cryptexes
     job(tools, volume+'-verify', verify, [(p, False) for p, _ in disks], work/f'{volume}-verify.log')
 
 
+def project(tools, disk, tmp, recipe):
+    work = tmp.parent
+    archive = tmp / 'overlay.tar'
+    overlay(archive, 'Project', recipe, {}, {})
+    script = '''mount -t apfs -o readwrite /dev/vda /m
+cd /m
+/usr/bin/tar -xpf /dev/vdb
+cd /
+umount /m
+'''
+    disks = [(disk, True), (archive, False)]
+    job(tools, 'Project', ARCHIVE_OPTIONS + script, disks, work/'Project.log')
+    run([tools.apfsck(), disk])
+    verify = f'''mount -t apfs -o ro /dev/vda /m
+cd /m
+/usr/bin/tar -df /dev/vdb
+cat {MOUNTS}
+cd /
+umount /m
+'''
+    job(tools, 'Project-verify', verify, [(p, False) for p, _ in disks], work/'Project-verify.log')
+
+
+def project_size_mib(recipe):
+    """Room for the files with a third to spare for APFS metadata, and never below the smallest container mkapfs lays out well."""
+    content = sum((recipe['base'] / i['source']).stat().st_size for i in recipe.get('file', []) if i['volume'] == 'Project')
+    return max(64, (content * 4 // 3 >> 20) + 32)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('volume', choices=UUID)
@@ -149,21 +211,25 @@ def main():
         member, = (m for m in members if m['component'] == name and m['source'] == args.cache.name)
         file = args.cache / member.get('plain', member['file'])
         return file
-    os_image = image('OS')
+    os_image = None if vol == 'Project' else image('OS')
     recipe = tomllib.loads(args.recipe.read_text()) if args.recipe else {}
     if args.recipe:
         recipe['base'] = args.recipe.parent
     with tempfile.TemporaryDirectory(dir=work) as tmpdir:
         tmp = Path(tmpdir)
-        disk = tmp / ('systemos.img' if vol == 'SystemOS' else 'data.img')
-        empty(disk, (args.size_mib or (16384 if vol == 'SystemOS' else 2048)) << 20)
+        disk = tmp / {'SystemOS': 'systemos.img', 'Data': 'data.img', 'Project': 'project.img'}[vol]
+        default_mib = 16384 if vol == 'SystemOS' else project_size_mib(recipe) if vol == 'Project' else 2048
+        empty(disk, (args.size_mib or default_mib) << 20)
         run([tools.mkapfs(), '-L', vol, '-u', UUID[vol], disk])
         if vol == 'SystemOS':
             disks = [(disk, True), (image('Cryptex1,SystemOS'), False), (image('Cryptex1,AppOS'), False)]
             job(tools, 'cryptex', ARCHIVE_OPTIONS + (HERE/'system-cryptex.sh').read_text(), disks, work/'cryptex.log')
-        stage(tools, vol, disk, os_image, tmp, recipe)
-        if vol == 'Data':
-            packed = tmp / 'scratch-data.img'
+        if vol == 'Project':
+            project(tools, disk, tmp, recipe)
+        else:
+            stage(tools, vol, disk, os_image, tmp, recipe)
+        if vol != 'SystemOS':
+            packed = tmp / ('scratch-data.img' if vol == 'Data' else 'scratch-project.img')
             print(pack(disk, packed))
             packed.chmod(0o600)
             packed.replace(work / packed.name)

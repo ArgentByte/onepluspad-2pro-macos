@@ -35,6 +35,25 @@ def regions(blob):
     return logical, result
 
 
+def split(blob):
+    """The packed images that follow one another in a boot bundle's RAM disk field: the Data seed, then the project image if any."""
+    view = memoryview(blob)
+    images = []
+    while len(view):
+        if len(view) < 32 or view[:8] != b'DBRDISK1':
+            raise ValueError('Invalid packed RAM disk sequence')
+        count, = struct.unpack_from('<Q', view, 24)
+        if count > (len(view) - 32) // 16:
+            raise ValueError('Invalid packed RAM disk header')
+        span = 32 + 16 * count + sum(struct.unpack_from('<Q', view, 40 + 16 * i)[0] for i in range(count))
+        if span > len(view):
+            raise ValueError('Truncated packed RAM disk')
+        regions(bytes(view[:span]))
+        images.append(bytes(view[:span]))
+        view = view[span:]
+    return images
+
+
 PLAIN_HASH_LIMIT = 2 * 1024**3
 
 

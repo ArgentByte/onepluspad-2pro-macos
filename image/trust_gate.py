@@ -90,17 +90,25 @@ def root_windows(path):
     return result
 
 
-def scan(root_image, data_seed, work, scanner, root_inventory=None):
+def file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path else None
+
+
+def scan(root_image, data_seed, work, scanner, root_inventory=None, project_image=None):
     work = Path(work); work.mkdir(parents=True, exist_ok=True)
-    data = work / 'scan-data.img'
-    logical, extents = regions(Path(data_seed).read_bytes())
-    with data.open('wb') as f:
-        f.truncate(logical)
-        for offset, block in extents:
-            f.seek(offset); f.write(block)
+    packed = [('Data', data_seed)] + ([('Project', project_image)] if project_image else [])
+    unpacked = []
+    for name, source in packed:
+        target = work / f'scan-{name.lower()}.img'
+        logical, extents = regions(Path(source).read_bytes())
+        with target.open('wb') as f:
+            f.truncate(logical)
+            for offset, block in extents:
+                f.seek(offset); f.write(block)
+        unpacked.append(target)
     windows = [] if root_inventory else root_windows(root_image)
-    disks = [(root_image, False) for _ in windows] + [(data, False)]
-    labels = [name for name, _, _ in windows] + ['Data']
+    disks = [(root_image, False) for _ in windows] + [(p, False) for p in unpacked]
+    labels = [name for name, _, _ in windows] + [name for name, _ in packed]
     outputs = [work / (name + '.inventory') for name in labels]
     for p in outputs:
         with p.open('wb') as f:
@@ -123,7 +131,8 @@ def scan(root_image, data_seed, work, scanner, root_inventory=None):
                     timeout=1800, ranges={i: (off, size) for i, (_, off, size) in enumerate(windows)})
     finally:
         apfs_vm._binaries = original
-        data.unlink(missing_ok=True)
+        for target in unpacked:
+            target.unlink(missing_ok=True)
     records = [r for p in outputs for r in inventory_records(p)]
     if root_inventory:
         root = json.loads(Path(root_inventory).read_text())
@@ -134,8 +143,9 @@ def scan(root_image, data_seed, work, scanner, root_inventory=None):
     else:
         st = Path(root_image).stat()
         (work / 'root-inventory.json').write_text(json.dumps(dict(root_stat=[st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns],
-            records=[r for r in records if not r['path'].startswith('/image/Data/')]), indent=2) + '\n')
-    inventory = dict(root_stat=root_stat(root_image), seed_sha256=hashlib.sha256(Path(data_seed).read_bytes()).hexdigest(), records=records)
+            records=[r for r in records if not r['path'].startswith(('/image/Data/', '/image/Project/'))]), indent=2) + '\n')
+    inventory = dict(root_stat=root_stat(root_image), seed_sha256=file_sha256(data_seed), project_sha256=file_sha256(project_image),
+                     records=records)
     _, excluded = signable_records(records)
     (work / 'non-user-executable.json').write_text(json.dumps(excluded, indent=2) + '\n')
     (work / 'inventory.json').write_text(json.dumps(inventory, indent=2) + '\n')
@@ -227,19 +237,22 @@ def payload(path):
     return parts
 
 
-def gate(inventory, root_image, data_seed, images):
+def gate(inventory, root_image, data_seed, images, project_image=None):
     if inventory['root_stat'] != root_stat(root_image):
         raise ValueError('Root image changed after signing inventory')
     if inventory['seed_sha256'] != hashlib.sha256(Path(data_seed).read_bytes()).hexdigest():
         raise ValueError('Data seed changed after signing inventory')
+    if inventory.get('project_sha256') != file_sha256(project_image):
+        raise ValueError('Project image changed after signing inventory')
+    embedded = Path(data_seed).read_bytes() + (Path(project_image).read_bytes() if project_image else b'')
     records, excluded = signable_records(inventory['records'])
     if images:
         print(f"Inventory: {len(inventory['records'])} Mach-O slices; {len(excluded)} non-user-executable slices recorded separately")
     failed = []
     for image in images:
         parts = payload(image)
-        if hashlib.sha256(parts[2]).digest() != hashlib.sha256(Path(data_seed).read_bytes()).digest():
-            raise ValueError(f'{image}: embedded Data differs from scanned seed')
+        if parts[2] != embedded:
+            raise ValueError(f'{image}: embedded Data or project image differs from the scanned ones')
         hashes = trusted(parts[3])
         absent = [r for r in records if (r['cdhash'], r['hash_type']) not in hashes]
         for r in absent:
@@ -253,6 +266,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root-image', type=Path, required=True)
     p.add_argument('--data-seed', type=Path, required=True)
+    p.add_argument('--project-image', type=Path, help='packed project image carried after the Data seed')
     p.add_argument('--work', type=Path)
     p.add_argument('--scanner', type=Path)
     p.add_argument('--inventory', type=Path, help='reuse a scan bound to the unchanged root image and Data seed')
@@ -263,16 +277,16 @@ def main():
     a = p.parse_args()
     if a.inventory:
         inventory = json.loads(a.inventory.read_text())
-        gate(inventory, a.root_image, a.data_seed, [])
+        gate(inventory, a.root_image, a.data_seed, [], a.project_image)
     else:
         if not a.work or not a.scanner:
             p.error('scanning requires --work and --scanner')
-        inventory = scan(a.root_image, a.data_seed, a.work, a.scanner, a.root_inventory)
+        inventory = scan(a.root_image, a.data_seed, a.work, a.scanner, a.root_inventory, a.project_image)
     if a.write_trustcache:
         if not a.base_trustcache:
             p.error('--write-trustcache requires --base-trustcache')
         a.write_trustcache.write_bytes(make_trust(inventory['records'], a.base_trustcache.read_bytes()))
-    if a.boot_image and not gate(inventory, a.root_image, a.data_seed, a.boot_image):
+    if a.boot_image and not gate(inventory, a.root_image, a.data_seed, a.boot_image, a.project_image):
         raise SystemExit(1)
 
 if __name__ == '__main__':

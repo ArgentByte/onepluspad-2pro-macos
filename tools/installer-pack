@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Prepare a private installation bundle; the receiving host needs only Python and fastboot."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,18 @@ sys.path.insert(0, str(REPO / 'tools/installer'))
 from main import digest
 from sparse import encode, logical_size, MAGIC
 from layout import GIB, SECTOR, need, data_capacity_mib
+sys.path.insert(0, str(REPO / 'image'))
+from packed_ramdisk import split
+
+
+def project_identity(payload):
+    """SHA-256 of the project image BOOT.BIN carries behind its Data seed, or None for a bundle without one."""
+    with payload.open('rb') as stream:
+        kernel, tree, disks, _ = struct.unpack('<4I', stream.read(16))
+        stream.seek(1040 + kernel + tree)
+        images = split(stream.read(disks))
+    need(len(images) <= 2, 'BOOT.BIN carries more RAM disks than the Data seed and the project image')
+    return hashlib.sha256(images[1]).hexdigest() if len(images) == 2 else None
 
 
 def main():
@@ -92,6 +105,10 @@ def main():
     add('root', out / 'root.sparse', 'root.sparse')
     # Root identity is the raw disk's content digest, independent of sparse chunking.
     version = dict(version=args.version, root_sha256=root_hash, data_bytes=args.data_size_mib * 1024 ** 2)
+    # The project's components travel in BOOT.BIN; an update replaces them without touching the Data volume.
+    project = project_identity(args.payload)
+    if project:
+        version['project_sha256'] = project
     (out / 'VERSION').write_text(json.dumps(version, sort_keys=True) + '\n')
     add('version', out / 'VERSION', 'VERSION')
     image = out / 'esp.fat'

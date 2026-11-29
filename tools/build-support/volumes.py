@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the OS/SystemOS root container and packed APFS Data on Linux."""
+"""Build the OS/SystemOS root container, the packed APFS Data and the packed project image on Linux."""
 import errno
 import hashlib
 import os
@@ -108,9 +108,10 @@ def build(output, inputs, recipe, size):
         archive = inputs / (name + '-' + pin['commit'][:8] + '.tar.gz')
         if archive.is_file():
             env[pin['archive_env']] = str(archive)
-    for volume in ('Data', 'SystemOS'):
-        finished = ['systemos.img'] if volume == 'SystemOS' else ['data.img', 'scratch-data.img']
-        if all((work / name).is_file() for name in finished):
+    for volume in ('Data', 'SystemOS', 'Project'):
+        finished = {'SystemOS': ['systemos.img'], 'Data': ['data.img', 'scratch-data.img'],
+                    'Project': ['project.img', 'scratch-project.img']}[volume]
+        if all((work / name).is_file() for name in finished) or (volume == 'Project' and not recipe):
             continue
         env['APFS_GUEST_ROOT'] = str(prepare_guest(work, inputs, tools['guest']))
         command = [sys.executable, IMAGE / 'build_volumes.py', volume, cache, work]
@@ -126,3 +127,5 @@ def build(output, inputs, recipe, size):
         subprocess.run([sys.executable, IMAGE / 'apple_trust.py', cache, work / 'apple.trustcache'],
                        check=True, env=env)
     print(f'{work / "root.img"}\n{work / "scratch-data.img"}\n{work / "apple.trustcache"}')
+    if (work / 'scratch-project.img').is_file():
+        print(work / 'scratch-project.img')

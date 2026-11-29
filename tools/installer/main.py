@@ -385,9 +385,15 @@ class Installer:
         print('Installed VERSION: ' + text)
         print('Candidate VERSION: ' + self.manifest['version'])
         try:
-            return json.loads(text)
+            installed = json.loads(text)
         except json.JSONDecodeError:
             return None
+        if self.manifest.get('project_sha256'):
+            # BOOT.BIN carries the project's components with the kernel collection and the trust cache for them.
+            before = installed.get('project_sha256') if isinstance(installed, dict) else None
+            print('Project image: ' + (before or 'none (components in the Data volume; the image takes their place)') +
+                  ' -> ' + self.manifest['project_sha256'])
+        return installed
 
     def update(self):
         self.validate_bundle()

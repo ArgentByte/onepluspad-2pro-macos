@@ -90,6 +90,8 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
 
 两条命令都会先显示 ESP 上 `EFI/DARWIN/VERSION` 的已装版本和候选版本。第一条只预览；第二条授权执行。此处复用执行开关，但 **update 不擦 Android，不写 root 或 Data，不改 GPT**。只允许 root 内容标识和 Data 逻辑长度都一致的启动载荷更新；旧 ESP 没有可识别的 VERSION 时拒绝执行，不能猜测兼容性。
 
+项目自己的组件（图形插件、无线和蓝牙服务、相机应用、命令行工具、外设固件）装在 `BOOT.BIN` 里的只读项目映像中，和内核集合、信任缓存一起更换；Data 卷只放用户的数据和设置。启动时内核把映像里的目录以只读方式叠在同名目录上，只叠项目专属的目录（如 `/opt/erhai`、`/Library/GPUBundles`）和系统自己的 launchd 任务目录；`/Applications`、`/usr/local/bin`、`/Library/LaunchDaemons` 这类用户和其他软件要写的目录不叠，照常可写。项目的程序在 `/opt/erhai` 下，`/usr/local/bin` 里的命令和 `/Applications` 里的应用是指向它的符号链接，由映像里的服务在每次启动时核对。更早的安装留在这些目录里的项目文件，会在第一次启动时移到 `/private/var/db/erhai-relocated/`，不删除。所以更新只换 `BOOT.BIN`。`VERSION` 里的 `project_sha256` 是这份映像的标识，命令会显示更新前后的值。
+
 更新先把旧 `BOOT.BIN`、`VERSION` 及需要替换的 `boot_a` 备份到 `--work/update-backup/`，将新文件传入 RAM、核对后，再通过 USB 串口在专用 ESP 上写 `.NEW`、同步、重命名并卸载。保留 ESP 上的其他固件和校准文件。`boot_a` 仅在完整镜像哈希变化时用 fastboot 写入。更新后保留旧包和备份；升级系统根卷或改变 Data 容量不属于此命令。
 
 ## 6. 恢复 Android

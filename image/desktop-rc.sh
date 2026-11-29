@@ -6,4 +6,4 @@ dst=/Library/GPUBundles/NativeAdrenoMetal.bundle
 if [ -d "$src" ] && [ ! -f "$dst/Contents/MacOS/NativeAdrenoMetal" ]; then
     /usr/bin/ditto "$src" "$dst"
 fi
-exec /bin/sh /Library/Scripts/erhai-state.sh --watch --start-gpu </dev/null >/dev/console 2>&1
+exec /bin/sh /opt/erhai/libexec/erhai-state.sh --watch --start-gpu </dev/null >/dev/console 2>&1

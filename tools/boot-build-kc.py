@@ -139,6 +139,8 @@ def main():
                         help="write the payload separately for EFI/DARWIN/BOOT.BIN and package only shim + FD")
     parser.add_argument("--boot-args")
     parser.add_argument("--data-seed", type=Path)
+    parser.add_argument("--project-image", type=Path,
+                        help="packed project image; carried after the Data seed and mounted by the kernel (project-image=1)")
     parser.add_argument("--trust-cache", type=Path)
     parser.add_argument("--root-image", type=Path)
     parser.add_argument("--trust-inventory", type=Path)
@@ -146,6 +148,8 @@ def main():
     args = parser.parse_args()
     if args.data_seed and not (args.trust_inventory and args.root_image):
         parser.error("Data payloads require --root-image and --trust-inventory from final APFS bytes")
+    if args.project_image and not args.data_seed:
+        parser.error("--project-image follows the Data seed in the bundle; supply --data-seed")
     config_path = args.board_config.resolve()
     board = tomllib.loads(config_path.read_text())
     board_memory = runpy.run_path(str(ROOT / "tools/fw-prepare-diagnostic.py"))["board_memory"]
@@ -162,6 +166,8 @@ def main():
                               " offline-apfs-load=1 data-persist=0 rootauth=0 union-hide-lower=1")
         else:
             args.boot_args = BASE_ARGS + " piano-reset-after=60"
+    if args.project_image and "project-image=1" not in args.boot_args.split():
+        args.boot_args += " project-image=1"
     tools = runpy.run_path(str(ROOT / "tools/boot-build-diagnostics.py"))
     config = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())["erhai"]
     output = args.output.resolve()
@@ -199,6 +205,11 @@ def main():
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
         tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))
         fields = [path.read_bytes() if path else b"" for path in (args.kc, tree, args.data_seed, args.trust_cache)]
+        if args.project_image:
+            # The loader hands the seed field to the block driver whole; the driver finds the second packed disk behind the first.
+            fields[2] += args.project_image.read_bytes()
+            if len(fields[2]) > 256 * 1024 * 1024:
+                parser.error(f"Data seed and project image together ({len(fields[2])} bytes) exceed the 256 MiB RAM disk field")
         bundle = struct.pack("<4I1024s", *map(len, fields), command) + b"".join(fields)
         fd = args.fd.read_bytes()
         dtb = abl_dtb(args.dtb, work, args.abl_splash_region)
@@ -222,7 +233,7 @@ def main():
             sys.path.insert(0, str(ROOT / "image"))
             from trust_gate import gate
             inventory = json.loads(args.trust_inventory.read_text())
-            if not gate(inventory, args.root_image, args.data_seed, [payload_path]):
+            if not gate(inventory, args.root_image, args.data_seed, [payload_path], args.project_image):
                 raise SystemExit("Final Mach-O trust coverage failed")
         if args.esp_bundle:
             destination = args.esp_bundle.resolve()

@@ -26,6 +26,7 @@
 #include "DirectDisk.h"
 #include "VolatileDisk.h"
 #include "VolatilePool.h"
+#include "ProjectDisk.h"
 #include <IOKit/storage/IOStorage.h>
 #include "PowerHold.h"
 #include "../block-io/BlockIOQueue.h"
@@ -463,6 +464,20 @@ public:
     if(ready){*base=(sparse.pages||isBig)?0:reinterpret_cast<uint64_t>(memory);*bytes=capacity*512;memcpy(hash,seedHash,32);}
     IOLockUnlock(gate);return ready;
   }
+  // The project image's disk (NativeProjectDisk below): attached in start(), registered with the Data disk's publish thread.
+  IOService *projectDisk = nullptr;
+  void publishProject() {
+    if (!projectDisk) return;
+    projectDisk->registerService();
+    projectDisk->release();
+    projectDisk = nullptr;
+  }
+  void dropProject(IOService *provider) {
+    if (!projectDisk) return;
+    projectDisk->detach(provider);
+    projectDisk->release();
+    projectDisk = nullptr;
+  }
   bool start(IOService *) override;
   void stop(IOService *) override;
   void free() override;
@@ -502,6 +517,79 @@ public:
 };
 OSDefineMetaClassAndStructors(NativeRamBlock, IOBlockStorageDevice)
 
+// The project image's disk (ProjectDisk.h): read-only, a sibling of the Data disk under the same provider. APFS finds its volume by
+// UUID like any other; the kernel mounts it before launchd starts.
+volatile uint64_t native_project_disk_bytes = 0;
+volatile uint64_t native_project_disk_reads = 0;
+class NativeProjectDisk : public IOBlockStorageDevice {
+  OSDeclareDefaultStructors(NativeProjectDisk)
+  PackedView view;
+public:
+  bool open(const uint8_t *image, uint64_t bytes) {
+    struct Ops { void *allocate(uint64_t n) { return IOMallocZero(n); } } ops;
+    return packedViewOpen(view, image, bytes, ops);
+  }
+  void free() override {
+    if (view.data) IOFree(view.data, (view.count ? view.count : 1) * sizeof(uint64_t));
+    view = {};
+    IOBlockStorageDevice::free();
+  }
+  IOReturn doEjectMedia() override { return kIOReturnUnsupported; }
+  IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
+  UInt32 doGetFormatCapacities(UInt64 *, UInt32) const override { return 0; }
+  char *getVendorString() override { return const_cast<char *>("Native"); }
+  char *getProductString() override { return const_cast<char *>("Project Image"); }
+  char *getRevisionString() override { return const_cast<char *>("1.0"); }
+  char *getAdditionalDeviceInfoString() override { return const_cast<char *>("read-only image from the boot bundle"); }
+  IOReturn reportBlockSize(UInt64 *value) override { *value = 512; return kIOReturnSuccess; }
+  IOReturn reportEjectability(bool *value) override { *value = false; return kIOReturnSuccess; }
+  IOReturn reportMaxValidBlock(UInt64 *value) override { *value = view.bytes / 512 - 1; return kIOReturnSuccess; }
+  IOReturn reportMediaState(bool *present, bool *changed) override {
+    *present = true; if (changed) *changed = false; return kIOReturnSuccess;
+  }
+  IOReturn reportRemovability(bool *value) override { *value = false; return kIOReturnSuccess; }
+  IOReturn reportWriteProtection(bool *value) override { *value = true; return kIOReturnSuccess; }
+  IOReturn doSynchronizeCache() override { return kIOReturnSuccess; }
+  IOReturn doSynchronize(UInt64, UInt64, IOOptionBits) override { return kIOReturnSuccess; }
+  IOReturn getWriteCacheState(bool *value) override { *value = false; return kIOReturnSuccess; }
+  IOReturn setWriteCacheState(bool) override { return kIOReturnUnsupported; }
+  IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 count, IOStorageAttributes *,
+      IOStorageCompletion *completion) override {
+    const uint64_t blocks = view.bytes / 512;
+    if (!buffer || !completion || !completion->action || !count || block >= blocks || count > blocks - block ||
+        buffer->getLength() < count * 512) return kIOReturnBadArgument;
+    if (buffer->getDirection() != kIODirectionIn) return kIOReturnNotWritable;
+    struct Ops {
+      IOMemoryDescriptor *buffer;
+      uint64_t copy(uint64_t at, const void *p, uint64_t n) { return buffer->writeBytes(at, p, n); }
+    } ops = {buffer};
+    const uint64_t done = packedViewRead(view, block * 512, count * 512, ops);
+    __atomic_fetch_add(&native_project_disk_reads, 1, __ATOMIC_RELAXED);
+    IOStorage::complete(completion, done == count * 512 ? kIOReturnSuccess : kIOReturnIOError, done);
+    return kIOReturnSuccess;
+  }
+};
+OSDefineMetaClassAndStructors(NativeProjectDisk, IOBlockStorageDevice)
+
+// The attached and started disk, not yet registered; nullptr (and a log line) when the bytes are no packed disk.
+static IOService *prepareProjectDisk(IOService *provider, const uint8_t *image, uint64_t bytes)
+{
+  NativeProjectDisk *disk = OSTypeAlloc(NativeProjectDisk);
+  bool attached = false;
+  if (disk && disk->init(nullptr) && disk->open(image, bytes) && (attached = disk->attach(provider)) && disk->start(provider)) {
+    uint64_t last = 0;
+    disk->reportMaxValidBlock(&last);
+    native_project_disk_bytes = (last + 1) * 512;
+    IOLog("NativeRamBlock: project image: %llu bytes packed, a read-only disk of %llu MiB\n", bytes, (last + 1) >> 11);
+    return disk;
+  }
+  IOLog("NativeRamBlock: project image: %llu bytes after the Data seed are not a packed disk or could not be attached; "
+        "the system runs without it\n", bytes);
+  if (attached) disk->detach(provider);
+  if (disk) disk->release();
+  return nullptr;
+}
+
 #include <kern/thread.h>
 extern "C" int native_ufs_store_ready(void);   // NativeUfs
 // UniXNU-piano (UPSTREAM): publish once IOResources has matched IOBSD
@@ -516,6 +604,7 @@ static void publishWhenBSDMatched(void *argument, wait_result_t)
     if (IOService *resources = IOService::waitForMatchingService(matching)) resources->release();
     matching->release();
   }
+  ram->publishProject();   // before the wait for the Data store: the image does not depend on it
   // UniXNU-piano: the store is part of NativeUfs's root layout: wait for it (60 s at most), open the store, then publish the disk,
   // so APFS never reads Data before its changed pages are attached.
   if (native_ufs_store_mode()) {
@@ -558,6 +647,13 @@ bool NativeRamBlock::start(IOService *provider)
       physical < gPhysBase || bytes > gPhysSize || physical - gPhysBase > gPhysSize - bytes) return false;
   memory = reinterpret_cast<uint8_t *>(ml_static_ptovirt(physical));
   if (!memory || !(gate = IOLockAlloc())) return false;
+  // The field holds the Data seed and, after it, the project image when the bundle has one (ProjectDisk.h).
+  const uint8_t *projectImage=nullptr;uint64_t projectBytes=0;
+  if(packedInput){
+    uint64_t span=0;
+    if(!ramPackedSpan(memory,bytes,&span))return false;
+    projectImage=memory+span;projectBytes=bytes-span;bytes=span;
+  }
   uint64_t logical=bytes;
   if(packedInput){
     if(!ramPackedLayout(memory,bytes,&logical))return false;
@@ -598,9 +694,11 @@ bool NativeRamBlock::start(IOService *provider)
   if (!io.start(4, "NativeRamBlock.IO")) return false;
   online = true;
   native_ram_block_ready = 1;
+  if(projectBytes)projectDisk=prepareProjectDisk(provider,projectImage,projectBytes);
   retain();
   thread_t thread;
   if (kernel_thread_start(publishWhenBSDMatched, this, &thread) != KERN_SUCCESS) {
+    dropProject(provider);
     online = false;
     native_ram_block_ready = 0;
     io.stop();
