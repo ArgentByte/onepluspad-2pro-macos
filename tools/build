@@ -827,6 +827,11 @@ def turnip_sources(output, inputs):
     patches = sorted((REPO / 'userland/turnip/patches').glob('*.patch'))
     for patch in patches:
         run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
+    # Turnip keys its pipeline cache on the build id: derive it from what is compiled, so another driver never takes this one's cache.
+    build_id = hashlib.sha256(PIN['mesa']['commit'].encode())
+    for patch in patches:
+        build_id.update(patch.read_bytes())
+    (directory / 'build-id').write_text(build_id.hexdigest()[:40] + '\n')
     abi = directory / 'abi'
     abi.mkdir()
     versioned = abi / 'NativeAdrenoABI.v2.h'

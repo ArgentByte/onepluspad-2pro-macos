@@ -29,7 +29,8 @@ options = ('gallium-drivers= vulkan-drivers=freedreno freedreno-kmds=darwin plat
 if not (BUILD / 'build.ninja').exists():
     subprocess.run(['meson', 'setup', '--wrap-mode=nodownload', BUILD, ROOT / 'mesa', '--cross-file', cross,
                     *['-D' + o for o in options], '-Dtu-darwin-abi-dir=' + str(ROOT / 'abi'),
-                    '-Dtu-builtin-source-id=' + '0' * 64, '-Dtu-build-id=' + '1' * 40], check=True)
+                    '-Dtu-builtin-source-id=' + '0' * 64, '-Dtu-build-id=' + (ROOT / 'build-id').read_text().strip()],
+                   check=True)
 product = Path('src/freedreno/vulkan/libvulkan_freedreno.dylib')
 subprocess.run(['ninja', '-C', BUILD, '-j' + os.environ.get('JOBS', '8'), product], check=True)
 result = ROOT / product.name
