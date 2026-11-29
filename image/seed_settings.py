@@ -15,6 +15,10 @@ USERS = 'private/var/db/dslocal/nodes/Default/users'
 STAFF = 'private/var/db/dslocal/nodes/Default/groups/staff.plist'
 ADMIN = 'private/var/db/dslocal/nodes/Default/groups/admin.plist'
 SETUP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
+# The same relative path holds the system-wide and each account's global preferences.
+GLOBAL = 'Library/Preferences/.GlobalPreferences.plist'
+HITOOLBOX = 'Library/Preferences/com.apple.HIToolbox.plist'
+TEMPLATE = 'Library/User Template'
 # loginwindow keeps the password delay after display sleep or the screen saver as the keybag grace
 # period. Without a keybag (no Secure Enclave here) it derives the delay from com.apple.screensaver
 # askForPassword/askForPasswordDelay only while its oneTimeSSMigrationComplete default reads false,
@@ -40,6 +44,53 @@ DESKTOP_DISABLED = (
     'com.apple.msrpc.wkssvc', 'com.apple.msrpc.netlogon', 'com.apple.msrpc.srvsvc',
     'com.apple.msrpc.echosvc', 'com.apple.msrpc.lsarpc', 'com.apple.msrpc.mdssvc',
 )
+
+
+# Setup Assistant asks for the language first. Skipping it, the seed applies the recipe's language
+# (default Simplified Chinese) where the assistant leaves it: AppleLanguages and AppleLocale in the
+# system-wide domain, which the login window and accounts without their own value read, and in the
+# account's domain; the account's home comes from the matching localized user template.
+LANGUAGE = 'zh-Hans'
+LOCALES = {'zh-Hans': 'zh_CN', 'en': 'en_US'}
+# Localized user templates that still carry pre-ISO folder names.
+LEGACY_TEMPLATES = {'en': 'English', 'ja': 'Japanese', 'fr': 'French', 'de': 'German',
+                    'es': 'Spanish', 'it': 'Italian', 'nl': 'Dutch'}
+# Input method modes enabled beside the ABC layout, which stays selected. The switching keys stay
+# the ones the localized template and the input method define.
+INPUT_MODES = {'zh-Hans': ('com.apple.inputmethod.SCIM', 'com.apple.inputmethod.SCIM.ITABC')}
+ABC = {'InputSourceKind': 'Keyboard Layout', 'KeyboardLayout ID': 252, 'KeyboardLayout Name': 'ABC'}
+
+
+def skips_setup(settings):
+    return settings.get('skip_setup', bool(settings.get('user')))
+
+
+def localization(settings):
+    """AppleLanguages, AppleLocale and the user template folders to try, for the recipe's language."""
+    language = settings.get('language', LANGUAGE)
+    locale = settings.get('locale', LOCALES.get(language, ''))
+    parts = re.fullmatch(r'[a-z]{2,3}(?:[-_][A-Z][a-z]{3})?_([A-Z]{2})', locale)
+    if not re.fullmatch(r'[a-z]{2,3}(?:-[A-Z][a-z]{3})?', language) or not parts:
+        raise ValueError(f'set language and locale, as in zh-Hans and zh_CN (got {language!r}, {locale!r})')
+    base, region = language.split('-')[0], parts[1]
+    languages = [f'{language}-{region}'] + ([] if base == 'en' else [f'en-{region}'])
+    templates = [f'{locale}.lproj', f'{base}.lproj', f'{LEGACY_TEMPLATES.get(base, base)}.lproj']
+    return languages, locale, list(dict.fromkeys(templates))
+
+
+def user_templates(settings):
+    """Localized user template folders for the seeded home, first present wins; English.lproj after them."""
+    return localization(settings)[2] if skips_setup(settings) else []
+
+
+def input_sources(language):
+    if language not in INPUT_MODES:
+        return None
+    bundle, mode = INPUT_MODES[language]
+    enabled = [ABC, {'Bundle ID': bundle, 'InputSourceKind': 'Keyboard Input Method'},
+               {'Bundle ID': bundle, 'Input Mode': mode, 'InputSourceKind': 'Input Mode'}]
+    return {'AppleEnabledInputSources': enabled, 'AppleSelectedInputSources': [ABC],
+            'AppleCurrentKeyboardLayoutInputSourceID': 'com.apple.keylayout.ABC'}
 
 
 def forced(domain, values):
@@ -95,8 +146,10 @@ def files(settings, originals):
             'ProgramArguments': ['/bin/sh', '/' + script, *OFFLINE_SERVICES],
             'StandardErrorPath': '/dev/console',
         })
-    if settings.get('skip_setup', bool(settings.get('user'))):
+    if skips_setup(settings):
         yield 'private/var/db/.AppleSetupDone', b'', 0o644, 0, 0
+        languages, locale, templates = localization(settings)
+        yield updated(GLOBAL, {'AppleLanguages': languages, 'AppleLocale': locale})
         board = tomllib.loads((Path(__file__).resolve().parents[1] / 'boards/erhai/board.toml').read_text())
         yield updated('Library/Preferences/com.apple.keyboardtype.plist',
                       {'keyboardtype': dict(board['desktop']['keyboard_types'])})
@@ -139,8 +192,18 @@ def files(settings, originals):
                 if member not in members.setdefault(key, []):
                     members[key].append(member)
             yield updated(group, members, 0o600)
-    if settings.get('skip_setup', True):
+    if skips_setup(settings):
         yield home + '/.skipbuddy', b'', 0o600, uid, 20
+        languages, locale, templates = localization(settings)
+        # The home starts from the first localized template present (data-template.sh): keep its values.
+        copied = next((originals[p] for p in (f'{TEMPLATE}/{t}/{GLOBAL}' for t in templates + ['English.lproj'])
+                       if p in originals), None)
+        values = plistlib.loads(copied) if copied else {}
+        values.update(AppleLanguages=languages, AppleLocale=locale)
+        yield f'{home}/{GLOBAL}', plistlib.dumps(values, fmt=plistlib.FMT_BINARY), 0o600, uid, 20
+        sources = input_sources(settings.get('language', LANGUAGE))
+        if sources:
+            yield f'{home}/{HITOOLBOX}', plistlib.dumps(sources, fmt=plistlib.FMT_BINARY), 0o600, uid, 20
     # Wallpaper, screen saver and lock delay stay macOS's defaults.
     yield from keybag_grace()
     if settings.get('auto_login'):

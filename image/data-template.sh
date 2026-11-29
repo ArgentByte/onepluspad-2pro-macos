@@ -37,7 +37,12 @@ fi
 if test -n "$SEED_USER"; then
     home="Users/$SEED_USER"
     mkdir -p "$home/Library/Preferences"
-    for part in Non_localized English.lproj; do
+    # Apple's localized user template for the seeded language; English.lproj when there is none.
+    localized=English.lproj
+    for part in ${SEED_TEMPLATES:-}; do
+        if test -d "$template/Library/User Template/$part"; then localized=$part; break; fi
+    done
+    for part in Non_localized "$localized"; do
         source="$template/Library/User Template/$part"
         if test -d "$source"; then
             /usr/bin/tar -C "$source" -cpf - . | /usr/bin/tar -C "$home" -xpf -

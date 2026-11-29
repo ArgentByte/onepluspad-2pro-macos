@@ -3,10 +3,12 @@
 
 Use a separate work directory for each concurrent invocation. An optional TOML recipe
 has a [settings] table (user, password, auto_login, accessibility_keyboard,
-disable_fskitd, skip_setup), plus [[file]] entries with volume ("Data", "SystemOS" or "Project"),
-source (regular file, relative to the recipe), path (volume-relative), optional uid,
+disable_fskitd, skip_setup, language, locale), plus [[file]] entries with volume ("Data",
+"SystemOS" or "Project"), source (regular file, relative to the recipe), path (volume-relative), optional uid,
 gid and mode (integer). FSKit uses the system default unless disable_fskitd is
-explicitly true. Keep recipes containing credentials private.
+explicitly true. With Setup Assistant skipped, language (default "zh-Hans") and locale
+(default "zh_CN" for it, "en_US" for "en"; required for other languages) set the system's and the
+account's language and region. Keep recipes containing credentials private.
 
 The project image holds the project's own components. The boot bundle carries it, and at boot
 each directory listed in the recipe's project_mounts is shown read-only over the directory of
@@ -108,7 +110,7 @@ def original_settings(tools, os_image, tmp):
     script = f'''mount -t apfs -o ro /dev/vda /m
 cd /m/System/Library/Templates/Data
 set --
-for path in {sources}; do
+for path in {sources} {q(seed.TEMPLATE)}/*/{q(seed.GLOBAL)}; do
     if test -e "$path"; then set -- "$@" "$path"; fi
 done
 test "$#" -gt 0
@@ -130,7 +132,8 @@ def stage(tools, volume, disk, os_image, tmp, recipe):
     scriptfile = 'system-template.sh' if volume == 'SystemOS' else 'data-template.sh'
     script = (HERE / scriptfile).read_text()
     if volume == 'Data':
-        script = 'SEED_USER=' + q(settings.get('user', '')) + '\n' + script
+        script = ('SEED_USER=' + q(settings.get('user', '')) + '\nSEED_TEMPLATES='
+                  + q(' '.join(seed.user_templates(settings))) + '\n' + script)
         if settings.get('auto_login'):
             board = tomllib.loads((HERE.parent / 'boards/erhai/board.toml').read_text())
             root_uuid = board['payload']['adt']['root_match_volume_uuid']

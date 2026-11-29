@@ -42,6 +42,7 @@ Only what had to change:
 | Setting | Here | Why |
 | --- | --- | --- |
 | Setup Assistant, Keyboard Setup Assistant | Skipped | So the tablet is usable straight after installation |
+| Language, input sources | Simplified Chinese, with Pinyin – Simplified added (ABC stays selected) | Setup Assistant, where you would pick a language, is skipped, so Chinese is the default; change it in System Settings → General → Language & Region and Keyboard → Text Input |
 | Automatic login as `erhai`, administrator | On | Same as above |
 | SecureToken for the account | Not enabled | The tablet has no Apple security chip; with it enabled the password cannot be changed |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
