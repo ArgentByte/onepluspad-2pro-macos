@@ -1143,7 +1143,10 @@ def main():
         return
     if args.target == 'boot':
         kernel_stamp = output / 'builder/out/k27/kernel.inputs.sha256'
-        if not kernel_stamp.is_file() or kernel_stamp.read_text() != kernel_version():
+        if not (output / 'builder/out/k27/kernel.macho').is_file():
+            # A fresh output has no kernel to update yet: build it from scratch first.
+            run(sys.executable, __file__, 'kernel', '--inputs', inputs, '--output', output)
+        elif not kernel_stamp.is_file() or kernel_stamp.read_text() != kernel_version():
             update_kernel(output, inputs)
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
         stamp = (output / name).with_suffix('.storage-version')
@@ -1228,6 +1231,7 @@ def main():
 
     image = container_image(inputs, downloads)
     in_container(output, image, 'kernel.py')
+    (xnu.parent / 'kernel.inputs.sha256').write_text(kernel_version())
     print(kernel)
     if args.target == 'collection':
         collection(output, inputs, args.persistent_data)
