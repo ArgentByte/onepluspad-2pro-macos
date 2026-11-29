@@ -97,7 +97,9 @@ Native build inputs
   (patches/mesa-macos; lateautumn233) and lenzhang/UniXNU-xiaomipad8pro
   2438556c77c90c22c7b76e57eb8b40c44b35f1af (tooling/metal/turnip-a830/mesa;
   Leo Zhang), rebased onto that Mesa commit, followed by this project's own
-  patches. Each patch names its origin, authors and what the rebase changed.
+  patches, then four later darwin fixes from Droid-VM/UniXNU
+  8789b8d36e85a3fe543446b911ef338598319ebf (patches/mesa; HuJK). Each patch
+  names its origin, authors and what the rebase changed.
 
   Graphics linking uses the Apple Command Line Tools package locally with
   Darling e947f0d5a3c6bba27e3631d9bf0da2a9840e6894, using the pinned builder's
