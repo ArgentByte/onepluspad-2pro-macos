@@ -1,11 +1,14 @@
 SPDX-License-Identifier: MIT
+Against Mesa 6faf5977d56fb4d7b859a6047590e30b2573f811 with the patches before it in this series.
 
 One kernel connection for every VkDevice of a process: counted, with one GPU address set and a per-device fault baseline,
 so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's device line) keeps working.
 
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+index 2f693d4..e7402b9 100644
 --- a/src/freedreno/vulkan/tu_knl_darwin.cc
 +++ b/src/freedreno/vulkan/tu_knl_darwin.cc
-@@ -45,10 +45,13 @@
+@@ -45,10 +45,13 @@ static_assert(NativeAdrenoAbiMaxBuffers == 128, "Native Adreno submit limit");
  #define DW_TUNNEL_MAGIC 0x4e544e4cu
  
  /* One GPU per process: the kernel service has a single connection slot, so the connection and the fence bookkeeping are
@@ -20,7 +23,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     pthread_mutex_t lock;
     /* Fences of the submissions still possibly in flight, oldest first (the kernel keeps at most eight jobs). */
     uint32_t inflight[8];
-@@ -120,6 +123,13 @@
+@@ -120,6 +123,13 @@ struct darwin_va {
     uint64_t holes, allocs, frees, merges;
     uint64_t used;   /* bytes handed out */
  };
@@ -34,7 +37,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
  
  struct darwin_retire_state {
     pthread_mutex_t lock;
-@@ -133,7 +143,6 @@
+@@ -133,7 +143,6 @@ struct darwin_retire_state {
     uint64_t small_bytes;   /* of cache_bytes, those of BOs in the small budget */
     uint32_t pressure_seen;
     struct darwin_bo_cache_stats cache_stats;
@@ -42,7 +45,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     /* 0009: the idle trim's one-shot timer (on a serial queue of its own; armed under `lock`) and its device. */
     dispatch_queue_t trim_queue;
     dispatch_source_t trim_timer;
-@@ -158,7 +167,7 @@
+@@ -158,7 +167,7 @@ tu_darwin_bo_cache_stats(uint64_t out[8])
     out[4] = retire->cache_stats.flushes;
     out[5] = retire->cache_bytes;
     out[6] = retire->cache_stats.bytes_peak;
@@ -51,7 +54,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     pthread_mutex_unlock(&retire->lock);
  }
  
-@@ -278,6 +287,8 @@
+@@ -278,6 +287,8 @@ dw_open_connection(struct tu_instance *instance)
     return VK_SUCCESS;
  }
  
@@ -60,7 +63,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
  static void
  dw_close_connection(void)
  {
-@@ -285,9 +296,47 @@
+@@ -285,9 +296,47 @@ dw_close_connection(void)
        IOServiceClose(dw.conn);
        dw.conn = 0;
        dw.open = false;
@@ -108,7 +111,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
  static VkResult
  dw_status_to_vk(struct tu_device *dev, kern_return_t kr, const char *what)
  {
-@@ -517,11 +566,11 @@
+@@ -517,11 +566,11 @@ static VkResult
  darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t client_iova,
                       enum tu_bo_alloc_flags flags, uint64_t *iova)
  {
@@ -123,7 +126,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
        va->seeded = true;
        darwin_va_add(va, dev->physical_device->va_start, dev->physical_device->va_size);
     }
-@@ -530,7 +579,7 @@
+@@ -530,7 +579,7 @@ darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t client_iova,
           if (darwin_va_alloc_at(va, client_iova, size))
              *iova = client_iova;
           else {
@@ -132,7 +135,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
              return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
           }
        } else {
-@@ -542,7 +591,7 @@
+@@ -542,7 +591,7 @@ darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t client_iova,
     /* An address range is what this device runs out of without the kernel refusing anything (the virtio GPU gives each context a
      * slice of the host GPU's address space, 2 GiB): say so, with what the range holds, so a lost device is traced to it. */
     const uint64_t used = va->used, holes = va->holes;
@@ -141,7 +144,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     /* The first of these and then every 10th, 100th, ... (a full window refuses every allocation after it). */
     static uint64_t refusals;
     const uint64_t refused = *iova ? 0 : p_atomic_inc_return(&refusals);
-@@ -559,10 +608,9 @@
+@@ -559,10 +608,9 @@ darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t client_iova,
  static void
  darwin_free_iova(struct tu_device *dev, uint64_t iova, uint64_t size)
  {
@@ -155,7 +158,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
  }
  
  /* Hands the CPU lease, the kernel allocation and the GPU range of a BO back. VK_NOT_READY: the kernel still holds it (retry later);
-@@ -650,7 +698,7 @@
+@@ -650,7 +698,7 @@ darwin_cache_log(struct darwin_retire_state *retire)
             (unsigned long long)st->lookups, (unsigned long long)st->hits, (unsigned long long)(st->hits * 100 / st->lookups),
             (unsigned long long)(st->hits * 1000 / st->lookups % 10), (unsigned long long)retire->cache_count,
             (unsigned long long)(retire->cache_bytes >> 20), (unsigned long long)st->evictions, (unsigned long long)st->flushes,
@@ -164,7 +167,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     fprintf(stderr, "NativeAdreno BO cache: of BOs up to 1 MiB %llu allocations, %llu reused, %llu KiB cached now, %llu evicted\n",
             (unsigned long long)st->small_lookups, (unsigned long long)st->small_hits, (unsigned long long)(retire->small_bytes >> 10),
             (unsigned long long)st->small_evictions);
-@@ -1792,12 +1840,16 @@
+@@ -1792,12 +1840,16 @@ static VkResult
  darwin_device_init(struct tu_device *dev)
  {
     dev->fd = -1;
@@ -187,7 +190,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     /* This connection may sit in another slot than the probe's, with another GPU window (the probe's slot still going away, another
      * process opening in between): the kernel refuses every BoMap outside the window GetDeviceInfo just gave this connection
      * (BadArgument), so the device's addresses come from that window, not the probe's. The VA heap is seeded at the first allocation. */
-@@ -1822,12 +1874,12 @@
+@@ -1822,12 +1874,12 @@ darwin_device_init(struct tu_device *dev)
     struct darwin_retire_state *retire = (struct darwin_retire_state *)
        vk_zalloc(&dev->vk.alloc, sizeof(*retire), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
     if (!retire) {
@@ -202,7 +205,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
        return vk_error(dev, VK_ERROR_INITIALIZATION_FAILED);
     }
     dev->darwin_retire = retire;
-@@ -1873,6 +1925,27 @@
+@@ -1873,6 +1925,27 @@ darwin_trim_stop(struct darwin_retire_state *retire)
     retire->trim_timer = NULL;
  }
  
@@ -230,7 +233,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
  static void
  darwin_device_finish(struct tu_device *dev)
  {
-@@ -1883,8 +1956,14 @@
+@@ -1883,8 +1956,14 @@ darwin_device_finish(struct tu_device *dev)
           dispatch_release(retire->trim_queue);
        retire->trim_queue = NULL;
     }
@@ -247,7 +250,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     if (retire) {
        /* Some CreateDevice failure paths already destroyed the VMA heap/mutex.
         * Never return ranges here: they are either gone or about to be destroyed. */
-@@ -1894,9 +1973,8 @@
+@@ -1894,9 +1973,8 @@ darwin_device_finish(struct tu_device *dev)
                     retire->count, (unsigned long long)retire->pressure_waits);
        if (retire->cache_stats.lookups)
           darwin_cache_log(retire);
@@ -259,7 +262,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
        pthread_mutex_destroy(&retire->lock);
        free(retire->entries);
        free(retire->cache);
-@@ -2007,7 +2085,9 @@
+@@ -2007,7 +2085,9 @@ tu_knl_darwin_load(struct tu_instance *instance)
        return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED, "I can't KHR_display");
     }
  
@@ -270,7 +273,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
     if (result != VK_SUCCESS) {
        if (result != VK_ERROR_INCOMPATIBLE_DRIVER)
           mesa_loge("NativeAdreno: could not open the kernel client (%d)", result);
-@@ -2017,7 +2097,7 @@
+@@ -2017,7 +2097,7 @@ tu_knl_darwin_load(struct tu_instance *instance)
     struct tu_physical_device *device = (struct tu_physical_device *)
        vk_zalloc(&instance->vk.alloc, sizeof(*device), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
     if (!device) {
@@ -279,7 +282,7 @@ so a runtime that makes the next VkDevice after a GPU recovery (metal2vulkan's d
        return vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
     }
  
-@@ -2079,7 +2159,7 @@
+@@ -2079,7 +2159,7 @@ tu_knl_darwin_load(struct tu_instance *instance)
  
     result = tu_physical_device_init(device, instance);
     /* The enumeration probe only needed the facts; the device takes the slot again in device_init. */

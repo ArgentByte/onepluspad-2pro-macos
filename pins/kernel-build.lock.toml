@@ -98,14 +98,9 @@ __PLK_LLVM_COV = 0x5b14000
 __PLK_LINKEDIT = 0x5b18000
 __LINKINFO = 0x5d3c000
 
-[turnip_recipe]
-url = "https://github.com/Droid-VM/UniXNU.git"
-commit = "527b8b7a31192df14b96d10a70c339845ed2cd12"
-
-[turnip_recipe_archive]
-url = "https://codeload.github.com/Droid-VM/UniXNU/tar.gz/527b8b7a31192df14b96d10a70c339845ed2cd12"
-filename = "UniXNU-527b8b7.tar.gz"
-sha256 = "b9a43fcaa516a0310650136bcb1c836d023e710d8638e7330d7f2872f75adf7b"
+[mesa]
+url = "https://gitlab.freedesktop.org/mesa/mesa.git"
+commit = "6faf5977d56fb4d7b859a6047590e30b2573f811"
 
 [darling]
 image = "gunyahvm-macos-appleclang:20260608"

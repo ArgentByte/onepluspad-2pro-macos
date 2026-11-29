@@ -1,22 +1,37 @@
 SPDX-License-Identifier: MIT
-Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415e with the native A830 patch series
+Against Mesa 6faf5977d56fb4d7b859a6047590e30b2573f811 with the patches before it in this series.
 
+diff --git a/src/freedreno/vulkan/meson.build b/src/freedreno/vulkan/meson.build
+index b8eab6e..a5f3d2b 100644
+--- a/src/freedreno/vulkan/meson.build
++++ b/src/freedreno/vulkan/meson.build
+@@ -139,7 +139,7 @@ endif
+ 
+ if freedreno_kmds.contains('darwin')
+   tu_flags += '-DTU_HAS_DARWIN'
+-  libtu_files += files('tu_knl_darwin.cc', 'tu_knl_darwin_virtgpu.cc', 'tu_builtin_cache.cc')
++  libtu_files += files('tu_knl_darwin.cc', 'tu_builtin_cache.cc')
+   tu_flags += '-DTU_BUILTIN_SOURCE_ID="' + get_option('tu-builtin-source-id') + '"'
+   if get_option('tu-builtin-pack-header') != ''
+     tu_flags += '-DTU_BUILTIN_PACK_HEADER="' + get_option('tu-builtin-pack-header') + '"'
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+index 93122f8..2f693d4 100644
 --- a/src/freedreno/vulkan/tu_knl_darwin.cc
 +++ b/src/freedreno/vulkan/tu_knl_darwin.cc
 @@ -19,7 +19,11 @@
  #include <notify.h>
  
  #include "NativeAdrenoABI.h"
+-#include "tu_knl_darwin_virtgpu.h"
 +static_assert(NativeAdrenoAbiVersion == 2, "Native Adreno wire ABI v2 required");
 +static_assert(sizeof(NativeAdrenoAbiParams) == 24, "Native Adreno params layout");
 +static_assert(sizeof(NativeAdrenoAbiWaitFence) == 16, "Native Adreno fence layout");
 +static_assert(NativeAdrenoAbiMaxBuffers == 128, "Native Adreno submit limit");
--#include "tu_knl_darwin_virtgpu.h"
 +
  
  #include "util/os_time.h"
  #include "util/u_atomic.h"
-@@ -53,10 +53,10 @@
+@@ -53,10 +57,10 @@ static struct {
      * service with open type 0x4147, and the sandbox profile decides which external-method selector numbers are admitted, so every ABI
      * method travels as {magic, method, payload} through one admitted selector (the same tunnel the plugin's own test uses). Direct
      * selectors (selector = ABI method) stay available for an unrestricted process that opens NativeAdrenoGpuPublished. */
@@ -30,7 +45,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
     uint32_t last_fence;
     NativeAdrenoAbiDeviceInfo info;
     NativeAdrenoAbiParams params;
-@@ -227,17 +227,7 @@
+@@ -227,17 +231,7 @@ dw_call_native(uint32_t method, const void *in, size_t in_size, void *out,
                 size_t out_size)
  {
     size_t out_bytes = out_size;
@@ -49,7 +64,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
                                      out_size ? &out_bytes : NULL);
  }
  
-@@ -245,65 +235,17 @@
+@@ -245,65 +239,17 @@ static kern_return_t
  dw_call(uint32_t method, const void *in, size_t in_size, void *out,
          size_t out_size)
  {
@@ -117,7 +132,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
     io_service_t service = IOServiceGetMatchingService(
        kIOMainPortDefault, IOServiceMatching(service_name));
     if (!service)
-@@ -315,13 +257,6 @@
+@@ -315,13 +261,6 @@ dw_open_connection(struct tu_instance *instance)
        return vk_startup_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
                                 "IOServiceOpen(%s, 0x%x) failed: 0x%x", service_name, open_type, kr);
     }
@@ -131,7 +146,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
     kr = dw_call(NativeAdrenoMethodQuery, NULL, 0, &dw.params, sizeof(dw.params));
     if (kr == KERN_SUCCESS && dw.params.abi_version != NativeAdrenoAbiVersion)
        kr = kIOReturnUnsupported;
-@@ -343,13 +278,9 @@
+@@ -343,13 +282,9 @@ static void
  dw_close_connection(void)
  {
     if (dw.open) {
@@ -146,7 +161,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
     }
  }
  
-@@ -411,11 +342,6 @@
+@@ -411,11 +346,6 @@ darwin_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
     /* The kernel client has queue 0 from open(); every submission rides the one shared ring. Through the virtio GPU that ring is
      * at the host's default priority, and a queue made with a higher global priority raises it for the process. */
     queue->msm_queue_id = 0;
@@ -158,7 +173,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
     return 0;
  }
  
-@@ -688,7 +614,7 @@
+@@ -688,7 +618,7 @@ static uint64_t
  darwin_cache_default_mb(bool small)
  {
     const uint64_t window = dw.info.va_size;
@@ -167,7 +182,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
        return small ? 16 : 96;
     if (window >= ((uint64_t)512 << 20))
        return small ? 8 : 32;
-@@ -1418,19 +1344,6 @@
+@@ -1418,19 +1348,6 @@ darwin_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo)
  static VkResult
  darwin_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
  {
@@ -187,7 +202,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
     NativeAdrenoAbiBoCpuMap req = {.handle = bo->darwin_handle};
     NativeAdrenoAbiBoCpuMapReply reply = {};
     kern_return_t kr = dw_call(NativeAdrenoMethodBoCpuMap, &req, sizeof(req), &reply, sizeof(reply));
-@@ -1884,7 +1797,7 @@
+@@ -1884,7 +1801,7 @@ darwin_device_init(struct tu_device *dev)
     /* This connection may sit in another slot than the probe's, with another GPU window (the probe's slot still going away, another
      * process opening in between): the kernel refuses every BoMap outside the window GetDeviceInfo just gave this connection
      * (BadArgument), so the device's addresses come from that window, not the probe's. The VA heap is seeded at the first allocation. */
@@ -196,7 +211,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
         (dw.info.va_start != dev->physical_device->va_start || dw.info.va_size != dev->physical_device->va_size)) {
        mesa_loge("NativeAdreno: this device's GPU window is %#llx + %#llx, the enumeration probe's was %#llx + %#llx (another slot); "
                  "the device takes its own", (unsigned long long)dw.info.va_start, (unsigned long long)dw.info.va_size,
-@@ -1893,7 +1806,7 @@
+@@ -1893,7 +1810,7 @@ darwin_device_init(struct tu_device *dev)
        dev->physical_device->va_size = dw.info.va_size;
     }
     /* The per-object limit follows the window (darwin_object_limit): the device's own connection's, as above. */
@@ -205,7 +220,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
        mesa_loge("NativeAdreno: this device's per-object limit is %llu MiB, the enumeration probe's was %llu MiB; the device takes its own",
                  (unsigned long long)(darwin_object_limit() >> 20), (unsigned long long)(dev->physical_device->max_bo_size >> 20));
        dev->physical_device->max_bo_size = darwin_object_limit();
-@@ -2139,7 +2052,7 @@
+@@ -2139,7 +2056,7 @@ tu_knl_darwin_load(struct tu_instance *instance)
     device->is_perf_cntr_selectable = false;
     device->has_cached_coherent_memory = !!(info->flags & NativeAdrenoDeviceCachedCoherent);
     device->has_host_import = !!(dw.params.flags & NativeAdrenoParamsHostImport);
@@ -214,7 +229,7 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
  
     device->ubwc_config.highest_bank_bit = info->highest_bank_bit;
     device->ubwc_config.bank_swizzle_levels = info->ubwc_swizzle;
-@@ -2156,7 +2069,7 @@
+@@ -2156,7 +2073,7 @@ tu_knl_darwin_load(struct tu_instance *instance)
     device->heap.flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
     /* The kernel's largest BO (Query's max_bo_bytes) within this connection's window (darwin_object_limit): maxMemoryAllocationSize,
      * maxBufferSize and the images' maxResourceSize. */
@@ -223,14 +238,3 @@ Origin: https://github.com/Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415
  
     instance->knl = &darwin_knl_funcs;
  
---- a/src/freedreno/vulkan/meson.build
-+++ b/src/freedreno/vulkan/meson.build
-@@ -139,7 +139,7 @@
- 
- if freedreno_kmds.contains('darwin')
-   tu_flags += '-DTU_HAS_DARWIN'
--  libtu_files += files('tu_knl_darwin.cc', 'tu_knl_darwin_virtgpu.cc', 'tu_builtin_cache.cc')
-+  libtu_files += files('tu_knl_darwin.cc', 'tu_builtin_cache.cc')
-   tu_flags += '-DTU_BUILTIN_SOURCE_ID="' + get_option('tu-builtin-source-id') + '"'
-   if get_option('tu-builtin-pack-header') != ''
-     tu_flags += '-DTU_BUILTIN_PACK_HEADER="' + get_option('tu-builtin-pack-header') + '"'

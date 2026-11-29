@@ -816,30 +816,15 @@ def metal(output, inputs):
 def turnip_sources(output, inputs):
     directory = output / 'turnip'
     directory.mkdir(parents=True)
-    recipes = directory / 'recipe'
-    archive = PIN['turnip_recipe_archive']
-    if (inputs / archive['filename']).is_file():
-        saved = directory / archive['filename']
-        stage_file(archive, inputs, saved)
-        recipes.mkdir()
-        run('tar', '-xf', saved, '-C', recipes, '--strip-components=1')
-    else:
-        checkout('turnip-recipe', PIN['turnip_recipe'], inputs, recipes)
-    config = json.loads((recipes / 'scripts/data/adreno-compiler-inputs.json').read_text())
     mesa = directory / 'mesa'
-    checkout('mesa', {'url': config['mesa']['repository'], 'commit': config['mesa']['commit']}, inputs, mesa)
+    checkout('mesa', PIN['mesa'], inputs, mesa)
     builder = directory / 'builder'
     checkout('builder', PIN['builder'], inputs, builder)
     native = directory / 'native'
     pin = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
     checkout('native', {'url': pin['git'], 'commit': pin['commit']}, inputs, native)
-    patches = [recipes / name for name in config['patches']]
-    patches += sorted((builder / 'patches/mesa-macos').glob('000[12]-*.patch'))
-    patches += sorted((native / 'tooling/metal/turnip-a830/mesa').glob('*.patch'))
-    patches += [REPO / 'userland/turnip/patches/turnip-iokit.patch',
-                REPO / 'userland/turnip/patches/turnip-device-generations.patch',
-                REPO / 'userland/turnip/patches/turnip-a8xx-planar-luma-base.patch',
-                REPO / 'userland/turnip/patches/turnip-a8xx-line-offset-bits.patch']
+    # One series against the pinned Mesa: the imported darwin backend and its fixes, then this project's own. Each file names its origin.
+    patches = sorted((REPO / 'userland/turnip/patches').glob('*.patch'))
     for patch in patches:
         run('patch', '--batch', '--forward', '-s', '-p1', '-d', mesa, '-i', patch)
     abi = directory / 'abi'

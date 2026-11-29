@@ -87,11 +87,17 @@ Native build inputs
 
   The host builds the Metal frontend and bridge using Droid-VM/NativeMetal
   7e5c5210c5b17d9f41bf0063b7ec5f4cb71d42f5 and steelbrain/metal2vulkan
-  46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71. The native Turnip tree uses
-  Droid-VM/mesa cecc0e96d7193c72356a31abb0cc589e4fc0415e with the
-  Droid-VM/UniXNU recipe at 527b8b7a31192df14b96d10a70c339845ed2cd12.
-  Source preparation applies the original upstream patch series and then
-  the project-specific userland patches in the external build directory.
+  46e7cc96a284150bdf19b4a6a7890b0a8bc0ef71. The native Turnip tree is
+  Mesa (MIT) 6faf5977d56fb4d7b859a6047590e30b2573f811 from
+  https://gitlab.freedesktop.org/mesa/mesa with the series in
+  userland/turnip/patches (MIT, as the Mesa files). The series imports the
+  Turnip darwin backend and its fixes from Droid-VM/UniXNU
+  527b8b7a31192df14b96d10a70c339845ed2cd12 (patches/mesa; bluseliu50, rpone,
+  HuJK), Droid-VM/macOS-DroidVM 854aac22da246ae8ddacf253e19ad9b04c37d2dd
+  (patches/mesa-macos; lateautumn233) and lenzhang/UniXNU-xiaomipad8pro
+  2438556c77c90c22c7b76e57eb8b40c44b35f1af (tooling/metal/turnip-a830/mesa;
+  Leo Zhang), rebased onto that Mesa commit, followed by this project's own
+  patches. Each patch names its origin, authors and what the rebase changed.
 
   Graphics linking uses the Apple Command Line Tools package locally with
   Darling e947f0d5a3c6bba27e3631d9bf0da2a9840e6894, using the pinned builder's
