@@ -5,7 +5,7 @@
 
 首次落盘、Data 覆盖层格式和回退见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。
 
-在本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、dpkg-deb 和 Docker。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统卷另外需要 Apple 输入和根镜像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。更换源码或锁文件后使用新的输出目录。
+在 x86_64 Linux 上于本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、GNU tar、cpio、dpkg-deb、make、C 编译器和 gcc-13、静态 busybox、x86_64 QEMU 及可读写的 `/dev/kvm`、mtools、libelf 运行库，以及本用户可用的 Docker 守护进程，且它能以 SYS_ADMIN、SYS_PTRACE 和 `seccomp=unconfined` 启动容器（Apple 链接器容器；rootless Docker 和 Podman 可能拒绝）。Docker 拒绝超过主机核数的 CPU 配额，而有几个构建容器要 8 个，所以主机至少需要 8 个 CPU。Ubuntu 24.04 上：`sudo apt install git patch tar cpio dpkg make gcc gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`。`tools/build bundle` 在第一步之前查完这些、磁盘空间和 Apple 输入，一次列出全部问题。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统卷另外需要 Apple 输入和根镜像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。更换源码或锁文件后使用新的输出目录。
 
 ## 目标平板的内存表
 
@@ -57,14 +57,26 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 | 输入目录内的路径 | 来源和用途 |
 |---|---|
-| `iPhoneOS26.5.sdk/` | Xcode 26.5 的 iPhoneOS SDK，位于 `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`，供 XNU 使用。 |
-| `MacOSX26.1.sdk/` | Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展使用。复制 SDK 目录内容并保留内部符号链接。 |
-| `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Apple Developer Downloads 的同版 KDK。下载需要登录时，将文件放在此处。 |
+| `iPhoneOS26.5.sdk/` | Xcode 26.5 的 iPhoneOS SDK，位于 `Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/`，供 XNU 使用。在 Linux 上用 `tools/apple-sdk` 从 `.xip` 取出（见[下文](#在-linux-上取得-apple-sdk)）。 |
+| `MacOSX26.1.sdk/` | Xcode 26.1 的 macOS SDK，位于 `Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/`，供内核扩展和桌面程序使用。在 Linux 上用 `tools/apple-sdk` 取出；从 Mac 复制时复制 SDK 目录内容并保留内部符号链接。 |
+| `Kernel_Debug_Kit_26.5.2_build_25F84.dmg` | Apple Developer Downloads 的同版 KDK（需要登录）。`.dmg` 原样放在此处：构建在 Linux 上直接读取它并核对 SHA-256。 |
+| `erhai-memory.json` | 本机内存表，见[上文](#目标平板的内存表)。 |
+| `erhai-ecid` | 本机在 Apple 设备树里的 ECID，16 位十六进制数。XNU 由它算出硬件 UUID，所以它跟输入目录走，换构建目录不变。首次构建时随机生成并写入，不由序列号派生（ECID 在系统里人人可读）。已有的文件原样使用；重装或升级时保留这个文件，平板的硬件 UUID 就不变。 |
 | `CLTools-052-59890.pkg` | 可选，固定版 Apple Command Line Tools 软件包。构建从中提取内核运行库。 |
 | `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `erhai-kernel-image.deb` | 可选，锁定的一加 Linux 内核包。打包器从其中的 v4 vendor boot 镜像提取 ABL 设备树并核对 SHA-256。 |
 
 离线构建可以把其余锁定文件按 `filename` 放入输入目录。容器配方的缓存名为 `Dockerfile`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`bootstrap_cmds-linux`、`cctools-port-linux`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`native`、`IONetworkingFamily`、`lzfse`、`board-patch`、`DarwinBoot`、`UniXNU` 和 `soc-dts`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。XNU 补丁的缓存路径是 `kernel-patches/<sha256>`。构建器的固定提交和它自己的锁文件确定 Linux 工具适配层、cctools、MIG、平台库和生成的 IIG 头文件。
+
+### 在 Linux 上取得 Apple SDK
+
+从 Apple Developer Downloads 下载 Xcode 26.5 和 Xcode 26.1 的 `.xip`（链接见 `pins/kernel-build.lock.toml`，需要登录），用一条命令取出：
+
+```sh
+tools/apple-sdk --inputs /path/to/inputs Xcode_26.5_Apple_silicon.xip Xcode_26.1_Apple_silicon.xip
+```
+
+`.xip` 是 xar 归档，其 `Content` 成员是 cpio 归档的 pbzx 流。工具并行解压这个流，由 GNU cpio 只留下 `iPhoneOS*.sdk` 和 `MacOSX*.sdk` 目录，再按 `SDKSettings.json` 的 SHA-256 与锁文件一致才装入输入目录。其他版本的 SDK 报告后丢弃，已就位的 SDK 跳过，只保留 SDK 目录。之后不再需要 Xcode 归档。Command Line Tools 的 `.pkg` 是同样的 xar、pbzx、cpio 层次，也能这样读取；其中的 macOS SDK 同样只有与锁文件一致才采用。
 
 ## 内核、固件和启动镜像
 
@@ -218,11 +230,11 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
   --layout dual --serial DEVICE_SERIAL
 ```
 
-`--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令依次构建 Linux 内核和 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加共存选择器；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。
+`--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令在第一步之前检查主机程序和库、Docker 及 Apple 链接器容器的权限、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后把本机 ECID 留在 `--inputs`（见[输入](#输入)），并先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后命令依次构建 Linux 内核和 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加共存选择器；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。
 
 `--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按 [INSTALL](INSTALL.md) 装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
 
-在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。Linux 内核按锁定的 SHA-256 复用 `linux/Image`。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 只列出将执行的命令，以及 Data 种子会复用还是重建。
+在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。Linux 内核按锁定的 SHA-256 复用 `linux/Image`。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及 Data 种子会复用还是重建。
 
 `--esp-files /path/to/esp-files` 把其他固件和本机校准文件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件和传感器包。`--recipe` 的用法与 `desktop` 相同。
 

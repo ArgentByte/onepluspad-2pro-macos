@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import secrets
 import shutil
 import struct
 import subprocess
@@ -144,6 +143,8 @@ def main():
     parser.add_argument("--root-image", type=Path)
     parser.add_argument("--trust-inventory", type=Path)
     parser.add_argument("--memory-map", type=Path, required=True)
+    parser.add_argument("--unique-chip-id", required=True, metavar="HEX",
+                        help="the tablet's ECID, kept with its inputs (XNU derives IOPlatformUUID from it)")
     args = parser.parse_args()
     if args.data_seed and not (args.trust_inventory and args.root_image):
         parser.error("Data payloads require --root-image and --trust-inventory from final APFS bytes")
@@ -193,13 +194,10 @@ def main():
         common = work / "UniXNU-sm8750-common"
         common.mkdir()
         (common / "dts").symlink_to(args.soc_dts.resolve())
-        chip = output.parent / "local-ecid"
-        if not chip.exists():
-            chip.write_text(secrets.token_hex(8))
         tree = work / "erhai.adt"
         subprocess.run([sys.executable, generator, tree, "--identity", identity_path,
                         "--root-volume-uuid", args.root_volume_uuid, "--systemos-uuid", args.systemos_uuid,
-                        "--unique-chip-id", chip.read_text().strip(), "--no-bt-address",
+                        "--unique-chip-id", args.unique_chip_id, "--no-bt-address",
                         *(["--data"] if args.data_seed else []), *(["--trust"] if args.trust_cache else [])],
                        check=True, env=dict(os.environ, UNIXNU_RESEARCH=str(work), PYTHONDONTWRITEBYTECODE="1"))
         tree.write_bytes(memory['update_adt'](tree.read_bytes(), layout))

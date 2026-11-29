@@ -8,6 +8,7 @@ import json
 import os
 import runpy
 from pathlib import Path
+import secrets
 import shlex
 import shutil
 import struct
@@ -664,6 +665,20 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
     print(fd)
 
 
+def chip_identity(inputs, serial=None, create=True):
+    """The tablet's ECID (unique-chip-id) for the Apple device tree. XNU derives IOPlatformUUID from it, so it
+    lives with the memory map in the inputs, not in an output directory: a new build directory keeps the
+    hardware UUID. The first value is random, not derived from the serial: ioreg shows the ECID to every
+    process, and a serial of eight hex digits would be recovered from any hash of it."""
+    path = inputs / 'erhai-ecid'
+    if path.is_file():
+        return path.read_text().strip(), 'kept'
+    value, origin = secrets.token_hex(8), 'generated'
+    if create:
+        path.write_text(value + '\n')
+    return value, origin
+
+
 def volatile_data_mib(memory_map):
     """RAM budget for a volatile Data volume: a quarter of the granted memory, at most 1536 MiB.
 
@@ -711,7 +726,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                '--fd', f'/build/erhai{variant}.fd', '--dtb', '/build/boot-inputs/erhai-abl.dtb',
                '--adt-tools', '/build/driver-inputs/native/tooling/adt',
                '--soc-dts', '/build/boot-inputs/soc-dts/soc/sm8750/dts', '--unixnu', '/build/boot-inputs/UniXNU',
-               '--abl-splash-region', '--output', f'/build/{filename}']
+               '--abl-splash-region', '--unique-chip-id', chip_identity(inputs)[0], '--output', f'/build/{filename}']
     if esp:
         command += ['--esp-bundle', '/build/BOOT.BIN']
     mounts = ['-v', f'{memory_map.resolve()}:/target-memory.json:ro']
@@ -933,10 +948,30 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         else:
             run(*command)
 
+    # Everything a later step would fail on is checked before the first one runs.
+    problems = runpy.run_path(str(REPO / 'tools/build-support/preflight.py'))['check'](
+        output, inputs, memory_map, serial, PIN, digest)
+    if problems:
+        print(f'Preflight found {len(problems)} problem(s); nothing was built:', file=sys.stderr)
+        for problem in problems:
+            print('  - ' + problem, file=sys.stderr)
+        sys.exit(1)
+    print('==> Preflight: host tools, Docker, KVM, disk space and Apple inputs are in place', flush=True)
+    _, origin = chip_identity(inputs, serial, create=not dry_run)
+    print(f'==> Device identity (ECID) in {inputs / "erhai-ecid"}: {origin}', flush=True)
     if not dry_run:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
         shutil.rmtree(installer, ignore_errors=True)
+    # The XNU kernel comes first: it is the step that consumes the iPhoneOS SDK and the KDK.
+    kernel = output / 'builder/out/k27/kernel.macho'
+    stamp = kernel.parent / 'kernel.inputs.sha256'
+    if not kernel.is_file():
+        step('XNU kernel', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
+    elif stamp.is_file() and stamp.read_text() == kernel_version():
+        step('XNU kernel (reused)', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
+    else:
+        step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
     step('Linux kernel for the RAM installer and the dual-boot selector' + (' (reused)' if linux.is_file() else ''),
          python, REPO / 'tools/boot-build-linux.py', '--inputs', inputs, '--output', linux.parent)
     step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--linux-image', linux,
@@ -1039,9 +1074,6 @@ def main():
     if args.target in ('desktop','boot','firmware') and not memory_map.is_file():
         parser.error('Collect /sys/firmware/fdt on the target and run tools/erhai-memory.py --fdt TARGET.dtb --output ' + str(memory_map))
     if args.target == 'bundle':
-        if not memory_map.is_file() and not args.serial and not args.dry_run:
-            parser.error(f'No memory map at {memory_map}: put the tablet in bootloader fastboot and add --serial SERIAL, '
-                         'or read it from Ubuntu on the tablet (docs/BUILD.md)')
         bundle(output, inputs, args.layout, memory_map.resolve(), args.serial, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run)
         return
