@@ -61,6 +61,7 @@
 | ❌ | 原装 67 W 快充、深度待机 | 开发中 |
 | ❌ | Apple 账户、iCloud、App Store、系统在线更新、FileVault | 依赖 Mac 的安全芯片，本设备不具备 |
 | ❌ | x86 应用 | 仅支持 arm64 应用 |
+| ❌ | 系统设置中的管理员解锁 | 解锁框依赖 Mac 的安全芯片；需要管理员权限的设置请在终端用 `sudo` 完成 |
 
 **后续计划**：开机系统选择；原装 67 W 快充与深度待机；外接显示器、蓝牙配对与手写笔充电。
 
@@ -90,7 +91,7 @@
      --layout macos --work /path/to/private-install --erase-android
    ```
 
-3. **首次启动**：仅安装 macOS 时直接进入桌面，双系统默认进入 Ubuntu。默认账户 `erhai`，密码 `yzddmr6`，请在首次登录后于“系统设置 → 用户与群组”中修改。
+3. **首次启动**：仅安装 macOS 时直接进入桌面，双系统默认进入 Ubuntu。默认账户 `erhai`，密码 `yzddmr6`，请在首次登录后于“终端”中运行 `passwd` 修改。
 
 双系统安装、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)。
 

@@ -61,6 +61,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | ❌ | Stock 67 W fast charging, deep standby | In development |
 | ❌ | Apple Account, iCloud, App Store, online system updates, FileVault | They depend on a Mac's security chip, which this device lacks |
 | ❌ | x86 apps | Only arm64 apps are supported |
+| ❌ | Administrator unlock in System Settings | The unlock dialog relies on a Mac's security chip; make administrator changes in Terminal with `sudo` |
 
 **Roadmap**: choosing the system at boot; stock 67 W fast charging and deep standby; external displays, Bluetooth pairing and stylus charging.
 
@@ -90,7 +91,7 @@ Put the tablet in fastboot mode and connect it to the host with the cable. `DEVI
      --layout macos --work /path/to/private-install --erase-android
    ```
 
-3. **First boot**: a macOS-only installation boots straight to the desktop; a dual boot starts Ubuntu by default. The default account is `erhai` with password `yzddmr6`; change it after the first login in System Settings → Users & Groups.
+3. **First boot**: a macOS-only installation boots straight to the desktop; a dual boot starts Ubuntu by default. The default account is `erhai` with password `yzddmr6`; change it after the first login by running `passwd` in Terminal.
 
 Dual-boot installation, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md).
 

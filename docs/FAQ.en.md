@@ -37,7 +37,7 @@ Other SM8750 devices cannot be installed directly either. The code keeps the chi
 
 The account is `erhai` with the password `yzddmr6`, and it is an administrator. Setup Assistant is skipped at first boot and the account logs in to the desktop automatically.
 
-Please change this password in System Settings → Users & Groups after installation. You can also supply your own account settings at build time with `--recipe /path/to/private.toml`; see [building](BUILD.en.md#complete-desktop-build). The build output contains account data; keep it on your own computer.
+Please change this password after installation by running `passwd` in Terminal. You can also supply your own account settings at build time with `--recipe /path/to/private.toml`; see [building](BUILD.en.md#complete-desktop-build). The build output contains account data; keep it on your own computer.
 
 ## How do I rescue a broken installation
 
@@ -62,6 +62,7 @@ Not available:
 Known limitations:
 
 - The installer supports only the 512 GB model.
+- Items in System Settings that need an administrator to unlock them (Date & Time, for example) do not accept the password: the unlock dialog relies on a Mac's security chip. Make such changes in Terminal with `sudo`, for example `sudo systemsetup -settimezone Asia/Shanghai`. The time zone is preset from the system language's region; Simplified Chinese gives Shanghai.
 - Video and the aerial lock-screen wallpaper are decoded in software and use a lot of power; see [the next question](#why-video-and-the-aerial-lock-screen-use-so-much-power).
 - With dual boot, Ubuntu's kernel package is held at its current version and does not follow Ubuntu upgrades; changing the kernel requires rebuilding the coexistence entry for the new kernel first; see [dual boot](INSTALL.en.md#dual-boot).
 
