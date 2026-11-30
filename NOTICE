@@ -250,7 +250,8 @@ WCN7860 Wi-Fi and macOS network services
 
 OnePlus stock firmware and configuration
   firmware/vendor/erhai contains unmodified members of the OnePlus Pad 2 Pro
-  C.34 update: SecParti.cfg, four Adreno 830 files and six WCN7860 files.
+  C.34 update: SecParti.cfg, four Adreno 830 files, six WCN7860 files and the
+  NT36536 touch firmware.
   pins/vendor-firmware.lock.toml records each partition, member, size, SHA-256
   and license provenance. firmware/vendor/erhai/sensors holds the 157 stock
   sensor registry configuration files from vendor.img and odm.img, recorded

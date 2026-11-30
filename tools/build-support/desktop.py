@@ -110,6 +110,20 @@ def firmware_entries():
         yield src, 'System/Library/Firmware/Adreno830/' + name
 
 
+def touch_firmware():
+    """The touch firmware at the path ErhaiTouch reads, checked against its stock pin."""
+    header = (PROJECT / 'drivers/board/erhai/touch/ErhaiBoard.h').read_text()
+    path, = re.findall(r'firmwarePath\[\]\s*=\s*"/(Library/Firmware/[^"]+)"', header)
+    member = path.removeprefix('Library/Firmware/')
+    pins = tomllib.loads((PROJECT / 'pins/vendor-firmware.lock.toml').read_text())
+    pin, = [f for f in pins['file'] if f['path'] == member]
+    src = PROJECT / 'firmware/vendor/erhai' / member
+    data = src.read_bytes()
+    if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
+        raise ValueError(f'Touch firmware differs from its pin: {src}')
+    return src, path
+
+
 def desktop_recipe(output, recipe, work):
     graphics = output / 'graphics'
     bundle = graphics / BUNDLE
@@ -146,6 +160,7 @@ def desktop_recipe(output, recipe, work):
         add(file, str(file.relative_to(utilities)), mode=mode)
     for src, target in firmware_entries():
         add(src, target, 'SystemOS')
+    add(*touch_firmware())
     for src in sorted(path for path in bundle.rglob('*') if path.is_file()):
         target = Path('Library/GPUBundles') / BUNDLE / src.relative_to(bundle)
         add(src, str(target), mode=src.stat().st_mode & 0o777)

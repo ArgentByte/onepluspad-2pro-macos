@@ -43,6 +43,14 @@ license = "LicenseRef-OnePlus-C34-Stock"
 redistribution_note = "Taken unchanged from OnePlus OTA C.34; no separate redistribution license was found."
 
 [[file]]
+path = "firmware/vendor/erhai/novatek/nt36536-xn242.bin"
+image = "dtbo.img"
+member = "nt36536@0/firmware-data-0"
+sha256 = "3e3596895975b28459b1937ea35c819b96386b82cbdcc9c61592af8488db702b"
+license = "LicenseRef-OnePlus-C34-Stock"
+redistribution_note = "Taken unchanged from OnePlus OTA C.34; no separate redistribution license was found."
+
+[[file]]
 path = "firmware/vendor/erhai/WCN7860/qdss_trace_config_v2.cfg"
 image = "modem.img"
 member = "/image/peach/qdss_trace_config_v2.cfg"
