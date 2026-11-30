@@ -164,6 +164,11 @@ def files(settings, originals):
         yield updated('Library/Preferences/com.apple.keyboardtype.plist',
                       {'keyboardtype': dict(board['desktop']['keyboard_types'])})
         yield updated(SETUP, {'SkipSetupItems': SKIP_PANES})
+    # macOS updates need Apple's personalised boot, which this hardware cannot take: no automatic check,
+    # download or install of them. Security data files (XProtect, configuration data) stay on.
+    yield updated('Library/Preferences/com.apple.SoftwareUpdate.plist', {
+        'AutomaticCheckEnabled': False, 'AutomaticDownload': False, 'AutomaticallyInstallMacOSUpdates': False,
+        'ConfigDataInstall': True, 'CriticalUpdateInstall': True})
     name = settings.get('user')
     if not name:
         if settings.get('auto_login') or settings.get('accessibility_keyboard'):
