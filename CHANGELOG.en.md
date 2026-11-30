@@ -3,6 +3,21 @@
 
 [中文](CHANGELOG.md)
 
+## 0.1.1
+
+2026-12-01
+
+A fix release for the problems found in daily use on the night 0.1.0 was published.
+
+- **Touch**: the touchscreen did not respond after a fresh installation. The touch firmware was never part of the build; it is now bundled and installed.
+- **Graphics**: the screen flickered with many apps open, and apps such as Freeform and Weather crashed. The GPU driver now uses upstream's paged GPU memory, so the mapping table and the number of connections no longer hit fixed limits; under the same load, refused GPU connections went from 9 processes per run to none. Chrome recognises the GPU.
+- **Chrome and other third-party apps**: they crashed with a pointer authentication failure when throwing an exception. arm64 apps now run with all user pointer authentication keys off, as on Apple hardware.
+- **System Settings**: panes that need an administrator to unlock them (Date & Time, for example) rejected the correct password. Credential checks now run in Apple's AppleCredentialManager in its software mode.
+- **System services**: usermanagerd crashed at boot. The persistent Data volume is no longer marked as ephemeral storage.
+- **Storage**: the disks report as internal solid-state drives.
+- **Defaults**: a fresh installation presets the time zone from the system language (Shanghai for Simplified Chinese) and no longer downloads macOS updates it cannot install.
+- **Build and upgrade**: `tools/build bundle --development` opens the USB debug channel (off by default); `tools/install update` can be run repeatedly with the same work directory; changing a kernel patch no longer requires a fresh build directory.
+
 ## 0.1.0 (preview)
 
 2026-11-30
