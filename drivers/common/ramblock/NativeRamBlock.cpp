@@ -11,22 +11,7 @@
 #include <libkern/c++/OSString.h>
 #include <IOKit/IOBSD.h>
 
-// A Mac's own storage reports itself internal. Without this, Disk Arbitration and Finder take each volume for an external drive:
-// the SystemOS volume shows on the desktop and in the sidebar with an eject button, and Time Machine offers it as a backup disk.
-static void markInternalStorage(IOService *disk, const char *interconnect)
-{
-  OSDictionary *characteristics = OSDictionary::withCapacity(2);
-  OSString *type = OSString::withCString(interconnect);
-  OSString *location = OSString::withCString("Internal");
-  if (characteristics && type && location) {
-    characteristics->setObject("Physical Interconnect", type);
-    characteristics->setObject("Physical Interconnect Location", location);
-    disk->setProperty("Protocol Characteristics", characteristics);
-  }
-  OSSafeReleaseNULL(type);
-  OSSafeReleaseNULL(location);
-  OSSafeReleaseNULL(characteristics);
-}
+#include "../block-io/DiskIdentity.h"
 #include <sys/param.h>
 #include <libkern/crypto/sha2.h>
 #include <mach/machine.h>
