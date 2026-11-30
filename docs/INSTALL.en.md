@@ -101,7 +101,7 @@ After the backup, the installer writes the RAM installer to `boot_a` and reads i
      --work /path/to/private-coexist --execute
    ```
 
-   The entry is written only when `boot_a` holds exactly the Ubuntu this bundle is built for (the same kernel, command line, OS version, `init_boot_a` and `vendor_boot_a`). Otherwise nothing is written and each difference is listed, for example an upgraded Ubuntu kernel or Android being active. The old `boot_a` is saved to `--work/update-backup/`, the new one is read back, and the tablet restarts into Ubuntu.
+   The entry is written only when `boot_a` holds exactly the Ubuntu this bundle is built for (the same kernel, command line, OS version, `init_boot_a` and `vendor_boot_a`). Otherwise nothing is written and each difference is listed, for example an upgraded Ubuntu kernel or Android being active. The old `boot_a` is saved to `--work/update-backup/<time>/`, the new one is read back, and the tablet restarts into Ubuntu.
 
 4. In the tablet's Ubuntu, refresh the switch archive and install the "Restart to macOS" menu entry: copy the repository you built from and the bundle's `boot-dual.img` to the tablet, then run, on the tablet, from the repository root:
 
@@ -145,9 +145,9 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
   --work /path/to/private-update --execute
 ```
 
-Both commands first show the installed and the new version, including the project image identity `project_sha256`. Executing first backs up the old `BOOT.BIN`, `VERSION` and any `boot_a` it replaces to `--work/update-backup/`, then writes `.NEW` files on the ESP, syncs and renames them; a missing sensor calibration pack is added. When it finishes, the tablet restarts into the new version. The older spelling `--erase-android` works here the same as `--execute`.
+Both commands first show the installed and the new version, including the project image identity `project_sha256`. Executing first backs up the old `BOOT.BIN`, `VERSION` and any `boot_a` it replaces to `--work/update-backup/<time>/` (one directory per upgrade, so the same `--work` can be reused), then writes `.NEW` files on the ESP, syncs and renames them; a missing sensor calibration pack is added. When it finishes, the tablet restarts into the new version. The older spelling `--erase-android` works here the same as `--execute`.
 
-**Rolling back**: keep the old bundle and `--work/update-backup/`. If the new version has problems, run `update` again with the old bundle to put the old `BOOT.BIN` back.
+**Rolling back**: keep the old bundle and the backups in `--work/update-backup/`. If the new version has problems, run `update` again with the old bundle to put the old `BOOT.BIN` back.
 
 ## Recovery
 
@@ -163,7 +163,7 @@ During installation and upgrades, the installer stores its backups on the comput
 | `backup/current/` | `boot_a.img`, `init_boot_a.img`, `vendor_boot_a.img` of slot A from before installation | Returning to the previous system while the partition table is still unchanged |
 | `backup/android/` | The stock Android versions of these three boot partitions | Restoring Android; booting Android before installing Linux with dual boot |
 | `install-state.json` | How far the installation got | Resuming an interrupted installation |
-| `update-backup/` | `BOOT.BIN`, `VERSION` and any replaced `boot_a` from before an upgrade | Comparing and rolling back after a problem with an upgrade |
+| `update-backup/<time>/` | `BOOT.BIN`, `VERSION` and any replaced `boot_a` from before an upgrade | Comparing and rolling back after a problem with an upgrade |
 
 Keep the entire `--work` directory of every installation and upgrade, and the matching bundle (recovery uses its RAM installer `installer.img`). These backups are the only basis for restoring Android; they hold only the partition table and boot partitions, **not your files**. Slot B is not a recovery option.
 

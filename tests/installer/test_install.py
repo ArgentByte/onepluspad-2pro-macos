@@ -753,7 +753,8 @@ class Acceptance(unittest.TestCase):
         app.channel.files['/run/esp/EFI/DARWIN/VERSION'] = app.file('version').read_bytes()
         self.run_app(app)
         self.assertEqual(app.channel.live['boot_a'], app.file('boot_dual').read_bytes())
-        self.assertEqual((app.work / 'update-backup/boot_a.img').read_bytes(), plain_ubuntu())
+        run, = (app.work / 'update-backup').iterdir()
+        self.assertEqual((run / 'boot_a.img').read_bytes(), plain_ubuntu())
         self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
         # Read back from the RAM installer after the write; the unchanged ESP is neither copied nor written.
         flash = next(i for i, c in enumerate(app.fb.commands) if 'flash' in c)

@@ -101,7 +101,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
      --work /path/to/private-coexist --execute
    ```
 
-   只有 `boot_a` 正是这个安装包对应的 Ubuntu（内核、命令行、OS 版本、`init_boot_a`、`vendor_boot_a` 都相同）时才写；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/`，写入后读回核对，然后重启进 Ubuntu。
+   只有 `boot_a` 正是这个安装包对应的 Ubuntu（内核、命令行、OS 版本、`init_boot_a`、`vendor_boot_a` 都相同）时才写；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/<时间>/`，写入后读回核对，然后重启进 Ubuntu。
 
 4. 在平板的 Ubuntu 里更新切换存档、装“重启到 macOS”菜单：把构建用的这份仓库和安装包里的 `boot-dual.img` 拷到平板上，在平板上、仓库的根目录运行
 
@@ -145,9 +145,9 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
   --work /path/to/private-update --execute
 ```
 
-两条命令都先显示已装的版本和新版本，包括项目映像的标识 `project_sha256`。执行时先把旧的 `BOOT.BIN`、`VERSION` 和要替换的 `boot_a` 备份到 `--work/update-backup/`，在 ESP 上先写 `.NEW` 文件、同步再改名；ESP 上没有传感器校准包时补写。完成后平板自动重启进新版本。旧写法 `--erase-android` 在这里和 `--execute` 等效。
+两条命令都先显示已装的版本和新版本，包括项目映像的标识 `project_sha256`。执行时先把旧的 `BOOT.BIN`、`VERSION` 和要替换的 `boot_a` 备份到 `--work/update-backup/<时间>/`（每次升级一个目录，同一个 `--work` 可以反复使用），在 ESP 上先写 `.NEW` 文件、同步再改名；ESP 上没有传感器校准包时补写。完成后平板自动重启进新版本。旧写法 `--erase-android` 在这里和 `--execute` 等效。
 
-**回退**：保留旧的安装包和 `--work/update-backup/`。新版本有问题时，用旧安装包再运行一次 `update`，换回旧的 `BOOT.BIN`。
+**回退**：保留旧的安装包和 `--work/update-backup/` 里的备份。新版本有问题时，用旧安装包再运行一次 `update`，换回旧的 `BOOT.BIN`。
 
 ## 恢复
 
@@ -163,7 +163,7 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
 | `backup/current/` | 安装前 A 槽的 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img` | 分区表还没改时回到原来的系统 |
 | `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；双系统装 Linux 之前启动 Android |
 | `install-state.json` | 安装做到了哪一步 | 安装中断后续跑 |
-| `update-backup/` | 升级前的 `BOOT.BIN`、`VERSION`，以及被替换的 `boot_a` | 升级以后出问题时对照、回退 |
+| `update-backup/<时间>/` | 每次升级前的 `BOOT.BIN`、`VERSION`，以及被替换的 `boot_a` | 升级以后出问题时对照、回退 |
 
 要保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用里面的 RAM 安装环境 `installer.img`）。这些备份是恢复 Android 的唯一依据，只有分区表和启动分区，**不含你的文件**。B 槽不是回退方案。
 

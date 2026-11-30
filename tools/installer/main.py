@@ -15,6 +15,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 from dataclasses import asdict, replace
 
@@ -520,15 +521,17 @@ class Installer:
         boot_role = 'boot_' + ('dual' if any(p.name == 'linux_rootfs' for p in self.table.parts) else 'macos')
         info = self.boot_info()
         boot_changes = info['boot_a']['sha256'] != self.manifest['files'][boot_role]['sha256']
+        # One directory per run, so the same --work serves every later upgrade and each run keeps its own backup.
+        backup = self.work / 'update-backup' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         self.preview(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
         for name in ('BOOT.BIN', 'VERSION'):
             self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
         for name in ('BOOT.BIN', 'VERSION'):
-            self.preview('download /run/esp/EFI/DARWIN/' + name + ' -> ' + str(self.work / 'update-backup' / name) +
+            self.preview('download /run/esp/EFI/DARWIN/' + name + ' -> ' + str(backup / name) +
                          ' (when either differs from the bundle)')
         self.preview(f'test -f /run/esp/{sensors.PACK}')
         if boot_changes:
-            self.preview('download /dev/disk/by-partlabel/boot_a -> ' + str(self.work / 'update-backup/boot_a.img'))
+            self.preview('download /dev/disk/by-partlabel/boot_a -> ' + str(backup / 'boot_a.img'))
         self.preview('umount /run/esp')
         self.preview('when the ESP has no sensor pack:')
         self.preview_sensor_read()
@@ -570,7 +573,6 @@ class Installer:
         need(installed['data_bytes'] == self.manifest['data_bytes'], 'The logical Data size differs from this bundle\'s')
         self.verify_files(['payload', 'version', boot_role])
         need(self.file(boot_role).stat().st_size == info['boot_a']['bytes'], 'boot_a image capacity differs')
-        backup = self.work / 'update-backup'
         backup.mkdir(parents=True)
         self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
         try:
