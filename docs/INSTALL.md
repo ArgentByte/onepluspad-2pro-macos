@@ -138,7 +138,7 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --w
 python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist --execute
 ```
 
-只有 `boot_a` 正是这个安装包对应的 Ubuntu 时才写入，也就是内核、命令行、OS 版本、`init_boot_a` 和 `vendor_boot_a` 都相同；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/`，写入后读回核对，然后重启进 Ubuntu。之后在 Ubuntu 里按[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)更新 `erhai-switch` 存档，并安装“重启到 macOS”菜单。没更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
+只有 `boot_a` 正是这个安装包对应的 Ubuntu 时才写入，也就是内核、命令行、OS 版本、`init_boot_a` 和 `vendor_boot_a` 都相同；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/`，写入后读回核对，然后重启进 Ubuntu。之后在 Ubuntu 里按[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)更新 `erhai-switch` 存档，并安装“重启到 macOS”菜单。存档要用的已封装镜像就是安装包里的 `boot-dual.img`：先把它和本仓库的 `tools/boot-update-switch-store.py` 拷到平板上，再在平板上运行。没更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
 
 ### 中断后续跑
 
