@@ -37,6 +37,8 @@ The tool reads the manifest and reference image from the pinned Linux deb. It ch
 
 ## Preserve switching between Android, Ubuntu and macOS
 
+For a dual-boot installation from a bundle, the steps to run in Ubuntu are in step 4 of [dual boot](../../docs/INSTALL.en.md#dual-boot) in the installation guide; the sealed image is the bundle's `boot-dual.img`. This section describes the tool itself.
+
 `erhai-switch to-ubuntu` restores its triplet from `/var/lib/erhai/switch/ubuntu`. Update that archive when installing the combined image so returning from Android restores the selector. Check the current slot A against the original host recovery triplet first. After installing the combined `boot_a` using the verified procedure, read back the entire partition in Ubuntu and update the archive with the same sealed image.
 
 ```sh

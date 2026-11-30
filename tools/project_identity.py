@@ -10,6 +10,27 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 NAME = 'onepluspad-2pro-macos'
 URL = 'https://github.com/yzddmr6/' + NAME
+# README of the installed identity directory, in both documentation languages.
+README = {
+    'README': f"""一加平板 2 Pro 原生 macOS
+项目：{URL} ，作者：yzddmr6。
+
+本目录的 VERSION 记录项目版本、提交号和 UTC 构建日期；NOTICE、LICENSE、LICENSES 和 components 是项目与各组件的声明和许可。
+
+本目录和项目的应用、工具都在启动载荷 BOOT.BIN 的只读项目映像里，随升级一起更换，Data 卷里你的数据不动。本目录的版本不能代替对当前载入内核的检查：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l` 看 system-firmware-version，或运行 `uname -v`。
+
+升级：从项目地址取得新版本，按其中 docs/INSTALL.md 的“升级”一节运行 tools/install update。
+""",
+    'README.en': f"""Native macOS on the OnePlus Pad 2 Pro
+Project: {URL} ; author: yzddmr6.
+
+Here, VERSION records the project version, commit and UTC build date. NOTICE, LICENSE, LICENSES and components hold the notices and licenses of the project and its components.
+
+This directory and the project's apps and tools live in the read-only project image inside the boot payload BOOT.BIN and are replaced by upgrades; your data on the Data volume is left alone. This directory's version does not replace checking the loaded kernel: run `ioreg -p IODeviceTree -n chosen -r -l` in Terminal for system-firmware-version, or `uname -v`.
+
+To upgrade, get the new release from the project URL and run tools/install update as the Upgrade section of its docs/INSTALL.en.md describes.
+""",
+}
 
 
 def version():
@@ -70,6 +91,6 @@ def stage(directory):
             dest = target / 'components' / source.relative_to(ROOT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
-    shutil.copyfile(ROOT / 'docs/SYSTEM-IDENTITY.md', target / 'README')
-    shutil.copyfile(ROOT / 'docs/SYSTEM-IDENTITY.en.md', target / 'README.en')
+    for name, text in README.items():
+        (target / name).write_text(text)
     return target

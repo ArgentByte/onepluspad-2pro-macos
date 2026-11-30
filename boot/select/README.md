@@ -37,6 +37,8 @@ python3 tools/boot-seal-coexist.py --inputs /path/to/inputs \
 
 ## 保留 Android、Ubuntu 与 macOS 的切换入口
 
+用安装包装双系统时，用户在 Ubuntu 里要做的步骤见安装说明[双系统](../../docs/INSTALL.md#双系统)的第 4 步，已封装的镜像就是安装包里的 `boot-dual.img`。本节讲工具本身。
+
 `erhai-switch to-ubuntu` 从 `/var/lib/erhai/switch/ubuntu` 恢复三件套。安装合体镜像的设备应同步这份存档，否则从 Android 切回时会恢复原 Ubuntu boot。先在 Ubuntu 核对当前 A 槽与主机的原版三件套备份。按已验收的安装流程写入合体 `boot_a` 后，从 Ubuntu 读回整分区，用同一份已封装镜像更新存档。
 
 ```sh

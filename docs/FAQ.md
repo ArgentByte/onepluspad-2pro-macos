@@ -3,37 +3,75 @@
 
 [English](FAQ.en.md)
 
+## 会清空数据吗，能装回 Android 吗
+
+会清空。安装要重新分区：Android 的 `userdata` 缩到 16 GiB 并擦除，`metadata` 擦除，后面的空间重新分给 macOS（双系统时还有 Linux），Android、Linux、macOS 的用户数据都会丢失。原厂引导程序和固件、Android 系统分区、B 槽、vbmeta、persist 和校准分区不动，完整清单见[准备](INSTALL.md#准备)。安装器只备份分区表和启动分区，不备份你的文件，请先自己备份。
+
+能装回。写盘之前，安装器把安装前的分区表和原厂 Android 的三个启动分区存到电脑上的 `--work/backup/`。`tools/install restore-android` 用它们还原分区表和原厂 Android，会再擦一次 `userdata` 和 `metadata`；已擦掉的 Android 文件和之前的 Linux、macOS 文件系统找不回来。为此要保留整个 `--work` 目录和安装包，Bootloader 保持解锁。步骤见[恢复 Android](INSTALL.md#恢复-android)。
+
+## 为什么要自己构建，不提供下载
+
+构建产物（`BOOT.BIN`、内核集合、系统卷、安装包）不能分发：
+
+- 它们含 Apple 的文件。macOS 的系统文件、SDK 和内核调试套件都由你在本地从 Apple 获取，受 Apple 的软件许可协议约束；本仓库不包含、也不分发 Apple 的文件，是否符合 Apple 的许可由你自己确认。
+- 它们把许可互不兼容的代码链在了一起。几个取自 Linux 的驱动是 GPL-2.0-only，编进内核集合后和 APSL-2.0 的 XNU、Apple 自己的内核扩展链接在一起，这样的组合不能再分发；具体文件列在 [NOTICE](../NOTICE)。
+- 安装包按这台平板的内存表构建，安装和升级前会和平板实际的内存表比对，不符就拒绝。
+
+所以本仓只发源码和型号通用的原厂固件，每个人在自己的电脑上构建，只给自己的平板用。构建一次约 1 小时，见[准备](INSTALL.md#准备)。
+
+## 能用 App Store 和 iCloud 吗
+
+不能。Apple 账户、iCloud、App Store 和 FileVault 都依赖 Mac 的安全芯片和 Apple 的安全启动。这台平板没有 Apple 的安全芯片，内核也是本项目自己编译的，见[安全说明](../SECURITY.md)，所以这些都用不了。
+
+系统在线更新也用不了：系统是在你的电脑上按固定的 macOS 版本组装的。本项目适配新的 macOS 版本后，需要重新安装才能换版本；[升级](INSTALL.md#升级)只更新本项目自己的组件。
+
+应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
+
+## 支持哪些机型
+
+只支持一加平板 2 Pro（OPD2413）的 512 GB 版本，Bootloader 要先解锁。安装器核对机型和 project ID，只接受这款的 512 GB 分区布局，别的容量、别的设备都会被拒绝。请不要在别的设备上运行它。
+
+别的 SM8750 设备也不能直接装。代码把芯片通用的部分和每块板子的部分分开了，移植到别的设备要写这块板子的参数和驱动，见[架构](ARCHITECTURE.md)和[参与贡献](../CONTRIBUTING.md)。
+
 ## 默认账户和口令是什么
 
 账户 `erhai`，口令 `yzddmr6`，是管理员。开机跳过设置向导，自动登录进桌面。
 
-装好以后请在“系统设置 → 用户与群组”里改掉这个口令。 也可以在构建时用 `--recipe /path/to/private.toml` 换成自己的账户设置，见[构建](BUILD.md#完整桌面构建)。构建输出里有账户数据，请留在自己的电脑上。
+装好以后请在“系统设置 → 用户与群组”里改掉这个口令。也可以在构建时用 `--recipe /path/to/private.toml` 换成自己的账户设置，见[构建](BUILD.md#完整桌面构建)。构建输出里有账户数据，请留在自己的电脑上。
 
-## 怎么取日志
+## 装坏了怎么救
 
-提 Issue 时请附上版本、安装方式（只装 macOS 还是双系统）、复现步骤和相关的日志：
+安装器出错就停下，不重试写盘；写盘之前已经把分区表和启动分区备份到电脑上的 `--work`。按平板现在的样子处理：
 
-- **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l`，复制 `system-firmware-version` 一行；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
-- **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
-- **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
-- **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
-- **安装或升级出错**：附上 `tools/install` 在终端里的完整输出。不要附上 `--work` 里的备份文件。
+- **完全没有反应**：长按电源键强制重启，再进 fastboot，方法见[准备](INSTALL.md#准备)。
+- **不知道停在哪**：在 fastboot 下运行只读的 `tools/install inspect`，它打印当前分区表，不写盘，见[平板开不了机](INSTALL.md#平板开不了机)。
+- **安装中途停下**：分区表还没改，就刷回备份的 `boot_a`，回到原来的系统；分区表改好了，就用同一个安装包和同一个 `--work` 运行 `resume` 续跑；分区表没写完整时，不要再写任何分区，按[安装中途停下](INSTALL.md#安装中途停下)处理。
+- **装好后进不了桌面**：启动守卫在开机 180 秒后重启平板，双系统时回到 Ubuntu。刚升级完出的问题，用旧安装包再运行一次 `update` 换回旧版本。
+- **想回原厂 Android**：运行 `restore-android`，见[恢复 Android](INSTALL.md#恢复-android)。
 
-附上之前去掉序列号、Wi‑Fi 名称、账户等个人信息。安全问题不要公开提 Issue，见[安全说明](../SECURITY.md)。
+自己解决不了时，保留整个 `--work` 目录，提 Issue 并附上安装器的完整输出，见[怎么取日志](#怎么取日志)。
 
-## 为什么不能用 App Store、iCloud 和 Apple 账户
+## 哪些不能用，有哪些限制
 
-Apple 账户、iCloud、App Store 和 FileVault 都依赖 Mac 的安全芯片和 Apple 的安全启动。这台平板没有 Apple 的安全芯片，内核也是本项目自己编译的，见[安全说明](../SECURITY.md)，所以这些都用不了。
+不能用：
 
-系统在线更新也用不了：系统是在你的电脑上按固定的 macOS 版本组装的。本项目适配新的 macOS 版本后，需要重新安装才能换版本；[升级](UPGRADE.md)只更新本项目自己的组件。
+- Apple 账户、iCloud、App Store、系统在线更新，原因见[上文](#能用-app-store-和-icloud-吗)；
+- FileVault 磁盘加密；
+- x86 应用。
 
-应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
+已知限制：
+
+- 安装器只支持 512 GB 的机型。
+- 视频和锁屏的航拍壁纸由软件解码，比较耗电，见[下一问](#为什么看视频和锁屏航拍很耗电)。
+- 双系统时，Ubuntu 的内核包被固定在当前版本，不随 Ubuntu 升级；要换内核，得先基于新内核重新构建共存入口，见[双系统](INSTALL.md#双系统)。
+
+计划中的，按大致先后排列，不承诺具体版本：开机时选择系统；原装 67 W 快充、深度待机；外接显示器、配对蓝牙外设、给手写笔充电。
 
 ## 为什么看视频和锁屏航拍很耗电
 
 硬件视频解码还有问题，默认关闭，视频由 CPU 软件解码，所以看视频比原生 macOS 耗电。
 
-锁屏的航拍壁纸是 4K HEVC 视频，同样由软件解码。 想省电，可以在“系统设置”里把墙纸换成静态图片，屏幕保护程序也不选航拍。
+锁屏的航拍壁纸是 4K HEVC 视频，同样由软件解码。想省电，可以在“系统设置”里把墙纸换成静态图片，屏幕保护程序也不选航拍。
 
 ## 装完和原生 macOS 有哪些设置不同
 
@@ -47,12 +85,34 @@ Apple 账户、iCloud、App Store 和 FileVault 都依赖 Mac 的安全芯片和
 | 账户的 SecureToken | 不启用 | 平板没有 Apple 的安全芯片，启用后改不了口令 |
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
 | 后台服务 watchdogd、PerfPowerServices、audiomxd、AppSSODaemon、cryptexd、apsd、msrpc.* | 关闭 | 这台平板上没有它们要用的硬件或服务，开着只会反复报错 |
-| 硬件视频解码 | 关闭 | 还有问题，见上一节 |
+| 硬件视频解码 | 关闭 | 还有问题，见上一问 |
 
 壁纸、屏幕保护程序、唤醒时要不要口令和 Spotlight 都和原生一样。安全方面的不同见[安全说明](../SECURITY.md)。
 
-## 能装在别的 SM8750 设备上吗
+## 怎么看版本
 
-不能。安装器只接受一加平板 2 Pro（OPD2413）的 512 GB 分区布局，并且会核对机型和 project ID，不对就拒绝。请不要在别的设备上运行它。
+- 终端运行 `ioreg -p IODeviceTree -n chosen -r -l`：`system-firmware-version` 是项目版本和 12 位提交号，`firmware-version` 是 DarwinBoot 和 UEFI 的钉住提交。
+- `uname -v` 显示内核的项目版本和作者。项目的 kext 和相机应用的 Info.plist 也带项目版本和版权。
+- `/Library/Application Support/onepluspad-2pro-macos/` 里的 `VERSION` 记着项目版本、提交号和 UTC 构建日期；同一目录还有项目和各组件的声明与许可（`NOTICE`、`LICENSE`、`LICENSES`、`components`）。这个目录和项目的应用、工具一样在 `BOOT.BIN` 里，随升级一起换；要确认当前载入的内核，看上面两条。
 
-代码把芯片通用的部分和每块板子的部分分开了。移植到别的 SM8750 设备要写这块板子的参数和驱动，见[架构](ARCHITECTURE.md)和[参与贡献](../CONTRIBUTING.md)。
+项目版本只有一个来源，是源码根目录的 `VERSION`；提交号是构建时仓库的 Git 提交，不包含本地没提交的改动。构建时可以用 `SOURCE_DATE_EPOCH` 固定构建日期。
+
+## 怎么取日志
+
+提 Issue 时请附上版本、安装方式（只装 macOS 还是双系统）、复现步骤和相关的日志：
+
+- **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l`，复制 `system-firmware-version` 一行；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
+- **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
+- **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
+- **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
+- **安装或升级出错**：附上 `tools/install` 在终端里的完整输出。不要附上 `--work` 里的备份文件。
+
+附上之前去掉序列号、Wi‑Fi 名称、账户等个人信息。安全问题不要公开提 Issue，见[安全说明](../SECURITY.md)。
+
+## 随仓的原厂固件从哪来，有什么权利
+
+仓库的 `firmware/vendor/erhai/` 等处带有一些原厂文件：UEFI 配置、Adreno GPU 固件、WCN7860 Wi‑Fi 固件、ADSP 固件、功放和传感器配置、屏幕亮度配置。它们原样取自一加平板 2 Pro 的官方完整更新包 `OPD2413_11.C.34_1340_202607031844`，每个文件的来源分区、成员路径和 SHA-256 记在 [pins/stock-license-status.lock.toml](../pins/stock-license-status.lock.toml)，更新包的下载地址和摘要在 [pins/firmware.lock.toml](../pins/firmware.lock.toml)。
+
+这些文件标为 `LicenseRef-OnePlus-C34-Stock`。它只记录来源，不是许可，不授予任何权利：文件仍归一加、高通和它们的许可方所有，原来的条款照旧适用。我们没有找到允许再分发的许可；知道来源和哈希也不等于有权再分发。其中 Adreno 的 `gen80000_gmu.bin` 另适用高通随 linux-firmware 发布的许可 `LicenseRef-LICENSE.qcom`。
+
+随仓提供它们，是因为每台一加平板 2 Pro 的这些文件都一样，这样每个用户不用自己下载整个更新包再提取。每台设备不同的校准、身份数据和凭据都不在仓库里，由安装器在你的平板上读取。权利人反对分发时，可以提 Issue 要求移除，我们会移除；这些文件仍可以从上面的更新包里取得。全文见 [LICENSES/LicenseRef-OnePlus-C34-Stock.txt](../LICENSES/LicenseRef-OnePlus-C34-Stock.txt)。

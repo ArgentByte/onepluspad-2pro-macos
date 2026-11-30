@@ -629,8 +629,8 @@ class Installer:
               ('; sensor pack added' if pack else '') +
               ('; boot_a written and read back' if boot_changes else '') + '. Root and Data were not written.')
         if boot_changes and boot_role == 'boot_dual':
-            print('NEXT In Ubuntu, store this boot_a in the switch archive and install the macOS menu entry; see '
-                  'boot/select/README.')
+            print('NEXT In Ubuntu, store this boot_a in the switch archive and install the macOS menu entry with the '
+                  "bundle's boot-dual.img; see step 4 of Dual boot in docs/INSTALL.en.md.")
         self.fb.run('reboot')
 
     def ubuntu_differences(self, live, info):

@@ -1,22 +1,18 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
-# 安装
+# 安装、升级与恢复
 
 [English](INSTALL.en.md)
 
-本页讲第一次安装。已经装好、要换新版本见[升级](UPGRADE.md)；恢复 Android、安装出错以后怎么回来见[恢复](RECOVERY.md)。
+本页讲第一次安装、换新版本，以及出了问题怎么回来。其他问题见 [FAQ](FAQ.md)。
 
 > [!CAUTION]
 > 安装会清空平板上的全部数据：Android、Linux、macOS 的用户数据都会丢失。安装器只备份分区表和启动分区，不备份你的文件。请先自己备份。
 
-## 开始之前
+## 准备
 
-### 支持的机型
+**平板**：一加平板 2 Pro，型号 OPD2413，512 GB 版本；Bootloader 已解锁，当前活动槽是 A。不需要先装 Ubuntu。
 
-- 一加平板 2 Pro，型号 OPD2413，512 GB 版本。安装器只认 512 GB 的分区布局，别的容量会被拒绝。
-- Bootloader 已解锁，当前活动槽是 A。
-- 不需要先装 Ubuntu。
-
-### 电脑要求
+**电脑**：
 
 | 用途 | 要求 |
 | --- | --- |
@@ -25,132 +21,211 @@
 | 安装 | Linux 或 macOS 电脑，Python 3.11 以上、fastboot，有权限访问 USB 串口。可以和构建用同一台 Linux 电脑 |
 | 连接 | 一根 USB-C 数据线 |
 
-在 12 核、32 GB 内存的电脑上，不算下载，从空目录构建到安装包约 1 小时。输入目录约 40 GB，构建目录约 70 GB。
-
-Linux 电脑先装一次 udev 规则：
+Linux 电脑先装一次 udev 规则。它让安装器能访问平板的串口，并让 ModemManager 不去碰这个串口；没装或者是旧版时，安装器在启动平板之前就会提示。
 
 ```sh
 sudo install -m 644 tools/installer/70-onepluspad-2pro-macos-installer.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 ```
 
-它让安装器能访问平板的串口，同时让 ModemManager 不去碰这个串口，以免往安装环境里打 AT 命令。没装或者是旧版时，安装器在启动平板之前就会提示。
+**进 fastboot**：安装、升级和恢复都从 bootloader fastboot 开始，不要用 fastbootd。用解锁 Bootloader 时进 fastboot 的方法；已装 Ubuntu 时，也可以在 Ubuntu 里运行 `sudo reboot bootloader`。平板完全没有反应时，长按电源键强制重启。
 
-### 会清空什么
+**构建安装包**：安装包含 Apple 的文件和这台平板的输入，只给这台平板用，不能分发。按[构建的输入](BUILD.md#输入)准备好输入目录，让平板停在 fastboot 并连上电脑，然后运行（只装 macOS 用 `--layout macos`，双系统用 `--layout dual`）：
+
+```sh
+tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+```
+
+命令中途临时启动平板一次，只读取它的内存表，之后不再碰平板；输入目录里已有内存表时可以省略 `--serial`。安装包在 `/path/to/build/bundle-macos`（或 `bundle-dual`）。在 12 核、32 GB 内存的电脑上，不算下载约 1 小时；输入目录约 40 GB，构建目录约 70 GB。分步命令见[构建](BUILD.md#分步构建开发者)。
+
+**会清空什么、不写什么**：
 
 | 分区 | 安装时 |
 | --- | --- |
 | Android 的 `userdata`、`metadata` | 擦除；`userdata` 缩到 16 GiB |
 | `userdata` 之后的空间 | 重新分成 macOS 的分区，双系统时还有 Linux 的分区 |
 | `boot_a` | 换成 macOS 的启动入口；双系统时先放 RAM 安装环境，Linux 装好后再换成共存入口 |
-| 原厂引导程序、固件、Android 系统分区、B 槽、vbmeta、persist 和校准分区 | 不动 |
+| `init_boot_a`、`vendor_boot_a` | 只在刷回原厂 Android 三件套时写：恢复 Android，或双系统装 Linux 之前 |
+| 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 安装、升级都不写 |
 
-写盘之前，安装器把当前分区表、当前 A 槽的三个启动分区（`boot_a`、`init_boot_a`、`vendor_boot_a`）和原厂 Android 的这三个分区备份到电脑上的 `--work/backup/`。这些备份是恢复 Android 的唯一依据，见[恢复](RECOVERY.md#备份放在哪)。B 槽不是回退方案。
+## 安装
 
-### 出错时平板停在哪
+平板停在 bootloader fastboot，连上电脑。先不加 `--erase-android` 只读预览：
 
-安装器出错就停下，不重试写盘。平板会停在下面几种状态之一：
+```sh
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
+  --layout macos --work /path/to/private-install
+```
+
+预览用 `fastboot boot` 临时运行 RAM 安装环境，从 USB 串口核对机型、project ID、设备身份和分区表，打印新布局和写入命令，然后回到 fastboot，不写盘。串口有多个时加 `--port /dev/ttyACM0`（Linux）或 `/dev/cu.usbmodem…`（macOS）。
+
+确认无误再加上 `--erase-android` 执行。**这是重新分区安装，会清空 Android、Linux 和 macOS 的用户数据。** 写盘之前，安装器把分区表和启动分区备份到 `--work/backup/` 并核对传输完整，见[备份放在哪](#备份放在哪)。原厂 Android 的三个启动分区：已有 Linux 时取自 `erhai-switch` 存档（只读挂载），原厂布局时就是当前的三个分区；启动分区改过、或之前只装过 macOS 时，用 `--android-backup /path/to/original-android` 指定这台平板原厂的 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img`，改过的 boot 不能当原厂备份。`--work` 放在项目目录之外，每次安装用新的目录，不覆盖之前的备份。
+
+安装器只接受已知的 512 GB 原厂布局、Linux 双系统布局和兼容的三系统布局，不认识的直接拒绝。`userdata` 之后的空间这样分：
+
+| `--layout` | 分配 | 开机 |
+| --- | --- | --- |
+| `macos` | ESP 1 GiB、系统卷至少 48 GiB、Data 占其余全部（约 395 GiB） | 直接进 macOS |
+| `dual` | Linux 与 macOS 各约 222 GiB：Linux 系统 60 GiB，其余是 Linux 数据；macOS 的 Data 约 173 GiB | 默认进 Ubuntu，可以一次性请求进 macOS |
+
+自动亮度和自动旋转要用这台平板的传感器校准包：安装器在只读的 RAM 环境里读取 `persist` 里的传感器注册表和 SoC 标识，和随仓的原厂传感器配置合成，写进 ESP。读不到时给出警告、继续安装，这时没有自动亮度和自动旋转；以后用同一个安装包[升级](#升级)会再试一次。
+
+### 只装 macOS
+
+```sh
+python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
+  --layout macos --work /path/to/private-install --erase-android
+```
+
+备份完成后，安装器把 RAM 安装环境写进 `boot_a` 并读回核对，然后改分区表，擦除 `userdata` 和 `metadata`，写入 macOS 的三个分区，最后写直启 macOS 的 `boot_a` 并重启。开机直接进桌面，默认账户见 [FAQ](FAQ.md#默认账户和口令是什么)。
+
+### 双系统
+
+1. 用 `--layout dual` 的安装包装 macOS：
+
+   ```sh
+   python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
+     --layout dual --work /path/to/private-install --erase-android
+   ```
+
+   安装器建好两套分区、写好 macOS。`boot_a` 里留着 RAM 安装环境，装好 Linux 之前重启都会进它、再回到 fastboot。
+
+2. 装 Linux：按安装器最后打印的命令，先用 fastboot 刷回 `--work/backup/android/` 里的原厂三件套、启动 Android，再依次运行 Linux 项目安装器的 `--phase backup`、`--phase prepare --rootfs …`、`--phase install --erase-linux`。Linux 安装器有自己的前提（root 过的 Android、KernelSU 切换组件、adb 和它的构建环境），按它的安装文档准备；它只装 Linux，不管 macOS。
+
+3. 写共存入口：平板进过一次 Ubuntu 之后，回到 bootloader fastboot，用同一个安装包先预览、再执行。
+
+   ```sh
+   python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
+     --work /path/to/private-coexist
+   python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
+     --work /path/to/private-coexist --execute
+   ```
+
+   只有 `boot_a` 正是这个安装包对应的 Ubuntu（内核、命令行、OS 版本、`init_boot_a`、`vendor_boot_a` 都相同）时才写；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/`，写入后读回核对，然后重启进 Ubuntu。
+
+4. 在平板的 Ubuntu 里更新切换存档、装“重启到 macOS”菜单：把构建用的这份仓库和安装包里的 `boot-dual.img` 拷到平板上，在平板上、仓库的根目录运行
+
+   ```sh
+   live=$(sudo sha256sum /dev/disk/by-partlabel/boot_a)
+   sudo python3 tools/boot-update-switch-store.py --install /path/to/boot-dual.img \
+     --live-boot-sha256 "${live%% *}"
+   sudo erhai-switch verify --slot _a
+   sudo boot/select/launcher/install
+   ```
+
+   前三条把共存入口存进 `erhai-switch` 的 Ubuntu 存档；不更新存档，从 Android 切回 Ubuntu 时会恢复没有 macOS 的旧入口。最后一条在应用菜单里加上“重启到 macOS”：点一下进一次 macOS，之后再重启就回到 Ubuntu。点击会立即重启，请先保存文件。
+
+   装菜单时，Ubuntu 的内核包 `erhai-kernel` 被固定在当前版本（`apt-mark` 显示为 hold），因为它升级时会用普通 Ubuntu 入口覆盖共存入口，之后就进不了 macOS。不要解除固定；要换内核，先基于新内核重新构建共存入口，见[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)。
+
+## 升级
+
+已装好的系统换成新版本，用 `tools/install update`。**它只换启动载荷：不擦 Android，不写系统卷和 Data，不改分区表**，你的文件和设置都留着。
+
+| 内容 | 升级时 |
+| --- | --- |
+| ESP 上的 `BOOT.BIN` 和 `VERSION` | 换成新版本：内核、驱动和项目自己的组件都在 `BOOT.BIN` 里 |
+| `boot_a` | 只在新安装包的启动镜像和平板上的不同时才写 |
+| ESP 上的其他固件和校准文件 | 保留 |
+| 系统卷（`macos_root`）、Data（你的文件和设置）、Android、分区表 | 不动 |
+
+项目自己的组件（图形插件、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）在 `BOOT.BIN` 的只读项目映像里，装在 `/opt/erhai`；`/usr/local/bin` 里的命令和“应用程序”里的应用是指向它的链接，每次启动时自动核对，这些目录照常可写。从更早的版本升级时，旧版本留在这些目录里的项目文件，第一次启动时移到 `/private/var/db/erhai-relocated/`，不会删除。
+
+安装器按已装的 `VERSION` 判断能不能升级，不能就拒绝，什么都不写：
+
+- 新安装包的系统卷和 Data 容量要和已装的一样。安装器核对系统卷的代码身份（全部程序的代码签名哈希）、构建输入（Apple 系统映像、系统卷里的文件和组装脚本）和 Data 长度，不要求镜像逐字节相同，所以重新克隆仓库、换目录重建之后照样能升级。换系统卷或者改 Data 容量要重新安装。
+- ESP 上没有可识别的 `VERSION` 时拒绝，不猜兼容性。
+- 双系统时，只在 `boot_a` 是这个安装包里 Ubuntu 内核的共存入口时才更新它。Ubuntu 的内核升级过、或者当前切到了 Android，就停下；先切回 Ubuntu，或者换用按当前内核构建的安装包。
+
+按[准备](#准备)构建新版本的安装包，布局和已装的一致；平板进 fastboot，先预览、再执行：
+
+```sh
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
+  --work /path/to/private-update
+python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle \
+  --work /path/to/private-update --execute
+```
+
+两条命令都先显示已装的版本和新版本，包括项目映像的标识 `project_sha256`。执行时先把旧的 `BOOT.BIN`、`VERSION` 和要替换的 `boot_a` 备份到 `--work/update-backup/`，在 ESP 上先写 `.NEW` 文件、同步再改名；ESP 上没有传感器校准包时补写。完成后平板自动重启进新版本。旧写法 `--erase-android` 在这里和 `--execute` 等效。
+
+**回退**：保留旧的安装包和 `--work/update-backup/`。新版本有问题时，用旧安装包再运行一次 `update`，换回旧的 `BOOT.BIN`。
+
+## 恢复
+
+几乎所有恢复都要用安装时存在电脑上的备份。先看平板停在哪，再按对应的一节做。
+
+### 备份放在哪
+
+安装和升级时，安装器把备份存在电脑上 `--work` 指定的目录里：
+
+| 位置 | 内容 | 什么时候用 |
+| --- | --- | --- |
+| `backup/gpt.bin`、`backup/table.txt`、`backup/backup.json` | 安装前的分区表和它的记录 | 恢复 Android 时还原分区表 |
+| `backup/current/` | 安装前 A 槽的 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img` | 分区表还没改时回到原来的系统 |
+| `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；双系统装 Linux 之前启动 Android |
+| `install-state.json` | 安装做到了哪一步 | 安装中断后续跑 |
+| `update-backup/` | 升级前的 `BOOT.BIN`、`VERSION`，以及被替换的 `boot_a` | 升级以后出问题时对照、回退 |
+
+要保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用里面的 RAM 安装环境 `installer.img`）。这些备份是恢复 Android 的唯一依据，只有分区表和启动分区，**不含你的文件**。B 槽不是回退方案。
+
+### 平板开不了机
+
+macOS 的启动守卫在开机 180 秒时检查桌面是否已经启动，没有就重启平板：双系统时回到 Ubuntu；只装 macOS 时会再次启动 macOS，连续进不了桌面就[进 fastboot](#准备)，然后：
+
+- **刚升级完出的问题**：用旧安装包运行一次 `update`，见[升级](#升级)的回退。
+- **先看看平板现在的状态**：下面的命令只读，启动 RAM 安装环境核对机型、打印当前分区表，然后回到 fastboot，不写盘。
+
+  ```sh
+  python3 tools/install inspect --serial DEVICE_SERIAL \
+    --installer-image /path/to/bundle/installer.img
+  ```
+
+- **回到原厂 Android**：见[恢复 Android](#恢复-android)。会清空数据。
+- **重新安装**：按[安装](#安装)重来一遍，用新的 `--work`。会清空数据。
+
+### 安装中途停下
+
+安装器出错就停下，不重试写盘。平板停在下面几种状态之一：
 
 | 进行到哪一步 | 平板停在哪 | 怎么回来 |
 | --- | --- | --- |
 | 只读预览，或者写盘之前 | RAM 安装环境；会话结束，或主机 900 秒没有发来命令后，回到 fastboot | 什么都没改。`fastboot reboot` 回到原来的系统 |
-| `boot_a` 已换成 RAM 安装环境，分区表还没改 | 每次重启都进 RAM 安装环境，之后回到 fastboot | 分区表没变。把备份的 `boot_a` 刷回去，回到原来的系统，见[恢复](RECOVERY.md#安装中途停下) |
-| 分区表已改好，擦除或刷写没做完 | 同上 | 用同一个安装包和同一个 `--work` 运行 `resume`，见[中断后续跑](#中断后续跑) |
-| 分区表没写完整 | 同上 | `resume` 会拒绝；按[恢复](RECOVERY.md#安装中途停下)处理 |
-| 双系统：macOS 已写好，Linux 还没装 | 同上 | 按安装器最后打印的命令装 Linux，见[双系统](#5-linux-与-macos-双系统) |
+| `boot_a` 已换成 RAM 安装环境，分区表还没改 | 每次重启都进 RAM 安装环境，之后回到 fastboot | 刷回备份的 `boot_a`，回到原来的系统（命令见下） |
+| 分区表已改好，擦除或刷写没做完 | 同上 | 用同一个安装包和同一个 `--work` 运行 `resume`（见下） |
+| 分区表没写完整 | 同上 | `resume` 会拒绝。当前分区表仍能通过检查时，按[恢复 Android](#恢复-android) 还原保存的分区表；否则不要再写任何分区，保留整个 `--work` 目录，提 Issue 并附上安装器的完整输出 |
+| 双系统：macOS 已写好，Linux 还没装 | 同上 | 按[双系统](#双系统)第 2 步装好 Linux |
 
-## 1. 准备安装包
-
-安装包在本地构建，含 Apple 的文件和本机的输入，不能公开分发。按[构建的输入](BUILD.md#输入)准备好输入目录，让平板停在 bootloader fastboot 并连上电脑，然后运行一条命令（只装 macOS 用 `--layout macos`，双系统用 `--layout dual`）：
+不确定分区表有没有改，先运行上一节的 `inspect`。分区表还没改时，刷回备份的 `boot_a`：
 
 ```sh
-tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
+fastboot -s DEVICE_SERIAL flash boot_a /path/to/private-install/backup/current/boot_a.img
+fastboot -s DEVICE_SERIAL reboot
 ```
 
-命令先构建 Linux 内核和 RAM 安装环境，然后临时启动平板一次，只读取这台平板的内存表，平板随即回到 fastboot；之后不再碰平板。Data 容量按布局和系统卷的实际大小自动计算。结束时打印下一步的安装命令，安装包在 `/path/to/build/bundle-macos`（或 `bundle-dual`）。已有内存表时放进输入目录，可以省略 `--serial`。分步命令见[构建](BUILD.md#分步构建开发者)。
-
-自动亮度和自动旋转要用这台平板的传感器校准包，安装器会自动生成：它在只读的 RAM 环境里读取 `persist` 分区里的传感器注册表和 SoC 标识，和随仓的原厂传感器配置合成校准包，写进 ESP。不需要 Ubuntu，也不用手动操作。读不到时安装器给出警告并继续安装，这时没有自动亮度和自动旋转；以后用同一个安装包运行 `update --execute` 会再试一次。`--work` 要放在项目目录之外。
-
-## 2. 只读预览与备份
-
-开始时平板停在 bootloader fastboot，不要用 fastbootd。先运行不带执行开关的命令：
-
-```sh
-python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
-  --layout macos --work /path/to/private-install
-```
-
-工具通过 `fastboot boot` 临时运行 RAM 安装环境，从 USB 串口核对机型、project ID、设备身份和 GPT，打印当前分区、完整新布局和写入命令，然后回 fastboot。默认不改 GPT、不擦除、不刷分区。串口只有一个时自动识别；多个时加 `--port /dev/ttyACM0`（Linux）或 `/dev/cu.usbmodem…`（macOS）。串口路径不能代替设备身份检查。
-
-真正安装必须加 `--erase-android`。**这是重新分区安装，会清空 Android、Linux 和 macOS 的用户数据。** 安装器在任何写盘前，将当前 GPT、当前 A 槽三件套和原厂 Android 三件套保存到主机 `--work/backup/` 并检查传输完整性。已有 Linux 时，原厂三件套来自以 `ro,noload` 挂载的 `erhai-switch` 存档；原厂布局默认备份当前三件套。当前启动组件已修改或仅装过 macOS 时，用 `--android-backup /path/to/original-android` 指定同机原厂 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img`。不能将修改过的 boot 当作原厂备份。
-
-每次安装使用新的 `--work` 目录，不覆盖之前的备份。GPT 和启动镜像备份不包含用户文件；需要保留的文件必须另行备份。写入失败时工具停止，不重试写盘；保留备份，按[恢复](RECOVERY.md)处理。
-
-## 3. 分区布局与容量
-
-安装器只接受已知的 512 GB 原厂布局、Linux 双系统布局和兼容的三系统布局；不认识的起点、类型、分区名或容量直接拒绝。GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性。`userdata` 改为 16 GiB；其后按 8 MiB 对齐分配。
-
-| `--layout` | Android 之后的分配 | 启动入口 |
-| --- | --- | --- |
-| `macos` | ESP 1 GiB、根卷、Data 占全部剩余空间 | 直接启动 macOS，无系统选择器 |
-| `dual` | 先 Linux，后 macOS；两者总份额相等，差不超过 8 MiB | 共存选择器，默认 Ubuntu，一次性请求进入 macOS |
-
-Linux 份额里 `linux_rootfs` 为 60 GiB，余下为 `linux_data`。macOS 的 `macos_root` 至少 48 GiB，以后更大的系统卷可以原地刷写，不用重新分区、清空 Data；完整 `root.img` 的逻辑长度更大时按它向上对齐，不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
-
-覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 的布局中，单装 macOS 的 Data 分区约 394.969 GiB；双系统的 Linux 与 macOS 各约 221.984 GiB，macOS Data 分区约 172.984 GiB。打包按目标布局和 root 实际长度计算最大的整数 MiB Data 容量：上述示例双系统 177130 MiB、单装 404435 MiB。先用 BUILD 中的容量查询命令取值，再用该值构建 Data 种子与 BOOT.BIN；打包拒绝容量不符。两种布局需要分别构建满容量的载荷，不自动扩大已有文件系统。
-
-ESP、完整 root 和 Data 初始化块使用 `fastboot -S 256M flash` 写入 Android sparse 镜像。Data 种子在 `BOOT.BIN` 内；**不向 `macos_data` 写入 APFS `data.img` 或 `scratch-data.img`**。安装仅将覆盖层首块初始化，之后由驱动展开种子。固件/XNU 的分区写入规则不变；主机安装器的有损流程是单独的显式操作。
-
-## 4. 只装 macOS
-
-```sh
-python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
-  --layout macos --work /path/to/private-install --erase-android
-```
-
-完成备份后，工具回 fastboot 把 RAM 安装器写入 `boot_a`，重新临时启动它、读回核对后再改表、回 fastboot、核对新容量、擦除 `userdata` 和 `metadata`，写入 macOS 三个分区，最后写直启 `boot_a` 并重启。不改 `init_boot_a`、`vendor_boot_a`，不安装系统切换菜单。原厂 Android 的系统和固件分区保留，恢复入口是主机上的原厂备份。
-
-## 5. Linux 与 macOS 双系统
-
-```sh
-python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/bundle \
-  --layout dual --work /path/to/private-install --erase-android
-```
-
-本工具创建两套分区并安装 macOS；`boot_a` 里留着 RAM 安装器，这期间复位会启动它，会话结束后回到 fastboot。Linux 安装完成后才写共存入口。输出中会列出恢复原厂三件套、启动 Android 后调用 Linux 项目安装器的命令：
-
-```sh
-python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
-  --serial DEVICE_SERIAL --work /path/to/linux-install --phase backup
-python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
-  --serial DEVICE_SERIAL --work /path/to/linux-install --phase prepare \
-  --rootfs /path/to/rootfs.squashfs
-python3 /path/to/onepluspad-2pro-mainline/tools/install.py \
-  --serial DEVICE_SERIAL --work /path/to/linux-install --phase install --erase-linux
-```
-
-Linux 安装器仍有自己的前提（root Android、KernelSU 切换组件、adb 和构建环境），按它的安装文档准备。它负责 Linux 内容与启动激活，不负责 macOS。
-
-Linux 装完、平板进过一次 Ubuntu 之后，让平板回到 bootloader fastboot，用安装时的同一个安装包写共存入口。第一条只读预览，第二条执行：
-
-```sh
-python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist
-python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/bundle --work /path/to/private-coexist --execute
-```
-
-只有 `boot_a` 正是这个安装包对应的 Ubuntu 时才写入，也就是内核、命令行、OS 版本、`init_boot_a` 和 `vendor_boot_a` 都相同；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/`，写入后读回核对，然后重启进 Ubuntu。之后在 Ubuntu 里按[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)更新 `erhai-switch` 存档，并安装“重启到 macOS”菜单。存档要用的已封装镜像就是安装包里的 `boot-dual.img`：先把它和本仓库的 `tools/boot-update-switch-store.py` 拷到平板上，再在平板上运行。没更新存档时，从 Android 切回 Ubuntu 会恢复旧入口。
-
-### 中断后续跑
-
-改表前已将旧 `boot_a` 完整备份，并换成 RAM 安装器：它带 AVB 尾部、填满整个分区，安装器整分区读回核对哈希后才改表。不能只擦除 `boot_a`：这台机器的 ABL 在 `boot_a` 缺 AVB 尾部时拒绝 `fastboot boot`（`Load Error`），安装就无法继续。之后任何复位都只会启动只读的 RAM 安装器，不会在已改的分区上启动旧 Ubuntu。主机断开时，RAM 会话在最后一条命令之后 900 秒回到 fastboot；只要主机还在发命令，传输再慢也不会中途结束。
-
-GPT 已完整写入后，从 fastboot 使用原包和原工作目录续跑：
+分区表已改好时，从 fastboot 续跑（不加 `--erase-android` 只读核对）：
 
 ```sh
 python3 tools/install resume --serial DEVICE_SERIAL --bundle /path/to/bundle \
   --work /path/to/private-install --erase-android
 ```
 
-省略执行开关可只读核对。工具读取 live GPT，校验全部几何、类型、名字、唯一 GUID 和属性与保存计划相等，并运行 GPT 校验；不再改表或覆盖备份，只执行尚未记录完成的擦除/刷写。中断于操作完成和主机记录之间时，该操作会重做；仅用于首次安装尚未投入使用的分区，不能用来续跑已经日用的数据卷。若 GPT 写入不完整，续跑拒绝；当前表仍能通过检查时可走保存的 GPT 恢复流程（[恢复 Android](RECOVERY.md#恢复-android)），否则不要再写任何分区，保留整个 `--work` 目录，提 Issue 并附上安装器的完整输出。保留整个工作目录；双系统结束仍不写共存 boot。
+`resume` 要求平板上分区表的几何、类型、名字、唯一 GUID 和属性都与保存的计划相同；不再改表、不覆盖备份，只做还没记录完成的擦除和刷写。一步做完、主机还没记下时中断，这一步会重做，所以 `resume` 只用于首次安装、还没投入使用的分区，不能续跑已经日用的数据卷。双系统续跑完同样不写共存入口。
 
-常规安装与升级不写 B 槽、vbmeta、xbl/abl/tz/hyp/aop/devcfg/uefi、persist、校准、dtbo、recovery 或 misc。
+改分区表之前，安装器把旧的 `boot_a` 完整备份，换成带 AVB 尾部、填满整个分区的 RAM 安装环境，整分区读回核对后才改表，所以之后任何复位都只进只读的 RAM 安装环境，不会在已改的分区上启动旧系统。**不要自己擦除 `boot_a`**：这台平板的 ABL 在 `boot_a` 缺 AVB 尾部时拒绝 `fastboot boot`（`Load Error`），安装就没法继续。只要主机还在发命令，传输再慢 RAM 会话也不会中途结束。
+
+### 恢复 Android
+
+把平板恢复成安装前的分区表和原厂 Android。**会擦除 `userdata` 和 `metadata`。** 平板在 fastboot 时，先去掉 `--erase-android` 查看恢复计划，再执行：
+
+```sh
+python3 tools/install restore-android --serial DEVICE_SERIAL \
+  --installer-image /path/to/installer.img --backup /path/to/private-install/backup \
+  --erase-android
+```
+
+安装器核对备份所属的设备、磁盘和保留分区，把 RAM 安装环境写进 `boot_a`、临时启动它恢复保存的分区表，再用 fastboot 擦除 `userdata` 和 `metadata`、刷回原厂 A 槽三件套（`boot_a` 最后写），然后启动 Android。恢复的是**安装前保存的分区表**：备份来自双系统或三系统时，那些分区仍会存在。已擦掉的 Android 文件和之前的 Linux、macOS 文件系统都找不回来。启动后重新完成 Android 设置；Bootloader 保持解锁，电脑上的备份继续留着。
+
+### 双系统时回 Ubuntu
+
+- **从 macOS 回 Ubuntu**：正常重启就行。共存入口默认进 Ubuntu，“重启到 macOS”只管下一次启动。macOS 起不来时，启动守卫也会把平板重启回 Ubuntu。
+- **Ubuntu 里进不了 macOS 了**：内核包 `erhai-kernel` 升级换掉了共存入口，见[双系统](#双系统)第 4 步的内核固定。
+- **从 Android 回 Ubuntu**：用 Linux 项目的 `erhai-switch to-ubuntu`。切换存档没按[双系统](#双系统)第 4 步更新过时，切回来的是没有 macOS 的旧入口。

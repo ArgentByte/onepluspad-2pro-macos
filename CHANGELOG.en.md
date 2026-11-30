@@ -32,4 +32,4 @@ The first preview that can be installed and used day to day. It is not mature an
 - The installer supports only the 512 GB model.
 - With dual boot, Ubuntu's kernel package is held at its current version.
 
-Details for each item are in [support status](docs/STATUS.en.md).
+Details for each item are in the [status on the front page](README.en.md).

@@ -3,7 +3,7 @@
 
 [English](BUILD.en.md)
 
-首次落盘、Data 覆盖层格式和回退见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。
+安装、升级和恢复见[安装说明](INSTALL.md)。SDK 的 `settings_sha256` 仅校验 `SDKSettings.json`，不校验整个 SDK；获取来源为锁文件所列 Apple Developer Downloads。
 
 在 x86_64 Linux 上于本仓目录运行 `tools/build`。主机需要 Python 3.12 以上、Git、GNU patch、GNU tar、cpio、dpkg-deb、make、C 编译器和 gcc-13、静态 busybox、x86_64 QEMU 及可读写的 `/dev/kvm`、mtools、libelf 运行库，以及本用户可用的 Docker 守护进程，且它能以 SYS_ADMIN、SYS_PTRACE 和 `seccomp=unconfined` 启动容器（Apple 链接器容器；rootless Docker 和 Podman 可能拒绝）。Docker 拒绝超过主机核数的 CPU 配额，而有几个构建容器要 8 个，所以主机至少需要 8 个 CPU。Ubuntu 24.04 上：`sudo apt install git patch tar cpio dpkg make gcc gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`。`tools/build bundle` 在第一步之前查完这些、磁盘空间和 Apple 输入，一次列出全部问题。输入和输出目录均放在仓外。内核、驱动、板级固件在固定 Ubuntu 快照的本地 x86_64 容器里编译。复用上游源码缓存时，构建启动镜像预留约 8 GiB 工作空间。系统卷另外需要 Apple 输入和根镜像的空间。下载 IPSW 成员需要 Python cryptography 包，解密 AEA 成员还需要 liblzfse。更换源码或锁文件后使用新的输出目录。
 
@@ -51,7 +51,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 ## 输入
 
-克隆包含 C.34 的 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件，位于 `firmware/vendor/erhai/`。构建直接读取并核对这十一项。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。需要从原 OTA 复原这些文件或准备离线 Apple 解密输入时，见[输入准备](STOCK-INPUTS.md)。
+克隆包含 C.34 的 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件，位于 `firmware/vendor/erhai/`。构建直接读取并核对这十一项。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。需要从原厂系统复原这些文件时，见[复原随仓的原厂固件](#复原随仓的原厂固件)。
 
 本地输入放在 `--inputs` 指定的目录。构建按需下载其余固定依赖。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`。
 
@@ -77,6 +77,32 @@ tools/apple-sdk --inputs /path/to/inputs Xcode_26.5_Apple_silicon.xip Xcode_26.1
 ```
 
 `.xip` 是 xar 归档，其 `Content` 成员是 cpio 归档的 pbzx 流。工具并行解压这个流，由 GNU cpio 只留下 `iPhoneOS*.sdk` 和 `MacOSX*.sdk` 目录，再按 `SDKSettings.json` 的 SHA-256 与锁文件一致才装入输入目录。其他版本的 SDK 报告后丢弃，已就位的 SDK 跳过，只保留 SDK 目录。之后不再需要 Xcode 归档。Command Line Tools 的 `.pkg` 是同样的 xar、pbzx、cpio 层次，也能这样读取；其中的 macOS SDK 同样只有与锁文件一致才采用。
+
+### 复原随仓的原厂固件
+
+常规构建不需要这一步。以下命令在单独的输入目录里从原厂输入复原随仓的十一项 C.34 通用固件（一份 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件），供比对或维护。
+
+从平板的 Ubuntu 复原 UEFI 配置与 GPU 固件：
+
+```sh
+python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
+```
+
+平板需要 Python 3、`lsblk` 和 SSH 访问，压缩的固件用平板上的 `zstd` 解包。SSH 账户须能读取活动 UEFI 分区，直接读取权限不足时工具尝试 `sudo -n cat`，分区属性必要时用只读的 `sudo -n blkid -p` 查询；输出都留在构建主机。工具从内核命令行、bootconfig 和设备树核对活动槽；这台设备的引导器有时省略槽号，这时按两个 boot 分区的 GPT 活动位和不可启动位识别唯一的活动槽，再从对应的 `uefi_a` 或 `uefi_b` 提取 `SecParti.cfg`。GPU 固件从 `/usr/lib/firmware/qcom` 读取，包括 `sm8750/erhai` 下该型号签名的 ZAP；通用 Linux 固件即使同名，内容也可能与 C.34 不同。工具列出仍缺的文件，已核对成功的输入可以继续用。
+
+从固定版完整 OTA 复原全部十一项：准备官方完整更新包 `OPD2413_11.C.34_1340_202607031844`，工具按[锁文件](../pins/firmware.lock.toml)校验整个归档。厂商 CDN 链接可能需要重新签发，已下载的同版完整 ZIP 可以直接用。
+
+```sh
+python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs
+```
+
+`--ssh user@tablet` 和 `--ota` 可以在同一条命令里一起给。工具按缺项选取 OTA 中的 `uefi`、`vendor`、`modem`、`odm` 分区，核对后清理临时文件。它用 `mcopy` 读 modem 的 FAT，用 `fsck.erofs` 提取 ODM 和 vendor 的 EROFS；主机缺这些程序时，把固定的 Ubuntu 包解到临时目录使用，离线时提供 [Wi-Fi 锁文件](../pins/wifi.lock.toml)所列的 `mtools`、`erofs` 包。它复用 PATH 中哈希匹配的 `payload_dumper`，或者取得固定的 x86_64 Linux 版 [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4) 校验后临时使用，离线时把 `payload_dumper-linux-x86_64.zip` 放进输入目录；摘要见[工具锁文件](../pins/image-tools.lock.toml)。Wi-Fi 从 `modem:/image/peach` 取 `amss20.bin`、`phy_ucode20.elf`、`aux_ucode20.elf`、`qdss_trace_config_v2.cfg`，从 `odm:/etc/wifi/peach` 取 `bdwlan.elf`、`regdb.bin`，存到 `inputs/firmware/WCN7860/`，大小和 SHA-256 见[板级清单](../boards/erhai/board.toml)。只采集 Wi-Fi 可以用 `tools/wifi-stock.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs`。
+
+仓内 `firmware/vendor/erhai/audio/` 还有 C.34 modem 的 ADSP 和 DTB 分段，以及 odm 的 AW88261 型号配置。桌面构建逐件校验 SHA-256、核对 MDT 的签名元数据，并按 ELF 偏移重组固件；功放的电压和电流校准值在启动时从各芯片的 efuse 读取。[成员与来源](../pins/audio.lock.toml)
+
+### 复用 Apple 加密镜像
+
+把锁文件指定的 `.dmg.aea` 放在 `inputs/apple/<构建号>/`。已有对应的 Apple FCS PEM 时，放进 `inputs/apple/<构建号>/keys/<完整 .aea 文件名>.fcs.pem`。构建器核对密文和密钥摘要，在输出目录解密；没有本地密钥时从 Apple 获取。已解密的镜像也可以按锁文件的明文名放在同一构建号目录。[Apple 成员及摘要](../pins/apple.lock.toml)
 
 ## 内核、固件和启动镜像
 
@@ -217,7 +243,7 @@ Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存�
 
 ## 版本标识
 
-项目版本从根目录 `VERSION` 读取，提交号在构建时读取 Git HEAD。XNU、KC、相机 App 和 Data 种子共用此来源。用户可通过 `ioreg`、`uname -v` 及 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 查版本；参见[系统版本与许可](SYSTEM-IDENTITY.md)。
+项目版本从根目录 `VERSION` 读取，提交号在构建时读取 Git HEAD。XNU、KC、相机 App 和 Data 种子共用此来源。用户可通过 `ioreg`、`uname -v` 及 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 查版本；参见[怎么看版本](FAQ.md#怎么看版本)。
 
 项目 bundle 的版权来自各驱动 JSON 描述文件的必填 `copyright` 字段；外部描述文件仍从钉住源码取得时，本地同名 JSON 只声明 bundle 元数据。相机使用 `APP_CONFIG` 中的同名字段。纯原创组件显式写空字符串，构建追加项目版权；缺字段或字段非字符串会失败。
 
@@ -232,13 +258,13 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
 
 `--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令在第一步之前检查主机程序和库、Docker 及 Apple 链接器容器的权限、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后把本机 ECID 留在 `--inputs`（见[输入](#输入)），并先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后命令依次构建 Linux 内核和 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加共存选择器；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。
 
-`--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按 [INSTALL](INSTALL.md) 装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
+`--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按[准备](INSTALL.md#准备)装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
 
 在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。Linux 内核按锁定的 SHA-256 复用 `linux/Image`。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及 Data 种子会复用还是重建。
 
 `--esp-files /path/to/esp-files` 把其他固件和本机校准文件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件和传感器包。`--recipe` 的用法与 `desktop` 相同。
 
-安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见 [INSTALL](INSTALL.md)。离线回归不触碰设备：
+安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见[安装](INSTALL.md#安装)。离线回归不触碰设备：
 
 ```sh
 python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
@@ -289,3 +315,7 @@ python3 tools/installer-pack --inputs /path/to/inputs \
 ```
 
 单系统使用 `--layout macos` 分别查询和打包，省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件和本机校准文件，保持它们在 ESP 中的相对路径。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
+
+安装器的分区布局：GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性；`userdata` 改为 16 GiB，其后按 8 MiB 对齐分配。双系统时 Linux 与 macOS 的总份额相等，差不超过 8 MiB；`linux_rootfs` 为 60 GiB，余下为 `linux_data`。`macos_root` 至少 48 GiB，以后更大的系统卷可以原地刷写，不用重新分区、清空 Data；完整 `root.img` 的逻辑长度更大时按它向上对齐，不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
+
+覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 时，单装 macOS 的 Data 分区约 394.969 GiB，Data 容量 404435 MiB；双系统的 Linux 与 macOS 各约 221.984 GiB，macOS Data 分区约 172.984 GiB，Data 容量 177130 MiB。两种布局分别构建满容量的载荷，不自动扩大已有文件系统。ESP、完整 root 和 Data 初始化块用 `fastboot -S 256M flash` 写入 Android sparse 镜像。Data 种子在 `BOOT.BIN` 内；**不要向 `macos_data` 写入 APFS `data.img` 或 `scratch-data.img`**，安装只初始化覆盖层首块，之后由驱动展开种子。

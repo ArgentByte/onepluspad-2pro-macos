@@ -3,7 +3,7 @@
 
 [中文](BUILD.md)
 
-See [installation](INSTALL.en.md) for initial writes, Data overlay format and recovery. SDK `settings_sha256` checks only `SDKSettings.json`, not the entire SDK; acquisition sources are the Apple Developer Downloads pages in the lockfile.
+Installation, upgrades and recovery are in [installation](INSTALL.en.md). SDK `settings_sha256` checks only `SDKSettings.json`, not the entire SDK; acquisition sources are the Apple Developer Downloads pages in the lockfile.
 
 Run `tools/build` from the clone on x86_64 Linux. The host needs Python 3.12+, Git, GNU patch, GNU tar, cpio, dpkg-deb, make, a C compiler and gcc-13, a static busybox, x86_64 QEMU with read and write access to `/dev/kvm`, mtools, the libelf runtime, and a Docker daemon this user can reach that starts containers with SYS_ADMIN, SYS_PTRACE and `seccomp=unconfined` (the Apple linker container; rootless Docker and Podman may refuse). Docker refuses more CPUs than the host has, and several build containers request 8, so the host needs at least 8 CPUs. On Ubuntu 24.04: `sudo apt install git patch tar cpio dpkg make gcc gcc-13 busybox-static qemu-system-x86 mtools libelf1t64 python3-cryptography liblzfse1 docker.io fastboot`. `tools/build bundle` checks all of this, the disk space and the Apple inputs before its first step and lists every problem at once. Keep the input and output directories outside the repository. The kernel, drivers and board firmware compile in a local x86_64 container built from a fixed Ubuntu snapshot. Allow about 8 GiB of working space for a boot image with cached sources. System volumes require additional space for the Apple inputs and root image. Install the Python cryptography package for IPSW downloads and liblzfse when decrypting AEA members. Use a fresh output directory after changing a source or pin.
 
@@ -51,7 +51,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 ## Inputs
 
-The clone includes the C.34 UEFI configuration, four Adreno files and six WCN7860 files under `firmware/vendor/erhai/`. The build verifies the eleven files against their pins. Their source partitions, original paths and SHA-256 hashes are in the [firmware manifest](../pins/vendor-firmware.lock.toml). For optional extraction from the original OTA or offline Apple decryption inputs, see [input preparation](STOCK-INPUTS.en.md).
+The clone includes the C.34 UEFI configuration, four Adreno files and six WCN7860 files under `firmware/vendor/erhai/`. The build verifies the eleven files against their pins. Their source partitions, original paths and SHA-256 hashes are in the [firmware manifest](../pins/vendor-firmware.lock.toml). To reproduce these files from the stock system, see [reproduce the bundled stock firmware](#reproduce-the-bundled-stock-firmware).
 
 Put the local files in the directory passed to `--inputs`. The build downloads the remaining fixed dependencies as needed. Versions, URLs, names and SHA-256 values are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`.
 
@@ -77,6 +77,32 @@ tools/apple-sdk --inputs /path/to/inputs Xcode_26.5_Apple_silicon.xip Xcode_26.1
 ```
 
 A `.xip` is a xar archive whose `Content` member is a pbzx stream of a cpio archive; the tool decompresses the stream in parallel and lets GNU cpio keep only the `iPhoneOS*.sdk` and `MacOSX*.sdk` directories, then installs an SDK only when the SHA-256 of its `SDKSettings.json` matches the lock. Other SDK versions are reported and discarded, SDKs already in place are skipped, and only the SDK directories are kept. The Xcode archives are not needed afterwards. A Command Line Tools `.pkg`, the same xar, pbzx and cpio layering, is read the same way; its macOS SDK is accepted only if it matches the lock too.
+
+### Reproduce the bundled stock firmware
+
+Normal builds do not need this. The commands below reproduce the eleven bundled C.34 model-wide firmware files (one UEFI configuration file, four Adreno files and six WCN7860 files) from stock inputs in a separate inputs directory, for comparison or maintenance.
+
+Recover the UEFI configuration and GPU firmware from the tablet's Ubuntu:
+
+```sh
+python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
+```
+
+The tablet needs Python 3, `lsblk` and SSH access; the tablet's `zstd` decompresses compressed firmware. The SSH account needs read access to the active UEFI partition; the tool tries `sudo -n cat` if direct access is denied, and uses read-only `sudo -n blkid -p` if partition attributes require it. All output stays on the build host. The tool checks the active slot from the kernel command line, bootconfig and device tree; this device's bootloader sometimes omits the slot, and then the active and unbootable GPT attributes of the two boot partitions identify the unique active slot, from whose `uefi_a` or `uefi_b` it extracts `SecParti.cfg`. GPU firmware is read from `/usr/lib/firmware/qcom`, including the model-signed ZAP under `sm8750/erhai`; generic Linux firmware with the same name may differ from C.34. The tool lists any files still missing and keeps the inputs that passed verification.
+
+Reproduce all eleven files from the pinned full OTA: get the official full update `OPD2413_11.C.34_1340_202607031844`; the tool checks the whole archive against the [lock file](../pins/firmware.lock.toml). Vendor CDN links may need a fresh signature; a previously downloaded full ZIP of the same release works directly.
+
+```sh
+python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs
+```
+
+`--ssh user@tablet` and `--ota` can be given in the same command. The tool selects the `uefi`, `vendor`, `modem` and `odm` partitions it needs from the OTA and removes the temporary extracts after verification. It uses `mcopy` for the modem FAT and `fsck.erofs` for the ODM and vendor EROFS images; when a utility is missing it extracts the pinned Ubuntu package into a temporary directory, and for offline use the `mtools` and `erofs` packages named in [the Wi-Fi lock](../pins/wifi.lock.toml) can be supplied. It reuses a matching `payload_dumper` from PATH, or fetches the pinned x86_64 Linux release of [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4) and verifies it for this extraction; for offline use, place `payload_dumper-linux-x86_64.zip` in the inputs directory. The digests are in the [tool lock](../pins/image-tools.lock.toml). Wi-Fi uses `amss20.bin`, `phy_ucode20.elf`, `aux_ucode20.elf` and `qdss_trace_config_v2.cfg` from `modem:/image/peach`, and `bdwlan.elf` and `regdb.bin` from `odm:/etc/wifi/peach`, saved in `inputs/firmware/WCN7860/`; their sizes and SHA-256 digests are in [the board manifest](../boards/erhai/board.toml). `tools/wifi-stock.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs` collects only this set.
+
+`firmware/vendor/erhai/audio/` also holds the C.34 modem ADSP and device-tree segments and the ODM AW88261 model profile. The desktop build checks each SHA-256 digest, verifies the MDT metadata against the original hash segment and assembles the images at their ELF offsets; the amplifiers' voltage and current calibration is read from each chip's own efuses at boot. [Members and provenance](../pins/audio.lock.toml)
+
+### Reuse encrypted Apple images
+
+Place each pinned `.dmg.aea` under `inputs/apple/<build>/`. If you already have its Apple FCS PEM, place it at `inputs/apple/<build>/keys/<full .aea filename>.fcs.pem`. The builder verifies the ciphertext and key digests and decrypts in the output directory; when a local key is absent, it retrieves the key from Apple. Alternatively, place decrypted images under their locked plaintext names in the same build directory. [Apple members and digests](../pins/apple.lock.toml)
 
 ## Kernel, firmware and boot image
 
@@ -217,7 +243,7 @@ Desktop builds include the keyboard cover driver and its shared ADSP dependency.
 
 ## Version identity
 
-The root `VERSION` supplies the project version; builds read the revision from Git HEAD. XNU, the KC, the camera App and Data seed share this source. Users can inspect it with `ioreg`, `uname -v` and `/Library/Application Support/onepluspad-2pro-macos/VERSION`; see [System version and licenses](SYSTEM-IDENTITY.en.md).
+The root `VERSION` supplies the project version; builds read the revision from Git HEAD. XNU, the KC, the camera App and Data seed share this source. Users can inspect it with `ioreg`, `uname -v` and `/Library/Application Support/onepluspad-2pro-macos/VERSION`; see [how to check the version](FAQ.en.md#how-to-check-the-version).
 
 Project bundle attribution comes from the required `copyright` field in each driver JSON descriptor. When link descriptors remain in pinned upstream sources, the local same-name JSON owns only bundle metadata. The camera uses the same field in `APP_CONFIG`. An explicit empty string denotes original project code; the build appends the project copyright. Missing or non-string fields fail the build.
 
@@ -232,13 +258,13 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
 
 `--layout dual` produces a bundle for Ubuntu and macOS side by side; `--layout macos` produces a macOS-only bundle. Before the first step the command checks the host programs and libraries, Docker and the privileges of the Apple linker container, `/dev/kvm`, the free space of the output and Docker filesystems, the memory map or `--serial`, and the Apple inputs with their SHA-256 values; it lists every problem at once and exits without building. It then keeps this tablet's ECID in `--inputs` (see [inputs](#inputs)) and builds the XNU kernel first, the step that uses the iPhoneOS SDK and the KDK, so that a wrong Apple input stops the build within minutes. The command then builds the Linux kernel and the RAM installer; then the desktop, always in the configuration an installation uses (`--esp --persistent-data --reset-after 0`); then seals the direct macOS `boot_a`, plus the coexistence selector for dual boot; and finally packs `bundle-dual/` or `bundle-macos/` in the output directory and prints the installation preview command. The Data capacity follows from the layout and the actual root length: the same build assembles the root first and then builds a Data seed of that capacity.
 
-When `--inputs` holds no memory map `erhai-memory.json`, `--serial` makes the command boot the tablet once into the RAM installer it has just built, before the desktop build starts, read the map without writing anything, and save it in `--inputs`; the tablet then returns to fastboot. Put the tablet in bootloader fastboot and connect USB before starting, with the host's serial rule installed as described in [INSTALL](INSTALL.en.md). With a memory map already in place, for example one read from Ubuntu as described [above](#target-memory-map), omit `--serial`; the command then does not touch the tablet.
+When `--inputs` holds no memory map `erhai-memory.json`, `--serial` makes the command boot the tablet once into the RAM installer it has just built, before the desktop build starts, read the map without writing anything, and save it in `--inputs`; the tablet then returns to fastboot. Put the tablet in bootloader fastboot and connect USB before starting, with the host's serial rule installed as described in [preparation](INSTALL.en.md#preparation). With a memory map already in place, for example one read from Ubuntu as described [above](#target-memory-map), omit `--serial`; the command then does not touch the tablet.
 
 In an output directory where `desktop` has already run, the kernel, drivers, firmware, graphics libraries and system volumes are reused once their own inputs check out; the Data seed is rebuilt only when its capacity does not match the layout, followed by a new BOOT.BIN. The Linux kernel `linux/Image` is reused by its locked SHA-256. The RAM installer, boot images and bundle are regenerated each time, which takes a few minutes. Building both layouts in turn in one output directory rebuilds the Data seed and BOOT.BIN for the later one; the bundle built first carries its own BOOT.BIN and stays valid. `--dry-run` runs the checks, then only lists the commands it would run and whether the Data seed would be reused or rebuilt.
 
 `--esp-files /path/to/esp-files` adds other firmware and this device's calibration files at their relative ESP paths, such as the hardware video decode firmware and sensor pack described above. `--recipe` works as for `desktop`.
 
-Bundles can be large and contain Apple files and device inputs; keep them local. See [INSTALL](INSTALL.en.md). Offline regressions do not touch devices:
+Bundles can be large and contain Apple files and device inputs; keep them local. See [installation](INSTALL.en.md#installation). Offline regressions do not touch devices:
 
 ```sh
 python3 tests/installer/test_install.py --logs /path/to/private-test-logs -v
@@ -289,3 +315,7 @@ python3 tools/installer-pack --inputs /path/to/inputs \
 ```
 
 For a macOS-only bundle, use `--layout macos` for both the query and packaging, and omit `--boot-dual`. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware and this device's calibration using `--esp-files /path/to/esp-files`, preserving their relative ESP paths. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
+
+The installer's partition layout: the RAM environment's distribution `sgdisk` edits GPT, preserving the first fourteen stock partitions and userdata's start, type, unique GUID and attributes; `userdata` becomes 16 GiB and later allocations use 8 MiB alignment. With dual boot, Linux and macOS get equal total shares within 8 MiB; `linux_rootfs` is 60 GiB and `linux_data` takes the remainder. `macos_root` is at least 48 GiB, so a later, larger system volume can be flashed in place without repartitioning and erasing Data; a longer full logical length of `root.img` is rounded up to alignment instead, never the sparse file's allocated disk space. `macos_esp` must have the EFI System type; `macos_root` and `macos_data` must have the Apple APFS type.
+
+Overlay capacity: with `N=ceil(logical_Data_bytes/4096)`, `macos_data` needs at least `4096*(1+ceil(N/32768)+N)` bytes. On the 512 GB layout with a 48 GiB root, macOS only gives a Data partition of about 394.969 GiB and a Data capacity of 404435 MiB; dual boot gives about 221.984 GiB each to Linux and macOS, a macOS Data partition of about 172.984 GiB and a Data capacity of 177130 MiB. Each layout needs its own full-capacity payload; existing file systems are not grown automatically. ESP, the complete root and the Data initialization block are written as Android sparse images with `fastboot -S 256M flash`. The Data seed is inside `BOOT.BIN`; **never flash APFS `data.img` or `scratch-data.img` to `macos_data`**: installation initializes only the overlay header, and the driver then expands the seed.
