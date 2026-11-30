@@ -89,6 +89,9 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   ac9718fb1af618d5ce8678d0dc6e8a58f252216f (APSL-2.0), fetched by the build.
   Droid-VM/macOS-DroidVM abcbc18f4791b9cd4a3b2a52c92ef8382435376d:
     patches/xnu-12377/0001 through 0049.
+  Droid-VM/macOS-DroidVM pull request #2 by gshost1, commit
+  b1a559fbea7d421082c7e72afbd2d7d1bebafd3d:
+    patches/xnu-12377/nojop-all-pac-keys-off.patch.
   lenzhang/veil 79f4c48623217077700f8a8510936fd2ae26efea:
     native kernel prerequisites 0050 through 0052.
   lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af:

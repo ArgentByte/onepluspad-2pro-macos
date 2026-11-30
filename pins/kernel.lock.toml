@@ -218,6 +218,11 @@ sha256 = "34ef178ae2a22d6d870f735c7e7791d85dc7ee724f2618141bfe585f7eec41af"
 url = "https://raw.githubusercontent.com/Droid-VM/macOS-DroidVM/abcbc18f4791b9cd4a3b2a52c92ef8382435376d/patches/xnu-12377/0049-k27-macOS-s-syscalls-the-iOS-based-config-left-out-s.patch"
 sha256 = "d78b95cc0c775e94f261187202f3082757db9b1f112a17c952747222e4264390"
 
+[patches."droidvm/pr2-nojop-all-pac-keys-off.patch"]
+# Droid-VM/macOS-DroidVM pull request #2 (gshost1), not merged upstream as of 2026-12-01.
+url = "https://raw.githubusercontent.com/Droid-VM/macOS-DroidVM/b1a559fbea7d421082c7e72afbd2d7d1bebafd3d/patches/xnu-12377/nojop-all-pac-keys-off.patch"
+sha256 = "a8511be2f30405b074f885462a746be60d5c68a46f290eb1dce71b95729fe3ef"
+
 [patches."veil/0050-vm-guest-tlb.patch"]
 url = "https://raw.githubusercontent.com/lenzhang/veil/79f4c48623217077700f8a8510936fd2ae26efea/patches/0050-vm-guest-tlb.patch"
 sha256 = "cfaaba6a6ae417c6f8ca8c416fb08ee343f06148bb1590486233c48a321bec77"
