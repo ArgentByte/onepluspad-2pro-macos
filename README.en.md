@@ -3,195 +3,197 @@
 
 # Native macOS on the OnePlus Pad 2 Pro
 
-**macOS running directly on a Snapdragon 8 Elite tablet. Not a virtual machine, not a remote desktop: a real system on the tablet.**
+**Your next Mac doesn't have to be a Mac**
+
+The OnePlus Pad 2 Pro runs macOS directly, with touch, a pressure-sensitive stylus and the magnetic keyboard; the CPU performance of its Snapdragon 8 Elite sits between Apple M2 and M3.
 
 [![release](https://img.shields.io/badge/release-v0.1.0_preview-orange)](CHANGELOG.en.md) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
-[Highlights](#highlights) · [Status](#status) · [Install](#install) · [FAQ](#faq) · [How it works](#how-it-works) · [Support and contact](#support-and-contact) · [中文](README.md)
+[Highlights](#highlights) · [Status](#status) · [Install](#install) · [FAQ](#faq) · [How it works](#how-it-works) · [Sponsor](#sponsor) · [中文](README.md)
 
 </div>
 
-> **Preview release**: things are still changing fast. Installing erases the data on the tablet, so back it up first, and read the [disclaimer](#disclaimer) at the end before you use it.
+> **Preview release**: some features are still in development. Installing erases all data on the tablet; back it up first and read the [disclaimer](#disclaimer) at the end.
 
-For the OnePlus Pad 2 Pro (sold abroad as the OnePlus Pad 3), 512 GB model.
+Currently supports the OnePlus Pad 2 Pro (sold internationally as the OnePlus Pad 3), 512 GB model only.
 
 ## Highlights
 
-- 🍎 **Truly native**: the macOS kernel drives the tablet's hardware directly, with no virtual machine in between. Like Android and Linux, it is a system of its own on the tablet.
-- ⚡ **Full performance**: all eight CPU cores are on, and benchmarks match Linux on the same tablet (104% single-core, 98% multi-core); Adreno 830 GPU acceleration at 120 Hz.
-- ✍️ **Productivity kit**: touchscreen, pressure-sensitive stylus with tilt, and the keyboard cover all work; the trackpad takes three- and four-finger gestures for switching desktops and Mission Control.
-- 📶 **Everyday features**: Wi‑Fi, six speakers, two microphones, auto-brightness, auto-rotation, USB PD charging, sleep and wake, front and rear cameras.
-- 🇨🇳 **Ready out of the box**: Simplified Chinese with Pinyin input by default (switchable in System Settings), straight to the desktop with no setup assistant.
-- 🔀 **Three systems side by side**: share the tablet with Android and Ubuntu, and switch from Ubuntu with one click on "Restart to macOS".
-- 🔓 **Fully open source**: kernel patches, drivers, and build and install tools are all here; every external input is pinned by version and hash, and you build from source on your own computer.
+- **Native execution**: the XNU kernel drives the hardware directly, with no virtualization layer; all eight CPU cores are enabled, with performance on par with Linux on the same device.
+- **Flagship performance**: Snapdragon 8 Elite, with CPU performance between Apple M2 and M3; the Adreno 830 GPU provides hardware graphics acceleration.
+- **Touch-enabled macOS**: a 13.2-inch 3.4K touchscreen at 120 Hz. Touchscreen Macs are currently found only in Apple's high-end MacBook Pro.
+- **Exceptional value**: a macOS device with touch and stylus support for the price of a tablet.
+- **Mobile productivity**: the active stylus supports pressure and tilt; the magnetic keyboard cover has an integrated trackpad with three- and four-finger gestures, suited to development, writing and everyday office work.
+- **Three operating systems**: Android, Ubuntu and macOS can be installed on the same device, and a single restart from Ubuntu enters macOS.
+- **Fully open source**: kernel patches, drivers and toolchain are all open source; every external dependency is pinned by version and checksum, and the whole system builds locally from source.
+
+Current limitations are listed under [Status](#status).
+
+Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](https://xhslink.cn/o/7ioJZ8wAado).
 
 ## Status
 
-✅ works　🟡 partly works　❌ not yet
+✅ supported　🟡 partially supported　❌ not yet supported
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | System | macOS 27.3 developer beta, boots straight to the desktop; runs arm64 apps, including ad-hoc signed ones |
-| ✅ | Performance | All eight cores; about 14.8 GiB usable on the 16 GB model |
-| ✅ | Storage | Installed on the tablet's internal storage; files persist across restarts |
-| ✅ | Display and graphics | Adreno 830 acceleration, 120 Hz |
-| ✅ | Brightness and rotation | Brightness control, auto-brightness; auto-rotation in all four directions, with touch following |
-| ✅ | Touchscreen | Touch input |
-| ✅ | Stylus | Writing with pressure and tilt; the stylus cannot be charged under macOS yet |
-| ✅ | Keyboard cover | Keyboard, media keys, Caps Lock light, trackpad |
-| ✅ | Trackpad gestures | Tap, drag, right click, scroll, zoom; three or four fingers switch desktops and open Mission Control, four-finger pinch shows the desktop |
-| ✅ | USB-C peripherals | USB keyboards, mice and the like |
-| ✅ | Wi‑Fi | 5 GHz WPA2 networks from the system Wi‑Fi menu |
-| ✅ | Sound | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
-| ✅ | Battery and charging | Battery level; 9 V fast charging from USB PD chargers. A computer's USB port is too weak and the battery still drains |
-| ✅ | Sleep and wake | Wake with the power key, by opening the keyboard cover or on a timer; Wi‑Fi reconnects after wake; closing the cover turns the screen off |
-| ✅ | Thermal protection | Hardware temperatures are read, and CPU frequency scaling keeps its overheating protection |
-| ✅ | Camera | ErhaiCamera app takes photos with front and rear cameras (fixed focus); no video, and other apps cannot use the cameras |
+| ✅ | Performance | All eight CPU cores enabled; about 14.8 GiB usable on the 16 GB model |
+| ✅ | Storage | Installed on the internal storage; data persists across restarts |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz refresh rate |
+| ✅ | Brightness and rotation | Brightness control and auto-brightness; auto-rotation in all four orientations, with touch following |
+| ✅ | Touchscreen | Direct finger operation; text input requires a keyboard |
+| ✅ | Stylus | Writing with pressure and tilt; charging the stylus under macOS is not yet supported |
+| ✅ | Keyboard cover | Keyboard, media keys, Caps Lock indicator and trackpad |
+| ✅ | Trackpad gestures | Tap, drag, secondary click, scroll, zoom; three or four fingers switch desktops and open Mission Control, four-finger pinch shows the desktop |
+| ✅ | USB-C peripherals | USB keyboards, mice and other peripherals |
+| ✅ | Wi‑Fi | Connects to 5 GHz WPA2 networks from the system Wi‑Fi menu |
+| ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
+| ✅ | Battery and charging | Battery level; 9 V fast charging from USB PD chargers. A computer's USB port supplies too little power, so the battery still drains |
+| ✅ | Sleep and wake | Wake by power key, opening the keyboard cover or timer; Wi‑Fi reconnects after wake; closing the cover turns the screen off |
+| ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
+| 🟡 | Camera | Photos with front and rear cameras through the ErhaiCamera app (fixed focus); video recording is not yet supported and other apps cannot access the cameras |
 | ✅ | Flashlight | Run `piano-torch on` or `piano-torch off` in Terminal |
-| ✅ | Dual boot | Installed with Ubuntu, which starts by default; "Restart to macOS" from its menu |
-| 🟡 | Bluetooth | Scans nearby devices; cannot pair keyboards, mice or headphones yet |
-| 🟡 | Video playback | Hardware decoding is off by default; the CPU decodes in software, which plays but uses more power |
-| ❌ | External displays | No output yet |
-| ❌ | Stock 67 W fast charging, deep standby | Not done yet |
-| ❌ | Apple Account, iCloud, App Store, online system updates, FileVault | They need a Mac's security chip, which this tablet lacks |
-| ❌ | x86 apps | Only arm64 apps run |
+| ✅ | Multi-boot | Coexists with Ubuntu and Android; Ubuntu starts by default, and its menu restarts into macOS |
+| 🟡 | Bluetooth | Scans for nearby devices; pairing keyboards, mice and headphones is not yet supported |
+| 🟡 | Video playback | Hardware decoding is off by default; the CPU decodes in software, which plays normally at higher power consumption |
+| ❌ | External displays | Video output is not yet supported |
+| ❌ | Stock 67 W fast charging, deep standby | In development |
+| ❌ | Apple Account, iCloud, App Store, online system updates, FileVault | They depend on a Mac's security chip, which this device lacks |
+| ❌ | x86 apps | Only arm64 apps are supported |
 
-**Next**: choosing the system at boot; stock 67 W fast charging and deep standby; external displays, Bluetooth pairing and stylus charging.
+**Roadmap**: choosing the system at boot; stock 67 W fast charging and deep standby; external displays, Bluetooth pairing and stylus charging.
 
 ## Install
 
-**What you need**
+**Requirements**
 
-- A OnePlus Pad 2 Pro (model OPD2413), 512 GB, with an unlocked bootloader
-- An x86_64 Linux computer with Docker and about 70 GiB of free disk space
-- A free Apple Account, to download the Xcode SDKs and the Kernel Debug Kit (KDK) from Apple's developer site; where to put them is in [Build](docs/BUILD.en.md)
+- A OnePlus Pad 2 Pro (OPD2413), 512 GB, with an unlocked bootloader
+- An x86_64 Linux host with Docker and about 70 GiB of free disk space
+- An Apple Account (a free one suffices) to download the Xcode SDKs and the Kernel Debug Kit (KDK) from Apple's developer site; where to place them is described in [Build](docs/BUILD.en.md)
 - A USB-C data cable
 
 > Installing **erases all data on the tablet** (Android, Linux and macOS). Back it up first.
 
-**Three steps**: put the tablet in fastboot and connect it with the cable. `DEVICE_SERIAL` is the serial number `fastboot devices` shows.
+Put the tablet in fastboot mode and connect it to the host with the cable. `DEVICE_SERIAL` is the serial number shown by `fastboot devices`.
 
-1. **Build the bundle** (about an hour, fully automatic). `--layout macos` installs macOS alone, `--layout dual` installs it next to Ubuntu:
+1. **Build the bundle**: `--layout macos` installs macOS only; `--layout dual` reserves an equal amount of space for Ubuntu, which is installed separately.
 
    ```sh
    tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
    ```
 
-2. **Install** (about ten minutes). Run it once without `--erase-android` to preview, then add it to execute. Before writing anything, the installer backs up the partition table and boot partitions to your computer:
+2. **Install**: without `--erase-android` the installer only previews its actions and writes nothing; once they look right, add the flag to execute. Before writing, the installer backs up the partition table and boot partitions to the host.
 
    ```sh
    python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-macos \
      --layout macos --work /path/to/private-install --erase-android
    ```
 
-3. **Boot**: the tablet starts straight into the macOS desktop. The default account is `erhai` with password `yzddmr6`; change it right away in System Settings → Users & Groups.
+3. **First boot**: a macOS-only installation boots straight to the desktop; a dual boot starts Ubuntu by default. The default account is `erhai` with password `yzddmr6`; change it after the first login in System Settings → Users & Groups.
 
-Dual boot, upgrades and restoring Android are in [Install, upgrade and recovery](docs/INSTALL.en.md).
+Dual-boot installation, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md).
 
 ## FAQ
 
 <details>
-<summary><b>Does installing erase my data? Can I go back to Android?</b></summary>
+<summary><b>Does installation erase my data? Can I restore Android?</b></summary>
 
-It erases all user data of Android, Linux and macOS, so back up first. The stock bootloaders, firmware and Android system partitions are left alone, and before writing anything the installer backs up the partition table and boot partitions to your computer. Run `tools/install restore-android` with that backup to return to stock Android (you set it up again); see [Recovery](docs/INSTALL.en.md#recovery).
-
-</details>
-
-<details>
-<summary><b>Why build it myself instead of downloading a ready system?</b></summary>
-
-The bundle contains macOS system files and Apple components that only you can obtain from Apple on your own computer, and the kernel links GPL-licensed drivers with the APSL-licensed XNU. So the build output is for your own tablet only and cannot be distributed. The build is fully automatic: one command.
+It erases all user data of Android, Linux and macOS, so back up first. The stock bootloaders, firmware and Android system partitions remain unchanged, and before writing the installer backs up the partition table and boot partitions to the host. Running `tools/install restore-android` with that backup restores stock Android (initial setup is required again); see [Recovery](docs/INSTALL.en.md#recovery).
 
 </details>
 
 <details>
-<summary><b>Can I use the App Store, iCloud and an Apple Account?</b></summary>
+<summary><b>Why must I build it myself instead of downloading a prebuilt image?</b></summary>
 
-No. They depend on a Mac's security chip and Apple's secure boot, which this tablet lacks. You can install arm64 apps downloaded from developers' websites, including ad-hoc signed ones.
+The bundle contains macOS system files and Apple components, which users can only obtain from Apple locally; in addition, the kernel combines GPL- and APSL-licensed code, and under those licenses the combined build output cannot be distributed. The build is fully automatic and takes a single command.
+
+</details>
+
+<details>
+<summary><b>Are the App Store, iCloud and Apple Account supported?</b></summary>
+
+No. These services depend on a Mac's security chip and Apple's secure boot, which this device lacks. Install the Apple silicon (arm64) version of apps from the developers' websites, including apps with only an ad-hoc signature.
 
 </details>
 
 <details>
 <summary><b>Which devices are supported?</b></summary>
 
-Only the OnePlus Pad 2 Pro (OPD2413), 512 GB. The installer checks the model and the partition layout and refuses anything else, so it never writes to another device.
+Currently only the OnePlus Pad 2 Pro (OPD2413), 512 GB. The installer checks the model and the partition layout and refuses to install on anything else, so it never writes to another device.
 
 </details>
 
 <details>
-<summary><b>How do I upgrade later?</b></summary>
+<summary><b>How do I upgrade to a new version?</b></summary>
 
-Build the bundle of the new version and run `tools/install update`: about two minutes. It replaces only this project's kernel and components and leaves your files and settings alone. A new macOS version needs a fresh install. See [Upgrade](docs/INSTALL.en.md#upgrade).
+Build the bundle of the new version and run `tools/install update`. An upgrade replaces only this project's kernel and components and leaves user files and settings untouched; a new macOS version requires a fresh installation. See [Upgrade](docs/INSTALL.en.md#upgrade).
 
 </details>
 
 <details>
-<summary><b>Something broke and the tablet won't boot. What now?</b></summary>
+<summary><b>How do I recover from a failed installation or a device that won't boot?</b></summary>
 
-The stock bootloader is never changed, so fastboot is always reachable. An interrupted installation resumes from the same work directory. If macOS does not reach the desktop, the boot guard restarts the tablet 180 seconds after power-on, back to Ubuntu in a dual boot. See [Recovery](docs/INSTALL.en.md#recovery).
+The stock bootloader is never modified, so fastboot is always available. An interrupted installation can resume from the same work directory. If macOS does not reach the desktop within three minutes, the device restarts automatically (back to Ubuntu in a dual boot). See [Recovery](docs/INSTALL.en.md#recovery).
 
 </details>
 
-More questions in the [FAQ](docs/FAQ.en.md).
+More answers are in the [FAQ](docs/FAQ.en.md). To report a problem, open an [issue](../../issues); to contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues, see [SECURITY](SECURITY.en.md).
 
 ## How it works
 
 ```text
-Your computer (Linux)
-│  Inputs: macOS, SDKs and KDK downloaded from Apple, plus this repository
+Linux host
+│  Inputs: macOS, SDKs and KDK obtained from Apple, plus this repository
 │
-├─▶ tools/build    one command, about an hour, makes the bundle (for your own tablet only)
-└─▶ tools/install  over a USB cable, about ten minutes, writes the macOS partitions
+├─▶ tools/build    builds the bundle (personal use only, not redistributable)
+└─▶ tools/install  writes the macOS partitions over USB
                        │
                        ▼
 OnePlus Pad 2 Pro starts
-│  Stock bootloaders (XBL → ABL, unlocked, unchanged); the stock Gunyah hypervisor stays at EL2
+│  Stock bootloaders (XBL → ABL, unlocked, unmodified); the stock Gunyah hypervisor stays at EL2
 │
 ├─▶ Ubuntu: the default in a dual boot
 │
-└─▶ Board UEFI: started directly with macOS alone, or via "Restart to macOS" in Ubuntu; reads BOOT.BIN from the ESP
+└─▶ Board UEFI: started directly with macOS only, or via "Restart to macOS" in Ubuntu; reads BOOT.BIN from the ESP
      └─▶ DarwinBoot: loads the kernel and drivers, builds the device tree from the board parameters
           └─▶ XNU kernel: Apple's open-source kernel plus this project's patches, at EL1
-               └─▶ Native drivers: display, GPU, storage, touch, stylus, keyboard, Wi‑Fi, sound, sensors, power, cameras
+               └─▶ Native drivers: display, GPU, storage, touch, stylus, keyboard, Wi‑Fi, audio, sensors, power, cameras
                     └─▶ macOS desktop
 
 Partitions: Android │ Linux (dual boot) │ macOS: ESP · system volume · Data
 ```
 
-The drivers follow this tablet's mainline Linux port, [linux-sm8750](https://github.com/yzddmr6/linux-sm8750); the macOS system files are downloaded from Apple and assembled on your computer. Details in [Architecture](docs/ARCHITECTURE.en.md).
+The drivers are implemented after this device's mainline Linux port, [linux-sm8750](https://github.com/yzddmr6/linux-sm8750); the macOS system files are obtained from Apple and assembled locally. Details in [Architecture](docs/ARCHITECTURE.en.md).
 
-## Support and contact
+## Sponsor
 
-This project is hard to maintain: a new chip and a closed system, where every driver is written from scratch and debugged on the device again and again, all on the author's own time and energy. If it helps you, you are welcome to scan the code and buy the author a coffee. Entirely voluntary, and thank you for your support!
+Porting macOS to a new mobile platform means implementing kernel patches and device drivers from scratch and debugging them repeatedly on real hardware, which takes substantial effort. This project is developed and maintained independently by its author. If it is useful to you, a donation helps accelerate its development. Entirely voluntary; thank you for your support.
 
-Long technical articles and progress updates are on the WeChat official account; the chat group is on Xiaohongshu (RED), scan to join. For problems, please open an [issue](../../issues).
+Technical articles are published on the WeChat official account 熵减矩阵.
 
 <div align="center">
 <table>
-<tr><th>Buy the author a coffee</th><th>WeChat: 熵减矩阵</th><th>Xiaohongshu: yzddmr6</th></tr>
+<tr><th>WeChat tip</th><th>WeChat official account: 熵减矩阵</th></tr>
 <tr>
 <td align="center"><img src="docs/images/sponsor-wechat.png" height="260" alt="WeChat tip code"></td>
 <td align="center"><img src="docs/images/wechat-official-account.png" height="260" alt="WeChat official account: 熵减矩阵"></td>
-<td align="center"><img src="docs/images/xiaohongshu.jpg" height="260" alt="Xiaohongshu: yzddmr6"></td>
 </tr>
-<tr><td align="center">Tip with WeChat</td><td align="center">Articles · progress</td><td align="center">Chat group · feedback</td></tr>
 </table>
 </div>
 
-To contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues see [SECURITY](SECURITY.en.md).
-
 ## Acknowledgements
 
-This project stands on the shoulders of UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), SunUEFI and the community ports to SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
+This project uses code or designs from UniXNU, Leo Zhang's UniXNU-xiaomipad8pro, Droid-VM, Mesa (Turnip), SunUEFI and community ports to several SM8750 devices. Sources and licences in full are in [NOTICE](NOTICE).
 
 ## License
 
-Original code is BSD-2-Clause-Patent, XNU patches APSL-2.0, code taken from Linux GPL-2.0-only, Mesa/Turnip patches MIT, project images CC-BY-4.0. The SPDX identifier in each file is authoritative; full texts are in [LICENSES/](LICENSES/), and third-party sources and the bundled stock firmware are described in [NOTICE](NOTICE). This repository ships source only; build output must not be distributed, see the [FAQ](docs/FAQ.en.md) for why.
+Original code is BSD-2-Clause-Patent, XNU patches APSL-2.0, code taken from Linux GPL-2.0-only, Mesa/Turnip patches MIT, project images CC-BY-4.0. The SPDX identifier in each file is authoritative; full texts are in [LICENSES/](LICENSES/), and third-party sources and the bundled stock firmware are described in [NOTICE](NOTICE). This repository publishes source only; build output must not be distributed, see the [FAQ](docs/FAQ.en.md) for why.
 
 ## Disclaimer
 
 <details>
-<summary>By downloading, building, installing or using this project you confirm that you have read and agree to these terms (expand to read)</summary>
+<summary>By downloading, building, installing or using this project you confirm that you have read and agree to these terms (click to expand)</summary>
 
 - This project is an experimental preview provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and non-infringement.
 - Unlocking the bootloader, repartitioning and installing a third-party system carry risks, including total data loss, an unbootable tablet, a void warranty or other damage. Decide for yourself whether you accept these risks, and back up before installing.

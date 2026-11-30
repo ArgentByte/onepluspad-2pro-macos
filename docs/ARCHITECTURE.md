@@ -4,22 +4,22 @@
 [English](ARCHITECTURE.en.md)
 
 ```text
-你的电脑（Linux）
-│  输入：Apple 官方下载的 macOS 系统、SDK、KDK，加上本仓源码
+Linux 主机
+│  输入：从 Apple 官方获取的 macOS 系统、SDK、KDK，以及本仓源码
 │
-├─▶ tools/build    一条命令，约 1 小时，生成安装包（只给你自己的平板用）
-└─▶ tools/install  通过 USB 数据线，约 10 分钟，写入 macOS 分区
+├─▶ tools/build    构建安装包（仅供自用，不可分发）
+└─▶ tools/install  经 USB 写入 macOS 分区
                        │
                        ▼
-一加平板 2 Pro 开机
-│  原厂引导程序（XBL → ABL，已解锁，不改动）；原厂 Gunyah 虚拟化层留在 EL2
+一加平板 2 Pro 启动
+│  原厂引导程序（XBL → ABL，已解锁，不作修改）；原厂 Gunyah 虚拟化层保留在 EL2
 │
 ├─▶ Ubuntu：双系统时默认进入
 │
-└─▶ 板级 UEFI：只装 macOS 时直接进入，双系统时在 Ubuntu 菜单点“重启到 macOS”；从 ESP 分区读取 BOOT.BIN
-     └─▶ DarwinBoot：加载内核和驱动，按板级参数生成设备树
-          └─▶ XNU 内核：Apple 开源的内核加上本项目的补丁，运行在 EL1
-               └─▶ 原生驱动：显示、GPU、存储、触控、笔、键盘、Wi‑Fi、声音、传感器、电源、相机
+└─▶ 板级 UEFI：仅安装 macOS 时直接进入，双系统时从 Ubuntu 菜单“重启到 macOS”进入；从 ESP 分区读取 BOOT.BIN
+     └─▶ DarwinBoot：加载内核与驱动，按板级参数生成设备树
+          └─▶ XNU 内核：Apple 开源内核与本项目补丁，运行于 EL1
+               └─▶ 原生驱动：显示、GPU、存储、触控、手写笔、键盘、Wi‑Fi、音频、传感器、电源、相机
                     └─▶ macOS 桌面
 
 存储分区：Android │ Linux（双系统时）│ macOS：ESP · 系统卷 · Data

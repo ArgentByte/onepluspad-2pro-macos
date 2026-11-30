@@ -4,22 +4,22 @@
 [中文](ARCHITECTURE.md)
 
 ```text
-Your computer (Linux)
-│  Inputs: macOS, SDKs and KDK downloaded from Apple, plus this repository
+Linux host
+│  Inputs: macOS, SDKs and KDK obtained from Apple, plus this repository
 │
-├─▶ tools/build    one command, about an hour, makes the bundle (for your own tablet only)
-└─▶ tools/install  over a USB cable, about ten minutes, writes the macOS partitions
+├─▶ tools/build    builds the bundle (personal use only, not redistributable)
+└─▶ tools/install  writes the macOS partitions over USB
                        │
                        ▼
 OnePlus Pad 2 Pro starts
-│  Stock bootloaders (XBL → ABL, unlocked, unchanged); the stock Gunyah hypervisor stays at EL2
+│  Stock bootloaders (XBL → ABL, unlocked, unmodified); the stock Gunyah hypervisor stays at EL2
 │
 ├─▶ Ubuntu: the default in a dual boot
 │
-└─▶ Board UEFI: started directly with macOS alone, or via "Restart to macOS" in Ubuntu; reads BOOT.BIN from the ESP
+└─▶ Board UEFI: started directly with macOS only, or via "Restart to macOS" in Ubuntu; reads BOOT.BIN from the ESP
      └─▶ DarwinBoot: loads the kernel and drivers, builds the device tree from the board parameters
           └─▶ XNU kernel: Apple's open-source kernel plus this project's patches, at EL1
-               └─▶ Native drivers: display, GPU, storage, touch, stylus, keyboard, Wi‑Fi, sound, sensors, power, cameras
+               └─▶ Native drivers: display, GPU, storage, touch, stylus, keyboard, Wi‑Fi, audio, sensors, power, cameras
                     └─▶ macOS desktop
 
 Partitions: Android │ Linux (dual boot) │ macOS: ESP · system volume · Data

@@ -77,7 +77,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
   --layout macos --work /path/to/private-install --erase-android
 ```
 
-备份完成后，安装器把 RAM 安装环境写进 `boot_a` 并读回核对，然后改分区表，擦除 `userdata` 和 `metadata`，写入 macOS 的三个分区，最后写直启 macOS 的 `boot_a` 并重启。开机直接进桌面，默认账户见 [FAQ](FAQ.md#默认账户和口令是什么)。
+备份完成后，安装器把 RAM 安装环境写进 `boot_a` 并读回核对，然后改分区表，擦除 `userdata` 和 `metadata`，写入 macOS 的三个分区，最后写直启 macOS 的 `boot_a` 并重启。开机直接进桌面，默认账户见 [FAQ](FAQ.md#默认账户和密码是什么)。
 
 ### 双系统
 
