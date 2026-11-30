@@ -112,23 +112,18 @@ def graphics():
         '// SPDX-License-Identifier: BSD-2-Clause-Patent\n#pragma once\n'
         f'#define ERHAI_GPU_PASSIVE_MC {policy["thermal_passive_mc"]}\n'
         f'#define ERHAI_GPU_HYSTERESIS_MC {policy["thermal_hysteresis_mc"]}\n')
-    # Build from the pinned donor even when an older build patched its checkout in place.
+    # The driver and the shared headers it includes come from their own pin (pins/gpu.lock.toml), not the native checkout.
+    pin = tomllib.loads((PROJECT / 'pins/gpu.lock.toml').read_text())['source']
     with tempfile.TemporaryDirectory(dir='/build') as tmp:
         stage = Path(tmp)
         archive = stage / 'gpu.tar'
-        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/PianoA830')
+        run('git', '-C', '/build/gpu-source', 'archive', '--output', archive, pin['commit'],
+            'package/PianoA830', 'package/include')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
-        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
-            '-i', PROJECT / 'drivers/soc/gpu/a830-board.patch')
-        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
-            '-i', PROJECT / 'drivers/soc/gpu/smoothness.patch')
-        run('patch', '-d', stage, '-p1', '--batch', '--forward', '--fuzz=0',
-            '-i', PROJECT / 'drivers/soc/gpu/irq-platform.patch')
-        run('patch', '-d', stage, '-p1', '--batch', '--forward', '--fuzz=0',
-            '-i', PROJECT / 'drivers/soc/gpu/fault-report.patch')
-        run('patch', '-d', stage, '-p1', '--batch', '--forward', '--fuzz=0',
-            '-i', PROJECT / 'drivers/soc/gpu/map-capacity.patch')
+        for name in ('a830-board', 'smoothness', 'irq-platform', 'fault-report'):
+            run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+                '-i', PROJECT / 'drivers/soc/gpu' / (name + '.patch'))
         compile_graphics(stage / 'package/PianoA830')
 
 
@@ -148,8 +143,10 @@ def compile_graphics(root):
     sources += [kits / 'AdrenoPM4/AdrenoPM4.c', *sorted((kits / 'ArmSmmu4K').glob('ArmSmmu4K*.c'))]
     sources += [board / n for n in ['PianoA830.cpp', 'PianoA830Board.cpp', 'PianoA830Survey.cpp']]
     gpu = DRIVERS / 'soc/gpu'
+    # The driver's shared headers come from its own pin (root.parent), ahead of the native checkout's package/include.
     compile_driver('PianoA830', [*sources, gpu / 'VendorFirmware.cpp'],
-                   [a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu], ['ADRENO830_MACOS'])
+                   [a, soc, kits / 'ArmSmmu4K', kits / 'AdrenoPM4', board, INCLUDE, gpu, root.parent / 'include'],
+                   ['ADRENO830_MACOS'])
 
 
 def backlight():

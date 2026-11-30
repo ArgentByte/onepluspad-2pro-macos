@@ -14,6 +14,7 @@ Git 输入以 URL 和提交固定，下载文件以 SHA-256 固定。SDK setting
 - [camera.lock.toml](camera.lock.toml)
 - [dp.lock.toml](dp.lock.toml)
 - [firmware.lock.toml](firmware.lock.toml)
+- [gpu.lock.toml](gpu.lock.toml)
 - [image-tools.lock.toml](image-tools.lock.toml)
 - [kernel-build.lock.toml](kernel-build.lock.toml)
 - [kernel.lock.toml](kernel.lock.toml)

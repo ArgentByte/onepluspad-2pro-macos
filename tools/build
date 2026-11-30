@@ -74,6 +74,14 @@ def checkout(name, pin, inputs, destination, *, objects_only=False):
     run(*git, 'checkout', '-q', '--detach', pin['commit'])
 
 
+def gpu_source(output, inputs):
+    # The GPU driver's own pin: package/PianoA830, its package/include headers and Turnip's ABI header (drivers.py graphics).
+    pin = tomllib.loads((REPO / 'pins/gpu.lock.toml').read_text())['source']
+    source = output / 'gpu-source'
+    checkout('gpu', pin, inputs, source, objects_only=True)
+    return source, pin['commit']
+
+
 def build_jobs():
     return str(max(1, int(os.environ.get('ERHAI_BUILD_JOBS') or os.cpu_count() or 8)))
 
@@ -139,6 +147,7 @@ def gpu_version():
     policy = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['gpu']
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
     state.update((REPO / 'tools/build-support/drivers.py').read_bytes())
+    state.update((REPO / 'pins/gpu.lock.toml').read_bytes())
     for path in sorted(p for p in root.rglob('*') if p.suffix in ('.patch', '.cpp', '.h')):
         state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -404,6 +413,8 @@ def collection(output, inputs, persistent):
     if fresh or rebuild_video:
         pin = tomllib.loads((REPO / 'pins/video.lock.toml').read_text())['source']
         checkout('video', pin, inputs, output / 'video-source', objects_only=True)
+    if fresh or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
+        gpu_source(output, inputs)
     if fresh:
         wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
         wifi_staged = True
@@ -766,8 +777,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
             mounts += ['-v', f'{path.resolve()}:/{name}:ro']
             command += ['--' + name, '/' + name]
         # Boot the desktop with the RAM Data seed. The firmware keeps the panel state.
-        # User GPU buffers beyond the shared pool use wired VM backing, avoiding
-        # a lifetime kernel mapping for each desktop texture and render buffer.
+        # User GPU buffers use wired VM backing, avoiding a lifetime kernel mapping
+        # for each desktop texture and render buffer.
         config = firmware_lock['erhai']
         console = config['ramoops_base'] + config['console_offset']
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
@@ -784,6 +795,9 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += (' data-persist=2 data-store-flatten=1' if persistent
                  else f' data-persist=0 data-volatile-mib={volatile_data_mib(memory_map)} data-volatile-reserve-mib=512')
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+        gpu = board['gpu']
+        args += (f' piano-gpu-mem={gpu["memory"]} piano-gpu-mem-cap-mib={gpu["mapped_cap_mib"]}'
+                 f' piano-gpu-mem-ws-reserve-mib={gpu["render_reserve_mib"]}')
         rtc_off = board['rtc']['sdam_offset']
         sleep_cfg = board['sleep']
         args += ' piano-backlight=2 piano-backlight-auto=1 piano-rotate=3 native-gop-display-builtin=1 piano-input=1 piano-cpuidle=2'
@@ -871,11 +885,10 @@ def turnip_sources(output, inputs):
     abi = directory / 'abi'
     abi.mkdir()
     versioned = abi / 'NativeAdrenoABI.v2.h'
-    shutil.copyfile(native / 'package/PianoA830/adreno830/NativeAdrenoABI.h', versioned)
-    patch = (REPO / 'drivers/soc/gpu/a830-board.patch').read_text()
-    blocks = patch.split('--- a/')
-    header = next('--- a/' + block for block in blocks if block.startswith('package/PianoA830/adreno830/NativeAdrenoABI.h\n'))
-    subprocess.run(['patch', '--batch', '--fuzz=0', str(versioned)], input=header, text=True, check=True)
+    # The ABI header of the kernel driver this image carries: the same commit as the driver (pins/gpu.lock.toml).
+    source, commit = gpu_source(output, inputs)
+    versioned.write_bytes(subprocess.check_output(
+        ['git', '-C', source, 'show', commit + ':package/PianoA830/adreno830/NativeAdrenoABI.h']))
     shutil.copyfile(native / 'tooling/metal/turnip-a830/NativeAdrenoABICompat.h', abi / 'NativeAdrenoABICompat.h')
     includes = '#include "NativeAdrenoABI.v2.h"\n'
     if 'NativeAdrenoParamsOwnedCoherent' not in versioned.read_text():

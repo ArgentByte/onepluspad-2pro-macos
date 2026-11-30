@@ -1,49 +1,8 @@
 SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
-Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb; adapted to 2438556c77c90c22c7b76e57eb8b40c44b35f1af
 
---- a/package/PianoA830/adreno830/A830Cp.cpp
-+++ b/package/PianoA830/adreno830/A830Cp.cpp
-@@ -439,7 +439,7 @@
-     if(!s)s=read(A830CpStepMeInit,A8XX_RBBM_INT_0_STATUS,&irq);
-     if(s)return s;
-     __atomic_thread_fence(__ATOMIC_ACQUIRE);
--    const uint32_t shadow=ring_->memptrs()[A830_MEMPTRS_RPTR/4];
-+    const uint32_t shadow=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
-     stall_.rptr=rptr;stall_.shadow_rptr=shadow;stall_.rbbm_status=status;stall_.int0_status=irq;
-     *idle=rptr==target && shadow==target && !(status&A8XX_RBBM_STATUS_BUSY_MASK) && !(irq&A8XX_RBBM_INT_0_HANG_DETECT);
-     return kIOReturnSuccess;
-@@ -465,7 +465,8 @@
-         if(s)return s;
-         __atomic_thread_fence(__ATOMIC_ACQUIRE);
-         const volatile uint32_t *memptrs=ring_->memptrs();
--        const uint32_t shadow=memptrs[A830_MEMPTRS_RPTR/4],bvShadow=memptrs[A830_MEMPTRS_BV_RPTR/4];
-+        const uint32_t shadow=__atomic_load_n(&memptrs[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
-+        const uint32_t bvShadow=__atomic_load_n(&memptrs[A830_MEMPTRS_BV_RPTR/4],__ATOMIC_RELAXED);
-         stall_.rptr=rptr;stall_.bv_rptr=bv;stall_.shadow_rptr=shadow;stall_.shadow_bv_rptr=bvShadow;
-         if(rptr>=words || shadow>=words)
-             return fail(step,A830ReasonUnexpectedState,A8XX_CP_RB_RPTR,rptr|uint64_t(shadow)<<32,words,kIOReturnIOError);
-@@ -602,7 +603,8 @@
-     }
-     if(ring_->attached()) {
-         __atomic_thread_fence(__ATOMIC_ACQUIRE);
--        d.shadow_rptr=ring_->memptrs()[A830_MEMPTRS_RPTR/4];d.shadow_bv_rptr=ring_->memptrs()[A830_MEMPTRS_BV_RPTR/4];
-+        d.shadow_rptr=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_RPTR/4],__ATOMIC_RELAXED);
-+        d.shadow_bv_rptr=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_BV_RPTR/4],__ATOMIC_RELAXED);
-     }
-     const uint32_t pipes[2]={A8XX_PIPE_BR,A8XX_PIPE_BV};
-     for(unsigned p=0;p<2;++p) {
-@@ -792,7 +794,7 @@
-     *progress={};
-     if(!attached_ || !ring_->attached())return kIOReturnNotReady;
-     __atomic_thread_fence(__ATOMIC_ACQUIRE);
--    progress->fence=ring_->memptrs()[A830_MEMPTRS_FENCE/4];
-+    progress->fence=__atomic_load_n(&ring_->memptrs()[A830_MEMPTRS_FENCE/4],__ATOMIC_ACQUIRE);
-     IOReturn s=read(A830CpStepNonctxt,A8XX_CP_RB_RPTR,&progress->rptr);
-     if(!s)s=read(A830CpStepNonctxt,A8XX_CP_RB_RPTR_BV,&progress->bv_rptr);
-     if(s)return s;
 --- a/package/PianoA830/adreno830/Adreno830Start.cpp
 +++ b/package/PianoA830/adreno830/Adreno830Start.cpp
-@@ -332,9 +332,6 @@
+@@ -376,9 +376,6 @@
       * (NativeAdrenoSandboxGrantList, NativeAdrenoPublish.h, the poster extensions among them). No Apple device identity is claimed. */
      accelerator->setProperty("MetalPluginName","NativeAdrenoMetal");
      accelerator->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice");
@@ -53,7 +12,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      metalAccelerator=accelerator;
      report->step=4;
      return kIOReturnSuccess;
-@@ -1027,7 +1024,7 @@
+@@ -1107,7 +1104,7 @@
          board->irq_smmu_global,board->irq_smmu_cb[0],board->irq_smmu_cb[1],board->irq_smmu_cb[2],board->irq_smmu_cb[3],
          board->irq_scm_waitq};
      for(unsigned i=0;i<Adreno830BoardIrqCount;++i)
@@ -62,7 +21,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      /* Three distinct streams on three distinct stream-match slots; the GPU and GMU contexts on different banks. */
      const bool streams=board->sid_gpu!=board->sid_lpac && board->sid_gpu!=board->sid_gmu && board->sid_lpac!=board->sid_gmu &&
          board->slot_gpu!=board->slot_lpac && board->slot_gpu!=board->slot_gmu && board->slot_lpac!=board->slot_gmu &&
-@@ -1312,7 +1309,7 @@
+@@ -1434,7 +1431,7 @@
      Sm8750SmcResult info={};
      if(Sm8750ScmWaitqInfo(&d->scm,&queues,&intid,&info)!=Sm8750ScmOk || intid<32 || intid>=1020)intid=b->irq_scm_waitq;
      uint32_t readback=0;uint64_t router=0;
@@ -71,30 +30,6 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      if(attached==kIOReturnSuccess && (readback&A830IrqReadbackMask)==A830IrqReadbackEdge)Sm8750ScmSetIrqAttached(&d->scm,1);
      else adreno830_status_irq_off(A830IrqOffScmWaitq);
      adreno830_status_step(A830S2StepProbe);
---- a/package/PianoA830/adreno830/NativeAdrenoABI.h
-+++ b/package/PianoA830/adreno830/NativeAdrenoABI.h
-@@ -37,16 +37,18 @@
-     uint32_t abi_version;
-     uint32_t input_bits;          /* GPU VA bits below 2^input_bits */
-     uint32_t output_bits;         /* physical address bits */
--    uint32_t flags;               /* NativeAdrenoParamsHostImport or zero */
-+    uint32_t flags;               /* NativeAdrenoParams* */
-     uint64_t max_bo_bytes;
- };
- enum {
--    NativeAdrenoParamsHostImport = 1  /* BoImport pins the caller's own pages (an IOSurface's) as a BO */
-+    NativeAdrenoParamsHostImport = 1, /* BoImport pins the caller's own pages (an IOSurface's) as a BO */
-+    NativeAdrenoParamsGpuPrivate = 4  /* a qualified R1 tier accepts GPU-private BoAlloc requests */
- };
-+enum { NativeAdrenoBoAllocGpuPrivate = 4 };
- struct NativeAdrenoAbiBoAlloc {
-     uint64_t bytes;               /* 4KiB multiple, <= max_bo_bytes */
-     uint32_t align_log2;          /* 12..24 */
--    uint32_t contiguous;          /* 1 requires one raw physical span */
-+    uint32_t contiguous;          /* 0 ordinary, 1 contiguous, or NativeAdrenoBoAllocGpuPrivate (no CPU access, import or sharing) */
- };
- struct NativeAdrenoAbiBoAllocReply {
-     uint64_t handle;              /* opaque to userspace, nonzero */
 --- a/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
 +++ b/package/PianoA830/adreno830/NativeAdrenoCpu.cpp
 @@ -7,7 +7,7 @@
@@ -177,7 +112,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
              /* From the default attribute the pmap also cleans and invalidates the page (pmap_sync_wimg), so lines a cacheable view
 --- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
 +++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
-@@ -719,20 +719,7 @@
+@@ -814,20 +814,7 @@
          *options=kIOMapAnywhere|kIOMapInhibitCache;   /* firmware framebuffer: device memory, never cached by the CPU */
          return kIOReturnSuccess;
      }
@@ -199,7 +134,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      if(!lock_)return kIOReturnNotReady;
      native_adreno_view_diag[0]=native_adreno_view_diag[0]+1;
      /* [5]: threads inside this function right now (a thread stuck here, on a lock or in a mapping, shows as a non-zero count that stays). */
-@@ -1142,23 +1129,6 @@
+@@ -1271,23 +1258,6 @@
          {&action,0,sizeof(NativeAdrenoAbiBoImport),0,sizeof(NativeAdrenoAbiBoAllocReply)}};
      native_adreno_metal_diag.ext_entries=native_adreno_metal_diag.ext_entries+1;
      if(selector<256)native_adreno_metal_diag.sel_bits[selector>>5]|=1u<<(selector&31);
@@ -223,7 +158,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      native_adreno_metal_diag.ext_selector=selector;
      native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
      native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
-@@ -1240,7 +1210,7 @@
+@@ -1369,7 +1339,7 @@
  /* limit > 0 caps the connections ever granted to each process name (sheng-gpu-metal-opens): a plugin that crashes its host process on
   * every launch (the process respawns and loads it again) must not keep a system process in a crash loop. Concurrency is the other bound:
   * NativeAdrenoMaxClients connections at a time (ARCHITECTURE 6.2). */
@@ -232,7 +167,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      OSDictionary *properties,IOUserClient **handler,unsigned limit)
  {
      if(handler)*handler=nullptr;
-@@ -1310,10 +1280,6 @@
+@@ -1439,10 +1409,6 @@
      const bool kernel=owningTask==kernel_task;
      char opener[20]={};
      proc_selfname(opener,sizeof opener);
@@ -243,7 +178,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      IOLockLock(g.lock);
      waitForRecoveryLocked();
      /* A global device loss (hang class, no recovery left) refuses a GPU connection (ARCHITECTURE 4.13.4), a page fault never does; a name
-@@ -1373,6 +1339,17 @@
+@@ -1502,6 +1468,17 @@
      *handler=connection;
      return kIOReturnSuccess;
  }
@@ -261,343 +196,6 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  extern "C" void native_adreno_note_property_read(const char *key)
  {
      if(key && !strcmp(key,"MetalPluginName")) {
-@@ -1829,10 +1806,11 @@
-     if(!submitted || !retired)return false;
-     *submitted=*retired=0;
-     if(!__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) || !g.ring || lost())return false;
--    const uint32_t handed=g.ring->lastSubmitted(),recorded=g.ring->completedFence();
-+    const uint32_t recorded=g.ring->completedFence();
-     const volatile uint32_t *memptrs=g.ring->memptrs();
--    const uint32_t written=memptrs?memptrs[1]:recorded;   /* +4: the completed fence the CP writes (struct msm_rbmemptrs) */
--    *submitted=handed;
-+    const uint32_t written=memptrs?__atomic_load_n(&memptrs[1],__ATOMIC_ACQUIRE):recorded;
-+    /* Read the issued bound after sampling the completion a concurrent reset may have published. */
-+    *submitted=g.ring->lastSubmitted();
-     *retired=int32_t(written-recorded)>=0?written:recorded;
-     return true;
- }
---- a/package/PianoA830/adreno830/NativeAdrenoRing.cpp
-+++ b/package/PianoA830/adreno830/NativeAdrenoRing.cpp
-@@ -67,7 +67,7 @@
- 
- IOReturn NativeAdrenoRing::poison()
- {
--    poisoned_=true;return kIOReturnIOError;
-+    __atomic_store_n(&poisoned_,true,__ATOMIC_RELEASE);return kIOReturnIOError;
- }
- void NativeAdrenoRing::enter() const {if(lock_.lock)lock_.lock(lock_.cookie);}
- void NativeAdrenoRing::leave() const {if(lock_.unlock)lock_.unlock(lock_.cookie);}
-@@ -98,7 +98,7 @@
-         }
-         if(tries+1>=NativeAdrenoRingWptrRetries) {
-             ++wptr_.dropped;++wptr_.failures;
--            poisoned_=true;
-+            poison();
-             return kIOReturnTimeout;
-         }
-         if(io_.delay_us)io_.delay_us(io_.cookie,NativeAdrenoRingWptrDelayUs);
-@@ -112,7 +112,7 @@
- {
-     if(cache_.acquire && cache_.acquire(cache_.cookie,fence_,16)) {poison();return rptr_shadow_;}
-     __atomic_thread_fence(__ATOMIC_ACQUIRE);
--    rptr_shadow_=fence_[0];
-+    rptr_shadow_=__atomic_load_n(&fence_[0],__ATOMIC_ACQUIRE);
-     return rptr_shadow_;
- }
- IOReturn NativeAdrenoRing::ibBefore(uint32_t rptr,uint64_t *iova,uint32_t *dwords) const
-@@ -125,6 +125,24 @@
-     *dwords=ring_[(rptr-1)&mask]&0xfffffu;
-     return kIOReturnSuccess;
- }
-+#ifdef ADRENO830_MACOS
-+IOReturn NativeAdrenoRing::ibHolding(uint32_t rptr,uint64_t address,uint64_t *iova,uint32_t *dwords) const
-+{
-+    if(!ring_ || !iova || !dwords)return kIOReturnBadArgument;
-+    *iova=0;*dwords=0;
-+    const uint32_t words=(uint32_t)(ring_bytes_/4),mask=words-1;
-+    for(uint32_t back=4;back<=words;++back) {
-+        const uint32_t at=(rptr-back)&mask,header=ring_[at];
-+        if((header>>28)!=7u || ((header>>16)&0x7fu)!=A8XX_PM4_CP_INDIRECT_BUFFER || (header&0x3fffu)!=3)continue;
-+        const uint64_t start=(uint64_t)ring_[(at+2)&mask]<<32|ring_[(at+1)&mask];
-+        const uint32_t size=ring_[(at+3)&mask]&0xfffffu;
-+        if(address<start || address-start>=4ull*size)continue;
-+        *iova=start;*dwords=size;
-+        return kIOReturnSuccess;
-+    }
-+    return kIOReturnUnsupported;
-+}
-+#endif
- IOReturn NativeAdrenoRing::stallState(uint32_t *out)
- {
-     if(!out)return kIOReturnBadArgument;
-@@ -137,7 +155,7 @@
- {
-     enter();
-     IOReturn status=kIOReturnNotReady;
--    if(attached_ && !poisoned_) {
-+    if(attached_ && !poisoned()) {
-         status=io_.barrier(io_.cookie)?poison():writeWptr(next_);
-     }
-     leave();
-@@ -149,7 +167,7 @@
-  * bit 0; then the cache flush/invalidate with a wait for idle, both threads and IFPC off around the user words. The thread the
-  * user words run on must be BOTH, as Linux selects it (on the Gen8 A840 a BR-only thread stopped Turnip's first submission:
-  * tu_init_hw needs BV to see its buffer). Independent of the bring-up profile (A830Profile.h). */
--IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t *end)
-+IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t waitFor,uint32_t *end)
- {
-     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
-     uint32_t words[NativeAdrenoRingPrologueWords+NativeAdrenoRingResetWords]={0};
-@@ -159,7 +177,7 @@
-     size_t n=packet(words,0,RingThreadControl,&br,1);
-     if(reset) {
-         const uint64_t at4=fence_iova_+A830_MEMPTRS_FENCE;
--        const uint32_t wait[4]={0,(uint32_t)at4,(uint32_t)(at4>>32),seqno_},all=RingResetAll,lrz=RingLrzFlushInvalidate,
-+        const uint32_t wait[4]={0,(uint32_t)at4,(uint32_t)(at4>>32),waitFor},all=RingResetAll,lrz=RingLrzFlushInvalidate,
-             invalidate=RingCacheInvalidate;
-         if(n)n=packet(words,n,RingWaitTimestamp,wait,4);
-         if(n)n=packet(words,n,RingThreadControl,&syncBoth,1);
-@@ -242,7 +260,7 @@
-     void *ring,size_t ring_bytes,uint64_t ring_iova,void *fence,size_t fence_bytes,uint64_t fence_iova,
-     const NativeAdrenoRingRegs *regs)
- {
--    if(attached_ || poisoned_ || ring_ || fence_)return kIOReturnBusy;
-+    if(attached_ || poisoned() || ring_ || fence_)return kIOReturnBusy;
-     if(!io || !io->write32 || !io->read32 || !io->barrier || !cache || !ring || !fence ||
-         ring_bytes<8192 || ring_bytes>(1u<<20) || (ring_bytes&(ring_bytes-1)) ||
-         ((ring_iova|ring_bytes)&(ring_bytes-1)) || (ring_iova&4095) ||
-@@ -263,7 +281,7 @@
- {
-     enter();
-     IOReturn status=kIOReturnSuccess;
--    if(poisoned_)status=kIOReturnBusy;
-+    if(poisoned())status=kIOReturnBusy;
-     else if(!attached_)status=kIOReturnNotReady;
-     else if(outstanding())status=kIOReturnBusy;
-     else {
-@@ -290,42 +308,63 @@
- {
-     return submitWords(words,word_count,wptr,RingFenceNone,NativeAdrenoRingSourceKernel);
- }
--IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source)
-+IOReturn NativeAdrenoRing::replayFramed(const uint32_t *words,size_t word_count,uint32_t fence,uint32_t after,uint32_t source)
-+{
-+    uint32_t replayed=0;
-+    if(!fence)return kIOReturnBadArgument;
-+    return submitWords(words,word_count,&replayed,RingFenceFramed,source,fence,after);
-+}
-+uint32_t NativeAdrenoRing::framedWords(size_t word_count,bool reset)
-+{
-+    const size_t words=word_count+NativeAdrenoRingPrologueWords+(reset?NativeAdrenoRingResetWords:0)+NativeAdrenoRingFramedFenceWords;
-+    return words<UINT32_MAX?uint32_t(words):UINT32_MAX;
-+}
-+IOReturn NativeAdrenoRing::submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source,uint32_t replay,
-+    uint32_t after)
- {
-     if(!fence)return kIOReturnBadArgument;
-     *fence=0;
-     if(!words || !word_count || word_count>SIZE_MAX/sizeof(uint32_t))return kIOReturnBadArgument;
-+    if(replay && kind!=RingFenceFramed)return kIOReturnBadArgument;
-     enter();
-     IOReturn status=kIOReturnSuccess;
-     do {
--        if(!attached_ || poisoned_) {status=kIOReturnNotReady;break;}
-+        if(!attached_ || poisoned()) {status=kIOReturnNotReady;break;}
-+        /* A replay takes back a fence this ring issued, after the one it follows: after < replay <= seqno_ (sequence numbers). */
-+        if(replay && ((int32_t)(replay-after)<=0 || (int32_t)(seqno_-replay)<0)) {status=kIOReturnBadArgument;break;}
-+        const uint32_t seq=replay?replay:seqno_+1,waitFor=replay?after:seqno_;
-         const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
-         const bool framed=kind==RingFenceFramed,reset=framed && reset_pending_;
-         const uint32_t extra=kind==RingFenceNone?0:extraWords(framed,reset);
-         /* A stream that cannot fit an empty ring is refused for good; one that does not fit now waits for space. */
-         if(word_count>size_words-NativeAdrenoRingGapWords-extra) {status=kIOReturnNoResources;break;}
-         const uint32_t rptr=readShadow();
--        if(poisoned_) {status=kIOReturnIOError;break;}
-+        if(poisoned()) {status=kIOReturnIOError;break;}
-         if(rptr>=size_words) {status=poison();break;}   /* an impossible read pointer: the CP or the memory is lost */
-         const uint32_t used=(next_-rptr)&mask;
-         if(word_count+extra+NativeAdrenoRingGapWords>size_words-used) {status=kIOReturnBusy;break;}
-         uint32_t at=next_;
--        if(framed && (status=emitPrologue(at,reset,&at)))break;
-+        if(framed && (status=emitPrologue(at,reset,waitFor,&at)))break;
-         for(size_t i=0;i<word_count;++i)ring_[(at+i)&mask]=words[i];
-         at=(at+(uint32_t)word_count)&mask;
-         uint32_t end=at;
--        if(kind==RingFenceKernel)status=emitFence(at,seqno_+1,&end);
--        else if(kind==RingFenceFramed)status=emitFramedFence(at,seqno_+1,&end);
-+        if(kind==RingFenceKernel)status=emitFence(at,seq,&end);
-+        else if(kind==RingFenceFramed)status=emitFramedFence(at,seq,&end);
-         if(status)break;
-         if((status=publish(next_,end)))break;
-         /* The queue meter's stamp (4.13.5) before the barrier: it is in memory before the CP can complete the work. It names whose
--         * work this is and whether it enters a new context (a client switch). */
-+         * work this is and whether it enters a new context (a client switch). A replay stamps its fence again (it waits anew). */
-         if(kind!=RingFenceNone && waiter_.stamp)
--            waiter_.stamp(waiter_.cookie,seqno_+1,(source&NativeAdrenoRingSourceMask)|(reset?NativeAdrenoRingStampContext:0u));
-+            waiter_.stamp(waiter_.cookie,seq,(source&NativeAdrenoRingSourceMask)|(reset?NativeAdrenoRingStampContext:0u));
-         if(io_.barrier(io_.cookie)) {status=poison();break;}   /* dsb: every ring word lands before the CP sees WPTR */
-         if((status=writeWptr(end)))break;
-         next_=end;++submissions_;
-         if(kind==RingFenceNone)*fence=end;
-+        else if(replay) {
-+            ++replays_;
-+            *fence=replay;
-+            if(reset)reset_pending_=false;
-+        }
-         else {
-             __atomic_store_n(&seqno_,seqno_+1,__ATOMIC_RELEASE);
-             *fence=seqno_;
-@@ -346,13 +385,13 @@
-     uint32_t *observed,bool retire)
- {
-     const uint64_t start=clock && clock->now_us?clock->now_us(clock->cookie):0;
--    const uint32_t issued=lastSubmitted();
-     for(;;) {
-         if(cache_.acquire && cache_.acquire(cache_.cookie,fence_,16)) {poison();return NativeAdrenoRingFencePoisoned;}
-         __atomic_thread_fence(__ATOMIC_ACQUIRE);
--        const uint32_t value=fence_[A830_MEMPTRS_FENCE/4];
-+        const uint32_t value=__atomic_load_n(&fence_[A830_MEMPTRS_FENCE/4],__ATOMIC_ACQUIRE);
-         if(observed)*observed=value;
--        if((int32_t)(value-issued)>0) {poison();return NativeAdrenoRingFencePoisoned;}   /* a fence never issued */
-+        /* A submit and recovery can publish a newer fence while this waiter sleeps. */
-+        if((int32_t)(value-lastSubmitted())>0) {poison();return NativeAdrenoRingFencePoisoned;}
-         if((int32_t)(value-fence)>=0) {
-             if(retire)noteCompleted(value);
-             return NativeAdrenoRingFenceComplete;
-@@ -366,7 +405,7 @@
-     uint32_t *observed)
- {
-     if(observed)*observed=0;
--    if(!attached_ || poisoned_)return NativeAdrenoRingFencePoisoned;
-+    if(!attached_ || poisoned())return NativeAdrenoRingFencePoisoned;
-     if(!fence || (int32_t)(fence-lastSubmitted())>0)return NativeAdrenoRingFenceArgument;
-     if(!waiter_.wait)return poll(fence,clock,timeout_us,observed,true);
-     uint32_t seen=0;
-@@ -383,7 +422,7 @@
-     uint32_t *observed)
- {
-     if(observed)*observed=0;
--    if(!attached_ || poisoned_)return NativeAdrenoRingFencePoisoned;
-+    if(!attached_ || poisoned())return NativeAdrenoRingFencePoisoned;
-     if(!fence || (int32_t)(fence-lastSubmitted())>0)return NativeAdrenoRingFenceArgument;
-     if(!waiter_.wait || !timeout_us)return poll(fence,clock,timeout_us,observed,false);
-     uint32_t seen=0;
-@@ -394,14 +433,14 @@
- }
- IOReturn NativeAdrenoRing::waitForSpace(size_t word_count,bool framed,const NativeAdrenoRingClock *clock,uint32_t timeout_us)
- {
--    if(!attached_ || poisoned_)return kIOReturnNotReady;
-+    if(!attached_ || poisoned())return kIOReturnNotReady;
-     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
-     const uint32_t extra=extraWords(framed,framed);
-     if(!word_count || word_count>size_words-NativeAdrenoRingGapWords-extra)return kIOReturnNoResources;
-     const uint64_t start=clock && clock->now_us?clock->now_us(clock->cookie):0;
-     for(;;) {
-         const uint32_t used=(next_-readShadow())&mask;
--        if(poisoned_)return kIOReturnIOError;
-+        if(poisoned())return kIOReturnIOError;
-         if(word_count+extra+NativeAdrenoRingGapWords<=size_words-used)return kIOReturnSuccess;
-         const uint64_t spent=clock && clock->now_us?clock->now_us(clock->cookie)-start:timeout_us;
-         if(spent>=timeout_us)return kIOReturnTimeout;
-@@ -415,7 +454,7 @@
-         } else if(!clock || !clock->idle || clock->idle(clock->cookie))return kIOReturnTimeout;
-     }
- }
--IOReturn NativeAdrenoRing::recover(uint32_t *last)
-+IOReturn NativeAdrenoRing::recover(uint32_t *last,const uint32_t *restart)
- {
-     if(last)*last=0;
-     enter();
-@@ -424,13 +463,18 @@
-     else {
-         for(size_t i=0;i<ring_bytes_/4;++i)ring_[i]=0;
-         const uint32_t issued=seqno_;
--        fence_[A830_MEMPTRS_RPTR/4]=0;fence_[A830_MEMPTRS_BV_RPTR/4]=0;
--        fence_[A830_MEMPTRS_FENCE/4]=issued;fence_[NativeAdrenoRingFenceBvOffset/4]=issued;
-+        /* A restart fence past the last one issued is none: every waiter wakes, as without one. */
-+        const uint32_t to=restart && (int32_t)(issued-*restart)>=0?*restart:issued;
-+        /* Fence waiters and the watchdog still read memptrs while the ring is halted. */
-+        __atomic_store_n(&fence_[A830_MEMPTRS_RPTR/4],0u,__ATOMIC_RELAXED);
-+        __atomic_store_n(&fence_[A830_MEMPTRS_BV_RPTR/4],0u,__ATOMIC_RELAXED);
-+        __atomic_store_n(&fence_[NativeAdrenoRingFenceBvOffset/4],to,__ATOMIC_RELAXED);
-+        __atomic_store_n(&fence_[A830_MEMPTRS_FENCE/4],to,__ATOMIC_RELEASE);
-         __atomic_thread_fence(__ATOMIC_RELEASE);
-         if(io_.barrier(io_.cookie))status=kIOReturnIOError;
-         next_=rptr_shadow_=0;
--        noteCompleted(issued);
--        poisoned_=false;reset_pending_=true;
-+        noteCompleted(to);
-+        __atomic_store_n(&poisoned_,false,__ATOMIC_RELEASE);reset_pending_=true;
-         if(last)*last=issued;
-     }
-     leave();
---- a/package/PianoA830/adreno830/NativeAdrenoRing.h
-+++ b/package/PianoA830/adreno830/NativeAdrenoRing.h
-@@ -126,7 +126,7 @@
-     volatile uint32_t *ring_=nullptr,*fence_=nullptr;
-     size_t ring_bytes_=0,fence_bytes_=0;
-     uint64_t ring_iova_=0,fence_iova_=0;
--    uint32_t next_=0,rptr_shadow_=0,seqno_=0,completed_=0,submissions_=0;
-+    uint32_t next_=0,rptr_shadow_=0,seqno_=0,completed_=0,submissions_=0,replays_=0;
-     bool attached_=false,poisoned_=false,reset_pending_=false;
-     uint32_t context_=0;
-     IOReturn poison();
-@@ -134,12 +134,15 @@
-     void leave() const;
-     IOReturn writeWptr(uint32_t value);
-     uint32_t readShadow();
--    IOReturn emitPrologue(uint32_t at,bool reset,uint32_t *end);
-+    /* wait: the fence a context entry waits for (the newest issued one; a replay's: the fence replayed before it). */
-+    IOReturn emitPrologue(uint32_t at,bool reset,uint32_t wait,uint32_t *end);
-     IOReturn emitFence(uint32_t at,uint32_t seqno,uint32_t *end);
-     IOReturn emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end);
-     IOReturn publish(uint32_t from,uint32_t to);
-     uint32_t extraWords(bool framed,bool reset) const;
--    IOReturn submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source);
-+    /* replay (nonzero, framed only): the submission takes that issued fence again, behind fence after; the numbering does not move. */
-+    IOReturn submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind,uint32_t source,uint32_t replay=0,
-+        uint32_t after=0);
-     NativeAdrenoRingFence poll(uint32_t fence,const NativeAdrenoRingClock *,uint32_t timeout_us,uint32_t *observed,bool retire);
-     void noteCompleted(uint32_t value);
- public:
-@@ -194,13 +197,34 @@
-     /* After the recovery re-initialized the GPU (ARCHITECTURE 4.13.4, M10): ring words and pointers back to 0, memptrs RPTR
-      * shadows 0, the memptrs fences set to the last fence issued so every waiter wakes, the poison lifted, and the next
-      * framed submission carries the context entry. The fence numbering continues. last receives the last fence issued: every
--     * fence in (completed before, last] belongs to a job the recovery failed. Call before A830Cp::startRing/startCp. */
--    IOReturn recover(uint32_t *last);
-+     * fence in (completed before, last] belongs to a job the recovery failed. Call before A830Cp::startRing/startCp.
-+     * UniXNU-piano (2026-11-22, replay): restart (optional, at most the last fence issued) is the fence the memptrs fences go back
-+     * to instead: the jobs after it are replayed (replayFramed) and complete them in order. */
-+    IOReturn recover(uint32_t *last,const uint32_t *restart=nullptr);
-+    /* UniXNU-piano (2026-11-22, private 20261122-render/ANALYSIS.md; the behaviour of Linux msm recover_worker, which replays every
-+     * submit but the hung one): after recover(last, &restart) and the CP restart, a job the recovery kept goes into the ring again with
-+     * ITS OWN fence (issued before: after < fence <= lastSubmitted()) behind the fence after (restart, or the job replayed just
-+     * before it): the framing of submitFramed(), whose context entry, when one is due, waits for after instead of the newest fence.
-+     * words are the job's packets as submitFramed() got them. Busy when they do not fit now; BadArgument for a fence outside (after,
-+     * lastSubmitted()]. The numbering does not move (lastSubmitted() stays). */
-+    IOReturn replayFramed(const uint32_t *words,size_t word_count,uint32_t fence,uint32_t after,
-+        uint32_t source=NativeAdrenoRingSourceExternal);
-+    /* The ring words one framed submission of word_count words takes (reset: with the context entry), without the gap. */
-+    static uint32_t framedWords(size_t word_count,bool reset);
-+    uint32_t replays() const {return replays_;}
-+    size_t memptrsBytes() const {return fence_bytes_;}
-     /* The CP_INDIRECT_BUFFER packet that ends just before ring index rptr (what a thread whose read pointer is rptr executes):
-      * its GPU address and size in dwords. kIOReturnUnsupported when the words there are not that packet. */
-     IOReturn ibBefore(uint32_t rptr,uint64_t *iova,uint32_t *dwords) const;
-+#ifdef ADRENO830_MACOS
-+    /* UniXNU-piano (2026-11-21, a CB0 fault's detail): the nearest CP_INDIRECT_BUFFER packet before ring index rptr, walking back over
-+     * the whole ring, whose buffer [iova, + 4 * dwords) holds address: the IB a pipe's CP_IB1_BASE stands in (CP_IB1_REM_SIZE is what is
-+     * left of it). Reads the words without the ring lock (a diagnostic: a packet being written may be missed or half new).
-+     * kIOReturnUnsupported when no packet does. */
-+    IOReturn ibHolding(uint32_t rptr,uint64_t address,uint64_t *iova,uint32_t *dwords) const;
-+#endif
-     bool attached() const {return attached_;}
--    bool poisoned() const {return poisoned_;}
-+    bool poisoned() const {return __atomic_load_n(&poisoned_,__ATOMIC_ACQUIRE);}
-     uint32_t outstanding() const {return seqno_-__atomic_load_n(&completed_,__ATOMIC_ACQUIRE);}
-     uint32_t lastSubmitted() const {return __atomic_load_n(&seqno_,__ATOMIC_ACQUIRE);}   /* the newest fence handed out */
-     uint32_t completedFence() const {return __atomic_load_n(&completed_,__ATOMIC_ACQUIRE);}
 --- a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
 +++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.c
 @@ -441,6 +441,18 @@
@@ -616,7 +214,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    return rc;
 +}
 +
- static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait_mask)
+ static int transact(Ctx *c, const Sm8750RpmhCmd *cmds, unsigned n, uint32_t wait_mask, uint32_t *response)
  {
      Sm8750RpmhResult *r = c->result;
 @@ -473,9 +485,12 @@
@@ -664,8 +262,8 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +            return restore_irq(c, bit, irq, rc);
      }
  
-     /* Only an untriggered or a completed TCS goes back to the pool. */
-@@ -524,13 +534,14 @@
+     /* CMD_RESP_DATA follows CMD_STATUS for both RSC layouts. Copy it while
+@@ -528,12 +538,14 @@
      r->step = Sm8750RpmhStepCleanup;
      if (wr_checked(c, base + l.control, Sm8750RpmhAmcEnable) || wr_checked(c, base + l.control, 0) ||
          wr_checked(c, base + l.enable, 0) || wr_checked(c, base + l.wait, 0))
@@ -681,14 +279,13 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +            return restore_irq(c, bit, irq, Sm8750RpmhIoError);
 +    }
      r->step = rc ? failed_step : (uint32_t)Sm8750RpmhStepDone;
--    return rc;
-+    return restore_irq(c, bit, irq, rc);
- }
- 
- int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
++    rc = restore_irq(c, bit, irq, rc);
+     if (!rc && response)
+         *response = reply;
+     return rc;
 --- a/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
 +++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750Rpmh.h
-@@ -249,16 +249,16 @@
+@@ -250,16 +250,16 @@
   *     or 2; anything else is refused. NTCS [17:12] and NCMD [31:27] in 3..16, n <= NCMD;
   *  3. the first of TCS 0..2 with CONTROL, CMD_ENABLE and WAIT_FOR_CMPL 0, its IRQ_STATUS bit 0
   *     and STATUS 1;
@@ -711,61 +308,17 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
   * ARC data <= 0xff, VRM data < 0x2000, BCM data with bits 31 and 28 clear. */
  int Sm8750RpmhWriteActive(const Sm8750RpmhIo *drv2, const Sm8750RpmhCmd *cmds, unsigned n,
      uint32_t wait_mask, Sm8750RpmhResult *result);
---- a/package/PianoA830/adreno830/tests/test_ring.cpp
-+++ b/package/PianoA830/adreno830/tests/test_ring.cpp
-@@ -330,6 +330,25 @@
-         CHECK(r.detach()==kIOReturnBusy);
-         ++cases;
-     }
-+    /* A poll started on fence 1 must accept fence 2 after another submission and reset. */
-+    {
-+        reset();NativeAdrenoRing r;
-+        const uint32_t word=0x70000000;
-+        uint32_t first=0,observed=0;
-+        CHECK(attach(r)==kIOReturnSuccess && r.submit(&word,1,&first)==kIOReturnSuccess && first==1);
-+        const NativeAdrenoRingClock resetClock{&r,[](void *) {return clock_us;},[](void *cookie) {
-+            auto &ring=*static_cast<NativeAdrenoRing *>(cookie);
-+            const uint32_t word=0x70000000;
-+            uint32_t second=0,last=0;
-+            CHECK(ring.submit(&word,1,&second)==kIOReturnSuccess && second==2);
-+            CHECK(ring.recover(&last)==kIOReturnSuccess && last==second);
-+            ++clock_us;
-+            return 0;
-+        }};
-+        CHECK(r.wait(first,&resetClock,10,&observed)==NativeAdrenoRingFenceComplete);
-+        CHECK(observed==2 && r.completedFence()==2 && !r.poisoned());
-+        ++cases;
-+    }
-     /* The ring lock brackets every submission, kick and recover exactly once; waits never take it. */
-     {
-         reset();NativeAdrenoRing r;CHECK(attach(r)==kIOReturnSuccess);r.setLock(&ringLock);
-@@ -379,6 +398,15 @@
-         uint64_t iova=0;uint32_t dwords=0;
-         CHECK(r.ibBefore(4,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
-         CHECK(r.ibBefore(5,&iova,&dwords)==kIOReturnUnsupported);
-+#ifdef ADRENO830_MACOS
-+        /* UniXNU-piano (2026-11-21): the packet whose buffer holds an address, walking back from a read pointer over the whole ring
-+         * (a fault's IB1 size); an address past the buffer has none. */
-+        CHECK(r.ibHolding(4,0x912345000ull,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
-+        CHECK(r.ibHolding(4,0x912345000ull+4*0x3f,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
-+        CHECK(r.ibHolding(0,0x912345000ull+8,&iova,&dwords)==kIOReturnSuccess && iova==0x912345000ull && dwords==0x40);
-+        CHECK(r.ibHolding(4,0x912345000ull+4*0x40,&iova,&dwords)==kIOReturnUnsupported && !iova && !dwords);
-+        CHECK(r.ibHolding(4,0x912345000ull,nullptr,&dwords)==kIOReturnBadArgument);
-+#endif
-         peer.fail_read=peer.reads.size()+1;
-         CHECK(r.stallState(out)==kIOReturnIOError && r.poisoned());
-         ++cases;
 --- a/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
 +++ b/package/PianoA830/adreno830/tests/test_sm8750_rpmh.c
-@@ -281,6 +281,7 @@
+@@ -282,6 +282,7 @@
      long complete_ms;                       /* completion this long after the trigger; < 0 never */
      long status_lag_ms;                     /* STATUS turns idle this long after every CMD_STATUS completed */
      uint64_t idle_at;
 +    int suppress_irq;                       /* idle and command status without a new completion IRQ */
      int partial;                            /* last command never gets COMPL */
      int garbage;                            /* CMD_STATUS reads 0xffffffff after completion */
-     unsigned pending;
-@@ -332,7 +333,7 @@
+     uint32_t read_response;
+@@ -334,7 +335,7 @@
          if (reg != b + m->control || !(value & Sm8750RpmhAmcTrigger))
              continue;
          CHECK(s < Sm8750RpmhActiveTcs && value == (Sm8750RpmhAmcEnable | Sm8750RpmhAmcTrigger));
@@ -774,7 +327,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
          CHECK(m->nsent < 32);
          m->triggered = 1;
          Sent *t = &m->sent[m->nsent++];
-@@ -384,7 +385,8 @@
+@@ -388,7 +389,8 @@
      if (m->now < m->idle_at)
          return;
      m->regs[(b + m->status) / 4] = 1;
@@ -784,7 +337,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      m->pending = ~0u;
      m->idle_at = 0;
  }
-@@ -841,13 +843,13 @@
+@@ -845,13 +847,13 @@
      const struct {
          uint32_t reg, value;
      } want[] = {
@@ -800,7 +353,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      };
      CHECK(m->nlog == sizeof(want) / sizeof(want[0]));
      for (unsigned i = 0; i < m->nlog; i++)
-@@ -953,7 +955,8 @@
+@@ -985,7 +987,8 @@
      m->ignored = 0;
      CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhOk && r.tcs == 0);  /* cleaned TCS is reused */
  
@@ -810,7 +363,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      m->nlog = 0;
      CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.step == Sm8750RpmhStepIrqMask);
      CHECK(m->nlog == 1 && m->nsent == 1);
-@@ -969,6 +972,7 @@
+@@ -1001,6 +1004,7 @@
  
      Rsc *m = rsc_new(3, 16);
      Sm8750RpmhIo io = rsc_io(m);
@@ -818,7 +371,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      m->lost_after_trigger = tcs(0) + m->control;            /* CONTROL keeps 0x01010000 */
      CHECK(Sm8750RpmhWriteActive(&io, cmds, 2, 3, &r) == Sm8750RpmhIoError && r.tcs == 0 && m->nsent == 1);
      CHECK(r.step == Sm8750RpmhStepCleanup && r.status == 1 && r.command[1] == 0x10100);
-@@ -1000,13 +1004,14 @@
+@@ -1032,13 +1036,14 @@
  
      m = rsc_new(3, 16);
      io = rsc_io(m);
@@ -837,7 +390,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      free(m);
  
      /* Never triggered, and the cleanup fails too: the cleanup failure is the one reported, and the
-@@ -1022,7 +1027,7 @@
+@@ -1054,7 +1059,7 @@
      free(m);
  }
  
@@ -846,7 +399,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  static void test_tcs_status_lag(void)
  {
      Rsc *m = rsc_new(3, 16);
-@@ -1041,6 +1046,7 @@
+@@ -1073,6 +1078,7 @@
      Sm8750RpmhIo io = rsc_io(m);
      Sm8750RpmhResult r;
      const Sm8750RpmhCmd ddr[3] = {{0x50008, 0x642c50b1}, {0x50004, 0x22160858}, {0x50000, 0x60000000}};
@@ -854,7 +407,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      m->complete_ms = -1;
      CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhTimeout);
      CHECK(r.tcs == 0 && r.polls == 2000 && r.step == Sm8750RpmhStepPoll && m->now == 2000000);
-@@ -1052,15 +1058,15 @@
+@@ -1084,15 +1090,15 @@
      CHECK(Sm8750RpmhWriteActive(&io, ddr, 3, 5, &r) == Sm8750RpmhOk && r.tcs == 1 && r.busy == 1 && r.polls == 3);
      CHECK(reg_of(m, 0xd00) == 0x86 && reg_of(m, tcs(0) + m->control) == 0x01010000);
  
@@ -880,15 +433,15 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  
 --- a/package/PianoA830/board/PianoA830.cpp
 +++ b/package/PianoA830/board/PianoA830.cpp
-@@ -38,6 +38,7 @@
- #include <stdarg.h>
- #include <string.h>
+@@ -42,6 +42,7 @@
+ #include <PianoBoardTemps.h>
+ #include <PianoGpuAndroidPreset.h>
  #include "PianoA830.h"
 +#include "VendorFirmware.h"
  #include "PianoA830Rows.h"
  #include "A830Idle.h"
  #include "A830Dcvs.h"
-@@ -63,6 +64,7 @@
+@@ -219,6 +220,7 @@
  extern "C" const Adreno830Board *piano_a830_board(void);
  
  extern "C" void proc_selfname(char *, int);
@@ -896,7 +449,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  extern "C" IOReturn native_adreno_new_user_client(IOService *, task_t, void *, uint32_t, OSDictionary *, IOUserClient **, unsigned);
  extern "C" void native_adreno_note_property_read(const char *);
  extern "C" int vsnprintf(char *, size_t, const char *, va_list) __attribute__((format(printf, 3, 0)));
-@@ -1101,6 +1103,7 @@
+@@ -1994,6 +1996,7 @@
    OSDeclareDefaultStructors(PianoA830)
  public:
    IOService *probe(IOService *provider, SInt32 *score) override;
@@ -904,7 +457,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    bool start(IOService *provider) override;
    IOReturn setPowerState(unsigned long state, IOService *device) override;
    IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2, void *param3,
-@@ -1133,6 +1136,24 @@
+@@ -2039,6 +2042,24 @@
  }
  }  // namespace
  
@@ -929,7 +482,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  bool PianoA830::start(IOService *provider)
  {
    if (!IOService::start(provider)) return false;
-@@ -1143,7 +1164,7 @@
+@@ -2052,7 +2073,7 @@
      piano_a830_note("piano-gpu=%u: unknown level (1 survey, 2 bring-up); nothing done", gLevel);
      return true;
    }
@@ -938,7 +491,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    gTrace = gLevel >= 2 && traceArg != 0;
    gTraceSync = gLevel >= 2 && traceArg == 3;   // the driver gets 1 (PianoA830Board.cpp)
    gLoggerPollMs = bootArg("piano-gpu-logger-ms", 0);
-@@ -1192,12 +1213,6 @@
+@@ -2156,12 +2177,6 @@
                      gTraceSync ? "polling every 1 ms" : gLoggerPollMs ? "polling: piano-gpu-logger-ms" : "woken by each line, a look once a second",
                      gTraceSync ? "; piano-gpu-trace=3: each trace line printed before its access by the thread making it" : "");
    }
@@ -951,7 +504,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    const bool following = gDisplayFollow.start(displayChanged, nullptr);
    piano_a830_note("display power: %s; display off: the mailbox looked at every %u ms (piano-gpu-mailbox-dark-ms, 0: as lit)",
                    following ? "following NativeGopDisplay's messages" : "NOT followed (no notification)", mailboxPoll ? 0u : mailboxDarkMs);
-@@ -1278,7 +1293,6 @@
+@@ -2251,7 +2266,6 @@
  {
    if (!IOAccelerator::start(provider)) return false;
    // The processes an XNU sandbox-grant patch would let open the user client (inert without one; NativeAdrenoPublish.h, macOS list).
@@ -959,7 +512,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    registerService();
    piano_a830_note("Metal accelerator AGXAccelerator on %s (MetalPluginName NativeAdrenoMetal)", provider->getName());
    return true;
-@@ -1287,49 +1301,36 @@
+@@ -2260,49 +2274,36 @@
  IOReturn AGXAccelerator::newUserClient(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties, IOUserClient **handler)
  {
    const unsigned limit = bootArg("piano-gpu-metal-opens", 0);   // connections ever granted to the plugin (0 = no limit)
@@ -978,12 +531,10 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 -                    (unsigned long long)(ns / 1000000ull));
 -  }
 -  return status;
--}
--
--static void notePropertyRead(const char *key)
 +  return native_adreno_new_user_client(this, owningTask, securityID, type, properties, handler, limit);
-+}
-+
+ }
+ 
+-static void notePropertyRead(const char *key)
 +static OSObject *notePropertyRead(const char *key, OSObject *value)
  {
    native_adreno_note_property_read(key);
@@ -997,11 +548,10 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    char name[32] = {};
      proc_selfname(name, sizeof name);
 -    piano_a830_note("%s reads MetalPluginName", name);
--  }
 +    const OSString *string = OSDynamicCast(OSString, value);
 +    const char *description = string ? string->getCStringNoCopy() : (value ? "present" : "absent");
 +    piano_a830_note("%s reads %s = %s (pid %d)", name, key, description, proc_selfpid());
-+  }
+   }
 +  return value;
  }
  
@@ -1023,44 +573,45 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  {
 -  notePropertyRead(key);
 -  return IORegistryEntry::copyProperty(key);
--}
 +  return notePropertyRead(key, IORegistryEntry::copyProperty(key));
-+}
+ }
 --- a/package/PianoA830/board/PianoA830Board.cpp
 +++ b/package/PianoA830/board/PianoA830Board.cpp
-@@ -19,15 +19,9 @@
- #include <string.h>
+@@ -20,17 +20,11 @@
  #include "Adreno830Board.h"
+ #include "A830QualificationTop.h"
  #include "Sm8750SocInfo.h"
 -#include "PianoGpuInputs.h"
 -#include "PianoGpuFirmwarePins.h"   // generated by tooling/k27/build-native-piano-a830.sh from board/piano-gpu-firmware.json
 +#include "erhai/ErhaiGpuInputs.h"
 +#include "VendorFirmware.h"
  #include "PianoA830.h"
--
+ #include <PianoGpuAndroidPreset.h>
+ 
 -// The images of the generated firmware source (strong), or the driver's weak zero-length defaults without firmware.
 -extern "C" const uint8_t native_adreno_firmware_image[], native_adreno_sqe_firmware_image[], native_adreno_aqe_firmware_image[],
 -    native_adreno_zap_image[];
 -extern "C" const uint64_t native_adreno_firmware_image_size, native_adreno_sqe_firmware_image_size,
 -    native_adreno_aqe_firmware_image_size, native_adreno_zap_image_size;
- 
+-
  namespace {
  Adreno830Board board;
-@@ -49,13 +43,6 @@
- const uint8_t binCounts[Adreno830BinCount] = {PIANO_GPU_BIN0_COUNT, PIANO_GPU_BIN1_COUNT, PIANO_GPU_BIN2_COUNT,
+ unsigned runLevel;
+@@ -52,13 +46,6 @@
                                                PIANO_GPU_BIN3_COUNT, PIANO_GPU_BIN4_COUNT, PIANO_GPU_BIN5_COUNT};
  const uint32_t socIds[] = PIANO_GPU_SOC_IDS;
--
+ 
 -Adreno830Firmware image(const uint8_t *bytes, uint64_t length, const uint8_t (&pin)[32])
 -{
 -  Adreno830Firmware firmware = {bytes, length, {}};
 -  for (unsigned i = 0; i < 32; ++i) firmware.sha256[i] = pin[i];
 -  return firmware;
 -}
- 
+-
  void fillBoard(Adreno830Board *b)
  {
-@@ -101,7 +88,7 @@
+   *b = {};
+@@ -103,7 +90,7 @@
    b->slot_gmu = 1;
    b->cb_gpu = 0;
    b->cb_gmu = 2;
@@ -1069,7 +620,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    b->pool_mib = piano_a830_pool_default(max_mem);   // the 13T's 512 MiB was 95 % used by the login screen alone (PianoA830.h)
    b->qfprom_speedbin_offset = PIANO_GPU_QFPROM_SPEEDBIN_OFFSET;
    b->speedbin_bits = PIANO_GPU_SPEEDBIN_BITS;
-@@ -127,10 +114,10 @@
+@@ -129,10 +116,10 @@
    b->ubwc_mode = PIANO_GPU_UBWC_MODE;
    b->min_access_length = PIANO_GPU_MIN_ACCESS_LENGTH;
    b->highest_bank_bit = 16;   // Gen8 constant (the driver's ARCHITECTURE 3.2 D, 4.14.3), not a DT value
@@ -1084,20 +635,20 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  }
  
  // The driver's names (Adreno830KnobTable) are "pagani-gpu-*", "pagani-screenoff", "pagani-diag": piano's are the same with "piano-".
-@@ -148,6 +135,10 @@
-   if (PE_parse_boot_argn(name, value, sizeof *value)) {
-     // piano-gpu-trace=3 is the board's synchronous printing (PianoA830.cpp); the driver's trace counts runs as with 1.
+@@ -161,6 +148,10 @@
      if (!strcmp(name, "piano-gpu-trace") && *value == 3) *value = 1;
-+    return true;
-+  }
-+  if (!strcmp(name, "piano-gpu-trace")) {
-+    *value = 0;
      return true;
    }
-   if (runLevel >= 2 && !strcmp(name, "piano-gpu-status")) {   // the diagnostic page rows in the log by default
++  if (!strcmp(name, "piano-gpu-trace")) {
++    *value = 0;
++    return true;
++  }
+   // gpu/throttle1: the Android-curve preset (PianoGpuAndroidPreset.h) when no GPU qualification argument is given
+   if (const pianogpu::PresetArg *preset = pianogpu::presetEntry(name))
+     if (pianogpu::presetActive(rawBootArgument, nullptr, presetLevel())) {
 --- a/package/PianoA830/board/PianoA830Survey.cpp
 +++ b/package/PianoA830/board/PianoA830Survey.cpp
-@@ -16,16 +16,11 @@
+@@ -16,17 +16,12 @@
  #include <IOKit/IOMemoryDescriptor.h>
  #include <string.h>
  #include "PianoA830.h"
@@ -1108,14 +659,15 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  #include "Adreno830Board.h"
  #include "A830Regs.h"
  #include "NativeAdrenoSha256.h"
--
+ 
 -extern "C" const uint8_t native_adreno_firmware_image[], native_adreno_sqe_firmware_image[], native_adreno_aqe_firmware_image[],
 -    native_adreno_zap_image[];
 -extern "C" const uint64_t native_adreno_firmware_image_size, native_adreno_sqe_firmware_image_size,
 -    native_adreno_aqe_firmware_image_size, native_adreno_zap_image_size;
- 
+-
  namespace {
  struct Win {
+   IOMemoryMap *map = nullptr;
 @@ -100,21 +95,9 @@
    piano_a830_note("inputs: INTID gpu %u cx_host %u hfi %u gmu %u smmu %u cb %u..%u scm-waitq %u; SID gpu %u lpac %u gmu %u; digest %.16s",
                    PIANO_GPU_IRQ_GPU, PIANO_GPU_IRQ_CX_HOST, PIANO_GPU_IRQ_HFI, PIANO_GPU_IRQ_GMU, PIANO_GPU_IRQ_SMMU_GLOBAL, cb[0], cb[3],

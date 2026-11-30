@@ -2,7 +2,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 
 --- a/package/PianoA830/adreno830/A830Recovery.cpp
 +++ b/package/PianoA830/adreno830/A830Recovery.cpp
-@@ -190,6 +190,9 @@
+@@ -290,6 +290,9 @@
          s.cpIntGlobal=rd(A830PowerWinGpu,gpuReg(A8XX_CP_INTERRUPT_STATUS_GLOBAL));
          s.cpRlError[0]=rd(A830PowerWinGpu,gpuReg(A8XX_CP_RL_ERROR_DETAILS_0));
          s.cpRlError[1]=rd(A830PowerWinGpu,gpuReg(A8XX_CP_RL_ERROR_DETAILS_1));
@@ -10,11 +10,11 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 +        s.ucheClientPf=rd(A830PowerWinGpu,gpuReg(A8XX_UCHE_CLIENT_PF))&0x7Fu;
 +#endif
          if(rops_.readPipe) {
-             uint32_t lo=0,hi=0;
-             if(rops_.readPipe(rops_.context,A8XX_PIPE_BR,A8XX_CP_IB1_BASE,&lo)==kIOReturnSuccess &&
+             A830IbState br{};
+             readIbs(A8XX_PIPE_BR,&br);
 --- a/package/PianoA830/adreno830/A830Recovery.h
 +++ b/package/PianoA830/adreno830/A830Recovery.h
-@@ -42,6 +42,9 @@
+@@ -47,6 +47,9 @@
      uint32_t smmuFsr[2];
      uint64_t smmuFar[2];
      uint64_t detail;
@@ -23,34 +23,10 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 +#endif
  };
  
- /* The gate of the ABI shell (NativeAdrenoPublish/UserClient). */
---- a/package/PianoA830/adreno830/Adreno830Start.cpp
-+++ b/package/PianoA830/adreno830/Adreno830Start.cpp
-@@ -912,9 +912,20 @@
- {
-     const bool gpu=fault.cb==g830.board->cb_gpu;
-     if(gpu)native_adreno_note_page_fault(fault.far,fault.completed,fault.issued,fault.sampled!=0);
--    if(g830.fault_lines[gpu]<A830SmmuFaultLines && adreno830_status_diag_lines()) {
-+#ifdef ADRENO830_MACOS
-+    /* UniXNU-piano: the GPU bank's first faults of a boot on the console with their syndrome, whatever the trace settings: FSYNR1
-+     * names the GPU block that made the access (Linux a6xx_fault_block: CP, VFD, TP, SP, ...), FSYNR0 whether it was a write. */
-+    const bool console=gpu;
-+#else
-+    const bool console=false;
-+#endif
-+    if(g830.fault_lines[gpu]<A830SmmuFaultLines && (console || adreno830_status_diag_lines())) {
-         char line[A830SmmuFaultLineBytes];
-         A830SmmuFaultLine(line,fault);
-+#ifdef ADRENO830_MACOS
-+        if(console)boot_progress_gpu_event(line+4);   /* without the leading "gpu ": the board prints "PianoA830: gpu " */
-+        else
-+#endif
-         boot_progress_trace(line);
-         ++g830.fault_lines[gpu];
-     }
+ /* One pipe's IB1 and IB2 (CP_IB1/IB2_BASE and _REM_SIZE through CP_APERTURE_CNTL_HOST): base and the dwords left. A830Recovery::readIbs
 --- a/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
 +++ b/package/PianoA830/adreno830/NativeAdrenoPublish.cpp
-@@ -1409,6 +1409,22 @@
+@@ -1538,6 +1538,22 @@
              native_adreno_fault_attribution[NativeAdrenoFaultAlike],native_adreno_fault_attribution[NativeAdrenoFaultApart],
              native_adreno_fault_attribution[NativeAdrenoFaultUndecided],native_adreno_fault_attribution[NativeAdrenoFaultPolled]);
          boot_progress_gpu_event(line);
@@ -73,7 +49,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      }
  #endif
      return attributed;
-@@ -1823,7 +1839,7 @@
+@@ -2150,7 +2166,7 @@
      if(!s)return;
      static const char *const causes[]={"none","hang detect","CP HW error","watchdog: no progress","GMU fault","GMU watchdog",
                                         "WPTR fence","self-test","slumber","wake","HFI"};
@@ -82,7 +58,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      snprintf(line,sizeof line,"hang snapshot 1/3: %s (detail %#llx), fence %u of %u submitted, RBBM %08x/%08x INT0 %08x, CX %s GX %s",
          s->cause<sizeof causes/sizeof causes[0]?causes[s->cause]:"?",(unsigned long long)s->detail,s->fence,s->lastSubmitted,
          s->rbbmStatus,s->rbbmStatus1,s->int0Status,s->cxOn?"on":"off",s->gxOn?"on":"off");
-@@ -1831,9 +1847,9 @@
+@@ -2158,9 +2174,9 @@
      snprintf(line,sizeof line,"hang snapshot 2/3: RPTR %u WPTR %u, BR IB1 %#llx+%u IB2 %#llx+%u, RL error %08x %08x",s->cpRptr,s->cpWptr,
          (unsigned long long)s->ib1Base,s->ib1Rem,(unsigned long long)s->ib2Base,s->ib2Rem,s->cpRlError[0],s->cpRlError[1]);
      boot_progress_gpu_event(line);
@@ -93,5 +69,5 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 +        " UCHE client %u",s->pipeHwFault[0],s->pipeIntStatus[0],s->pipeStatus[0],s->pipeProtect[0],s->pipeHwFault[1],s->pipeIntStatus[1],
 +        s->smmuFsr[0],(unsigned long long)s->smmuFar[0],s->ucheClientPf);
      boot_progress_gpu_event(line);
- }
- #endif
+     /* 2026-11-21 (WS-CRASH-WALLPAPER.md): whose windows the IB1, IB2 and FAR are in, and who holds a window now ("-": a window nobody
+      * holds), so a fault in a window with no client names the reference's owner. */

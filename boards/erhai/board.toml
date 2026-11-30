@@ -428,6 +428,14 @@ rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
 # PianoThermal owns the 125 C critical shutdown for all SoC zones.
 thermal_passive_mc = 105000
 thermal_hysteresis_mc = 5000
+# GPU memory model (piano-gpu-mem): "paged" maps each buffer with one record and builds the
+# page tables on demand, so neither a fixed buffer pool nor a range table bounds the desktop.
+memory = "paged"
+# Paged mode's two budgets (piano-gpu-mem-cap-mib, piano-gpu-mem-ws-reserve-mib): the GPU-mapped bytes of all clients
+# together, and the part of it only the render server may use. The upstream driver's daily values on a 13 GiB system;
+# about half of this board's 15144 MiB, and the first figure to revisit with measured desktop peaks.
+mapped_cap_mib = 7168
+render_reserve_mib = 1536
 
 # OPD2413 512 GB stock geometry; prepare-dualboot.py at the installer source pin.
 # Existing userdata is deliberately not moved to a new alignment.

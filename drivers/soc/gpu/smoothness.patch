@@ -2,7 +2,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 
 --- a/package/PianoA830/adreno830/A830Dcvs.cpp
 +++ b/package/PianoA830/adreno830/A830Dcvs.cpp
-@@ -93,18 +93,22 @@
+@@ -96,18 +96,22 @@
  void A830Dcvs::setAcd(bool running)
  {
      config_.acd=running;
@@ -33,13 +33,10 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  }
 --- a/package/PianoA830/adreno830/A830Irq.cpp
 +++ b/package/PianoA830/adreno830/A830Irq.cpp
-@@ -251,6 +251,26 @@
-     /* annibale with pagani-gpu-irq=1: its hw_init left every RBBM interrupt masked; only the fence one is unmasked, once the
-      * line is attached (nothing is pending: cleared above). */
-     if(result==kIOReturnSuccess && config_.own_mask && !gpu_guard_.off())gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask);
-+    return result;
-+}
-+
+@@ -254,6 +254,26 @@
+     return result;
+ }
+ 
 +IOReturn A830Irq::setUserEnabled(bool enabled,uint32_t intid)
 +{
 +    if(!started_)return kIOReturnNotReady;
@@ -57,20 +54,23 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 +    const IOReturn result=gpu_guard_.resume();
 +    if(result==kIOReturnSuccess)gpuWrite(A8XX_RBBM_INT_0_MASK,config_.own_mask?config_.own_mask:A8XX_INT_MASK);
 +    else __atomic_store_n(&user_polled_,true,__ATOMIC_RELEASE);
-     return result;
- }
- 
++    return result;
++}
++
+ void A830Irq::fallBack()
+ {
+     RecoveryAccess access(*this);
 --- a/package/PianoA830/adreno830/A830Irq.h
 +++ b/package/PianoA830/adreno830/A830Irq.h
-@@ -210,6 +210,7 @@
+@@ -211,6 +211,7 @@
      uint32_t lost_kind_=0;        /* a global loss raised from the top half (AHB fence), handled by lostWork */
      uint32_t self_lock_=0;        /* aperture serialization without a hook */
      bool started_=false,gx_on_=true,ifpc_=false,fatal_masked_=false,loss_active_=false;
 +    bool user_polled_=false;      /* runtime control, independent of the storm/self-test fallback */
      bool polled_=false;           /* fallBack(): 332 stays off for the boot, restore() leaves it off */
-     static void primaryTrampoline(void *context);
-     static void cxHostTrampoline(void *context);
-@@ -244,7 +245,7 @@
+     uint32_t recoveryUsers_=0;
+     bool recoveryQuiesced_=false;
+@@ -254,7 +255,7 @@
       * not woken by it): 332 off for the rest of the boot (device-side mask 0, SPI disabled, irq_off bit 0), so waiters poll
       * their 16 ms slice and the DCVS thread retires, as in the first round. restore() leaves it off. Thread context. */
      void fallBack();
@@ -79,9 +79,9 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      /* The top half (ARCHITECTURE 4.12.3); handler context = this. */
      void primary();
      static void primary(void *context) {static_cast<A830Irq *>(context)->primary();}
-@@ -274,6 +275,8 @@
-      * after fallBack() 332 stays off. */
-     IOReturn quiesce(bool force);
+@@ -286,6 +287,8 @@
+     IOReturn quiesceForRecovery(); // host IRQs only, safe even when GX is unreachable
+     bool recoveryUsersDrained() const {return !__atomic_load_n(&recoveryUsers_,__ATOMIC_SEQ_CST);}
      IOReturn restore();
 +    // Caller holds power access; applies a user request without clearing a hardware fallback.
 +    IOReturn setUserEnabled(bool enabled,uint32_t intid);
@@ -90,15 +90,15 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      bool ifpc() const {return __atomic_load_n(&ifpc_,__ATOMIC_ACQUIRE);}
 --- a/package/PianoA830/adreno830/Adreno830Start.cpp
 +++ b/package/PianoA830/adreno830/Adreno830Start.cpp
-@@ -21,6 +21,7 @@
- #include "A830PowerState.h"
- #include "A830Recovery.h"
- #include "A830Dcvs.h"
+@@ -27,6 +27,7 @@
+ #include "A830Bind.h"
+ #include "../../include/PianoGpuQualificationDisplay.h"
+ #include <stdarg.h>
 +#include <ErhaiGpuPolicy.h>
  #ifdef ADRENO830_MACOS
  #include "A830Idle.h"
  #include "A830Suspend.h"
-@@ -1163,7 +1164,7 @@
+@@ -1244,7 +1245,7 @@
       * pagani-gpu-maxlevel: the annibale profile keeps the whole selected table too (A830VotesFullTable). */
      adreno830_status_step(A830S0StepVotes);
      const uint32_t options=((b->knobs.hfi&1u)?uint32_t(A830VotesLinuxDependency):0u)|
@@ -107,16 +107,16 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      if((r=A830Votes::build(d->rpmh,*b,d->levels,options,&d->votes))!=kIOReturnSuccess)
          return refuse(f,A830S0StepVotes,A830ReasonCmdDb,d->votes.error_resource,
                        uint64_t(d->votes.error_step)<<16|(d->votes.error_value&0xffff),0,r);
-@@ -1977,7 +1978,7 @@
+@@ -2218,7 +2219,7 @@
                 irqErrorNoted};
      /* annibale with pagani-gpu-irq=1: its hw_init masks every RBBM interrupt; A830Irq unmasks the fence one itself while 332
       * is attached (after the attach below, again after every re-initialization of the device side). */
 -    irq.own_mask=adreno830_annibale() && b->knobs.irq?uint32_t(A830_INT_MASK_FENCE_ONLY):0u;
 +    irq.own_mask=adreno830_annibale()?uint32_t(A830_INT_MASK_FENCE_ONLY):0u;
+     irq.softwareFaultSnapshot=b->qualification_r3b==1;
      IOReturn r=d->irq.start(irq);
      if(r!=kIOReturnSuccess)return refuse(f,A830S8StepStart,A830ReasonNoMemory,0,r,0,r);
- #ifdef ADRENO830_MACOS
-@@ -2443,13 +2444,15 @@
+@@ -2820,13 +2821,15 @@
      return next;
  }
  #endif
@@ -133,14 +133,15 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  }
  void dcvsMemoryRow(void *,uint32_t *pool,uint32_t *used,uint32_t *imports,uint32_t *coherent)
  {
-@@ -2481,13 +2484,18 @@
-     bindPower(d);
-     adreno830_status_step(A830S10StepDcvs);
-     A830DcvsConfig config;
+@@ -3041,6 +3044,7 @@
+         return refuse(f,A830S10StepDcvs,A830ReasonArgument,0,b->qualification_daily,1,kIOReturnBadArgument);
+     if(b->qualification_fullopp && (!fullopp || !config.qualificationR3b))
+         return refuse(f,A830S10StepDcvs,A830ReasonArgument,0,b->qualification_fullopp,1,kIOReturnBadArgument);
 +    __atomic_store_n(&runtimeIrqWanted,b->knobs.irq!=0,__ATOMIC_RELEASE);
      config.governor=b->knobs.dcvs!=0;
-     config.minMhz=b->knobs.dcvs_min_mhz;config.maxMhz=b->knobs.dcvs_max_mhz;
-     config.maxGiven=(b->flags&(1u<<Adreno830KnobDcvsMax))!=0;
+     /* gpu/fullopp1 (ANALYSIS.md 3.2): pagani-gpu-governor=2, KGSL's open constants: 10 ms windows on the timer (no TE windows), the idle
+      * rule at 80 ms (the idle timer), no 734 MHz sustain limit, the race to the top without needing the input floor. */
+@@ -3058,7 +3062,11 @@
      config.maxLevel=uint8_t(b->knobs.maxlevel);   /* pagani-gpu-maxlevel: the ceiling level (S0 checked <= 16) */
      config.thermalTargetDeci=int32_t(b->knobs.ttarget)*10;   /* pagani-gpu-ttarget (S0 checked 50..100 C) */
      config.fixedLevel=uint8_t(b->knobs.perf);
@@ -153,7 +154,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      config.abVote=d->hfi.abSupported();
      config.initialLevel=d->level;config.initialBus=d->bus;
      config.hostBootKbps=adreno830_ddr_kbps(b->knobs.ddr_boot);
-@@ -2496,7 +2504,7 @@
+@@ -3067,7 +3075,7 @@
  #ifdef ADRENO830_MACOS
      /* UniXNU-piano (A830Idle.h): from piano-gpu-idle=1 on no wake boost (an isolated frame runs at the floor) and the idle window;
       * from 2 on the idle votes. */
@@ -162,10 +163,10 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      gIdleVotes=A830IdleVotes{};gIdleReport=IdleReport{};
      gIdleDdrFloorKbps=config.hostFloorKbps;
      /* Mode 2: the boot bandwidth vote goes now that the GMU votes the GPU's own (S5, and at every wake): the host DDR vote falls to
-@@ -2775,3 +2783,17 @@
- void adreno830_set_os(const Adreno830Os *table) {osTable=table;}
- Adreno830Device *adreno830_device_for_test(void) {return &g830;}
- #endif
+@@ -3432,3 +3440,17 @@
+     else {strlcpy(out,gGpuState[at],size);}
+     return strlen(out);
+ }
 +
 +extern "C" uint32_t erhai_gpu_max_mhz(void)
 +{
@@ -188,10 +189,10 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  #ifdef ADRENO830_MACOS
 +extern "C" bool erhai_gpu_diagnostics;
  #include "NativeAdrenoMapLines.h"   /* UniXNU-piano */
- #endif
- #include "NativeAdrenoMeter.h"
-@@ -1600,7 +1601,7 @@
-     ClientEntry entries[NativeAdrenoMaxClients];
+ #include "NativeAdrenoPagedLine.h"   /* UniXNU-piano: GPU-PAGED P1 */
+ #include "NativeAdrenoPoolBypass.h"   /* UniXNU-piano: GPU-PAGED P0b */
+@@ -1860,7 +1861,7 @@
+     static ClientEntry entries[NativeAdrenoMaxClients];
      unsigned listed=0;
      uint32_t signature=2166136261u;
 -    for(unsigned s=0;s<NativeAdrenoMaxClients;++s) {
@@ -199,7 +200,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
          AGXDeviceUserClient *connection=g.slots[s].connection;
          CoreBox *box=connection?connection->box():nullptr;
          if(!box)continue;
-@@ -1620,7 +1621,7 @@
+@@ -1880,7 +1881,7 @@
      {
          static uint32_t ticks,printedAt,printedSignature;
          ++ticks;
@@ -208,6 +209,16 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
              printedAt=ticks;printedSignature=signature;
              char line[150];   /* the board's ring keeps 159 characters with its "gpu " */
              int at=snprintf(line,sizeof line,"clients %u (peak %u, refused for want of a slot %u):",listed,native_adreno_slot_pressure[0],
+@@ -1955,7 +1956,8 @@
+             NativeAdrenoVmPagedStats ps;
+             g.vm->pagedStats(&ps);
+             const uint64_t signature=NativeAdrenoPagedSignature(ps);
+-            if(due || failed || (signature!=ptSignature && (!ptAt || ticks-ptAt>=30))) {
++            /* erhai: the periodic lines only with piano-gpu-diagnostics; a refused BoMap or a failed audit prints them anyway. */
++            if(due || failed || (erhai_gpu_diagnostics && signature!=ptSignature && (!ptAt || ticks-ptAt>=30))) {
+                 ptAt=ticks;ptSignature=signature;
+                 for(unsigned row=1;row<=3;++row) {
+                     char line[NativeAdrenoMapLineBytes];
 --- a/package/PianoA830/adreno830/platform/sm8750/Sm8750SocInfo.c
 +++ b/package/PianoA830/adreno830/platform/sm8750/Sm8750SocInfo.c
 @@ -337,13 +337,13 @@
@@ -290,10 +301,11 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
      attachFailures();
 --- a/package/PianoA830/board/PianoA830.cpp
 +++ b/package/PianoA830/board/PianoA830.cpp
-@@ -37,6 +37,13 @@
- #include <pexpert/pexpert.h>
- #include <stdarg.h>
- #include <string.h>
+@@ -40,7 +40,13 @@
+ #include <sys/sysctl.h>
+ #include <sys/errno.h>
+ #include <PianoBoardTemps.h>
+-#include <PianoGpuAndroidPreset.h>
 +#include <sys/errno.h>
 +#include <sys/sysctl.h>
 +SYSCTL_DECL(_machdep);
@@ -304,11 +316,18 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  #include "PianoA830.h"
  #include "VendorFirmware.h"
  #include "PianoA830Rows.h"
-@@ -804,6 +811,46 @@
-   return kIOReturnSuccess;
+@@ -240,7 +246,6 @@
+   if (!PE_parse_boot_argn(name, &value, sizeof value)) value = fallback;
+   return value;
+ }
+-bool bootArgGetter(void *, const char *name, uint32_t *value) { return PE_parse_boot_argn(name, value, sizeof *value); }
+ 
+ const char *stageName(unsigned stage)
+ {
+@@ -1697,6 +1702,45 @@
+   state.oid_version = SYSCTL_OID_VERSION; sysctl_register_oid(&state);
  }
  }  // namespace
-+
 +namespace {
 +struct sysctl_oid gGpuControls[4];
 +int gpuControl(struct sysctl_oid *oid,void *,int which,struct sysctl_req *req)
@@ -351,7 +370,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  
  // ---- the system suspend (A830Suspend.h, piano-gpu-suspend=1) --------------------------------------------------------------------
  // kOff and kOn on a thread call (acknowledgeSetPowerState when done: the wait for quiet and a recovery can take seconds); the host
-@@ -1156,6 +1203,9 @@
+@@ -2062,6 +2106,9 @@
  
  bool PianoA830::start(IOService *provider)
  {
@@ -361,9 +380,29 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
    if (!IOService::start(provider)) return false;
    static bool started;
    if (started) return true;
-@@ -1176,6 +1226,7 @@
-   setProperty("piano-gpu", gLevel, 32);
-   gService = this;
+@@ -2099,7 +2146,8 @@
+   // piano_a830_note: start() runs before the line ring exists (gpu-boost342a lost these two through gpuLine).
+   if (gBoostArg) piano_a830_note("boost: piano-gpu-boost=1: the input kexts and callPlatformFunction(\"piano-gpu-boost\") raise a floor "
+                                  "under every ceiling (machdep.piano_gpu_boost)");
+-  if (pianogpu::presetArg(bootArgGetter, nullptr, gLevel, "piano-gpu-fullopp", 0) == 1) {
++  // erhai: the fullopp line only on its own argument, no Android-curve preset (PianoA830Board.cpp).
++  if (bootArg("piano-gpu-fullopp", 0) == 1) {
+     registerGpuSweepCeiling();
+     piano_a830_note("fullopp: piano-gpu-fullopp=1: Android's bin-2 curve on the R3b line (ANALYSIS gpu-fullopp); "
+                     "machdep.piano_gpu_sweep_ceiling (root, test only) sets ceiling slot 2");
+@@ -2108,8 +2156,7 @@
+     registerGpuThrottle();
+     piano_a830_note("throttle: skin table %s (piano-gpu-skin-table, machdep.piano_gpu_skin_table); machdep.piano_gpu_state; "
+                     "android-curve preset %s (piano-gpu-android-curve)", adreno830_skin_table() ? "docked" : "android normal",
+-                    pianogpu::presetActive(bootArgGetter, nullptr, gLevel) ? "on (no GPU qualification argument given)" :
+-                    "off (the boot arguments give the GPU knobs)");
++                    "off (erhai)");
+   }
+   if (const uint32_t floorMhz = bootArg("piano-gpu-input-floor", 0))
+     piano_a830_note("input floor: piano-gpu-input-floor=%u MHz, held 80 ms after each submission, a 50 ms busy burst to the top (machdep.piano_gpu_input_floor)", floorMhz);
+@@ -2127,6 +2174,7 @@
+                     "machdep.piano_gpu_fault_hold (root, a pid) stops the CP in that process's next job");
+   }
    gCeilingLock = IOLockAlloc();
 +  registerGpuControls();
    setProperty("piano-gpu-ceiling-clients", pianogpu::kCeilingClients, 32);   // docs/policy.md §5.3: one slot per caller
@@ -371,12 +410,44 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
    if (gSuspendConfig.enabled) {
 --- a/package/PianoA830/board/PianoA830Board.cpp
 +++ b/package/PianoA830/board/PianoA830Board.cpp
-@@ -141,8 +141,12 @@
+@@ -23,7 +23,6 @@
+ #include "erhai/ErhaiGpuInputs.h"
+ #include "VendorFirmware.h"
+ #include "PianoA830.h"
+-#include <PianoGpuAndroidPreset.h>
+ 
+ namespace {
+ Adreno830Board board;
+@@ -123,15 +122,6 @@
+ }
+ 
+ // The driver's names (Adreno830KnobTable) are "pagani-gpu-*", "pagani-screenoff", "pagani-diag": piano's are the same with "piano-".
+-bool rawBootArgument(void *, const char *name, uint32_t *value) { return PE_parse_boot_argn(name, value, sizeof *value); }
+-// The preset's GPU level: the bring-up's, or piano-gpu itself before it (PianoA830::start sizes the qualification log from the top
+-// before piano_a830_board_start runs: gpu/fullopp1b's S10 reason 12 when the two disagree).
+-unsigned presetLevel()
+-{
+-  if (runLevel) return runLevel;
+-  uint32_t level = 0;
+-  return PE_parse_boot_argn("piano-gpu", &level, sizeof level) ? level : 0;
+-}
+ bool bootArgument(void *, const char *name, uint32_t *value)
+ {
+   char piano[48];
+@@ -152,14 +142,14 @@
      *value = 0;
      return true;
    }
+-  // gpu/throttle1: the Android-curve preset (PianoGpuAndroidPreset.h) when no GPU qualification argument is given
+-  if (const pianogpu::PresetArg *preset = pianogpu::presetEntry(name))
+-    if (pianogpu::presetActive(rawBootArgument, nullptr, presetLevel())) {
+-      *value = preset->value;
+-      return true;
+-    }
 -  if (runLevel >= 2 && !strcmp(name, "piano-gpu-status")) {   // the diagnostic page rows in the log by default
 -    *value = 2;
++  // erhai: no Android-curve preset (PianoGpuAndroidPreset.h). It carries piano's curve, and its guard needs skin temperatures
++  // this board's PianoThermal does not publish; erhai keeps the fuse-selected OPP table under its own thermal ceiling.
 +  if (!strcmp(name, "piano-gpu-speedbin") || !strcmp(name, "piano-gpu-acd") || !strcmp(name, "piano-gpu-irq")) {
 +    *value = 1;   // Fuse-selected OPPs, AOSS/GMU ACD handshake, interrupt-driven fences.
 +    return true;

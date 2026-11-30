@@ -14,6 +14,7 @@ Git inputs are pinned by URL and commit; downloaded files by SHA-256. SDK settin
 - [camera.lock.toml](camera.lock.toml)
 - [dp.lock.toml](dp.lock.toml)
 - [firmware.lock.toml](firmware.lock.toml)
+- [gpu.lock.toml](gpu.lock.toml)
 - [image-tools.lock.toml](image-tools.lock.toml)
 - [kernel-build.lock.toml](kernel-build.lock.toml)
 - [kernel.lock.toml](kernel.lock.toml)

@@ -136,6 +136,11 @@ Native build inputs
   retained console reader and USB repeater tuning in package/PianoDwc3.
   The build also uses this revision's native driver sources, descriptors,
   ABI checks, object compiler and kernel collection placement patches.
+  The GPU kernel driver is the exception: package/PianoA830 and the
+  package/include headers it uses come from UniXNU-xiaomipad8pro
+  5ba8df86d8957842d5f6e7a26b22b492b1e2746e (pins/gpu.lock.toml; adreno830/
+  and kits/ MIT, board/ BSD-2-Clause-Patent), and drivers/soc/gpu/*.patch
+  adapt it to this board.
   IONetworkingFamily bb910e2b458939f6b1f53c0fa6907f258b431ea4 supplies the
   Apple network class declarations. Original licences remain in the
   source directories obtained by the build.

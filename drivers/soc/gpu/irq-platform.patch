@@ -10,18 +10,18 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  constexpr uint32_t kWatchdogPeriodMs=500,kHangMs=2000;   /* ARCHITECTURE 4.13.4 */
  constexpr uint32_t kSliceUs=A830_FENCE_WAIT_SLICE_US;   /* 16 ms, ARCHITECTURE 4.13.3 */
  /* Queue meter stamps (4.13.5): the low 40 bits of mach time (about 15 h at 19.2 MHz: differences stay exact across the
-@@ -40,6 +41,11 @@
- #ifdef ADRENO830_HOST_TEST
+@@ -41,6 +42,11 @@
  void (*a830FencePassHook)(A830Fence *);
  #endif
-+
+ 
 +extern "C" uint64_t erhai_gpu_fence_irq_wakes(void)
 +{
 +    return __atomic_load_n(&gIrqCompletedWaits,__ATOMIC_RELAXED);
 +}
- 
++
  A830Fence *A830Fence::instance() {return __atomic_load_n(&gInstance,__ATOMIC_ACQUIRE);}
  
+ IOReturn A830Fence::start(const A830FenceConfig &config)
 @@ -105,6 +111,7 @@
          const uint64_t now=a830Now();
          if(now>=deadline_abs) {result=kIOReturnTimeout;break;}
@@ -76,7 +76,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  A830FaultReport a830_fault_last;
 --- a/package/PianoA830/adreno830/Adreno830Start.cpp
 +++ b/package/PianoA830/adreno830/Adreno830Start.cpp
-@@ -2797,3 +2797,19 @@
+@@ -3454,3 +3454,19 @@
  {
      return g830.irq.attached() && !g830.irq.off() && !g830.irq.polled();
  }
@@ -98,7 +98,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
 +}
 --- a/package/PianoA830/board/PianoA830.cpp
 +++ b/package/PianoA830/board/PianoA830.cpp
-@@ -43,6 +43,7 @@
+@@ -46,6 +46,7 @@
  extern "C" uint32_t erhai_gpu_max_mhz(void);
  extern "C" uint32_t erhai_gpu_irq_control(int);
  extern "C" uint32_t erhai_gpu_irq_active(void);
@@ -106,9 +106,9 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
  extern "C" { bool erhai_gpu_diagnostics = false; }
  #include "PianoA830.h"
  #include "VendorFirmware.h"
-@@ -813,9 +814,13 @@
+@@ -1703,9 +1704,13 @@
+ }
  }  // namespace
- 
  namespace {
 -struct sysctl_oid gGpuControls[4];
 +struct sysctl_oid gGpuControls[13];
@@ -121,7 +121,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
    int value=0;
    if(which==0) {
      IOLockLock(gCeilingLock);
-@@ -838,14 +843,20 @@
+@@ -1728,14 +1733,20 @@
  void registerGpuControls()
  {
    if(!gCeilingLock)return;
