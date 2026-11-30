@@ -58,6 +58,11 @@ LEGACY_TEMPLATES = {'en': 'English', 'ja': 'Japanese', 'fr': 'French', 'de': 'Ge
 # Input method modes enabled beside the ABC layout, which stays selected. The switching keys stay
 # the ones the localized template and the input method define.
 INPUT_MODES = {'zh-Hans': ('com.apple.inputmethod.SCIM', 'com.apple.inputmethod.SCIM.ITABC')}
+# The time zone Setup Assistant would set from the location, by the locale's region (recipe key time_zone overrides).
+# Unlocking Date & Time in System Settings needs Apple's credential manager, which this hardware lacks, so a wrong
+# default could not be changed there.
+TIME_ZONES = {'CN': 'Asia/Shanghai'}
+SYMLINK = 0o120755
 ABC = {'InputSourceKind': 'Keyboard Layout', 'KeyboardLayout ID': 252, 'KeyboardLayout Name': 'ABC'}
 
 
@@ -150,6 +155,11 @@ def files(settings, originals):
         yield 'private/var/db/.AppleSetupDone', b'', 0o644, 0, 0
         languages, locale, templates = localization(settings)
         yield updated(GLOBAL, {'AppleLanguages': languages, 'AppleLocale': locale})
+        zone = settings.get('time_zone', TIME_ZONES.get(locale.rsplit('_', 1)[-1]))
+        if zone:
+            if not re.fullmatch(r'[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*', zone):
+                raise ValueError(f'invalid time zone {zone!r}')
+            yield 'private/etc/localtime', ('/var/db/timezone/zoneinfo/' + zone).encode(), SYMLINK, 0, 0
         board = tomllib.loads((Path(__file__).resolve().parents[1] / 'boards/erhai/board.toml').read_text())
         yield updated('Library/Preferences/com.apple.keyboardtype.plist',
                       {'keyboardtype': dict(board['desktop']['keyboard_types'])})

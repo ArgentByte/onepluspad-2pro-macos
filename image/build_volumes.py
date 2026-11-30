@@ -99,6 +99,10 @@ def overlay(path, volume, recipe, settings, originals):
                 if dest == seed.DISABLED and has_launchd_overrides:
                     continue
                 entry = tarfile.TarInfo(dest)
+                if mode == seed.SYMLINK:
+                    entry.type, entry.linkname, entry.mode, entry.uid, entry.gid = tarfile.SYMTYPE, data.decode(), 0o755, uid, gid
+                    tar.addfile(entry)
+                    continue
                 entry.mode, entry.uid, entry.gid, entry.size = mode, uid, gid, len(data)
                 tar.addfile(entry, io.BytesIO(data))
 
