@@ -98,3 +98,4 @@ local/0094-vm-share-native-fixed-key-auth-cache.patch
 local/0095-build-version-identity.patch
 local/0098-exec-mount-the-boot-bundle-s-project-image-over-its-own-direc.patch
 @droidvm/pr2-nojop-all-pac-keys-off.patch
+local/0100-exec-let-plugin-hosts-run-keys-off-with-native-PAC.patch
