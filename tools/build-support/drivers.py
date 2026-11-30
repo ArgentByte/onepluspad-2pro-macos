@@ -127,6 +127,8 @@ def graphics():
             '-i', PROJECT / 'drivers/soc/gpu/irq-platform.patch')
         run('patch', '-d', stage, '-p1', '--batch', '--forward', '--fuzz=0',
             '-i', PROJECT / 'drivers/soc/gpu/fault-report.patch')
+        run('patch', '-d', stage, '-p1', '--batch', '--forward', '--fuzz=0',
+            '-i', PROJECT / 'drivers/soc/gpu/map-capacity.patch')
         compile_graphics(stage / 'package/PianoA830')
 
 
