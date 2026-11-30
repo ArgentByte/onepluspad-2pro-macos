@@ -3,6 +3,11 @@
 
 [中文](CHANGELOG.md)
 
+## Unreleased
+
+- Documentation: the front page now leads with highlights, the support status, a three-step install and the key questions; the user documentation is merged into four guides: install, FAQ, build and architecture.
+- The repository no longer carries the ADSP firmware (about 39 MiB), nor `tools/build audio`, which only served it: the driver has always read the ADSP firmware from the tablet's own stock partition.
+
 ## 0.1.0 (preview)
 
 2026-11-29

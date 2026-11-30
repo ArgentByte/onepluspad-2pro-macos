@@ -26,7 +26,6 @@ BUNDLE = 'NativeAdrenoMetal.bundle'
 # sealed system's are listed. The Data volume itself holds the user's data and settings only.
 PROJECT_MOUNTS = (
     'Library/Application Support/onepluspad-2pro-macos',
-    'Library/Firmware/ErhaiAudio',
     'Library/Firmware/WCN7860',
     'Library/Firmware/novatek',
     'Library/GPUBundles',

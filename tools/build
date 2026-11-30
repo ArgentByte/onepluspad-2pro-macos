@@ -1020,7 +1020,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'rotate', 'audio', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1094,10 +1094,6 @@ def main():
         if args.target == 'utilities':
             print(output / 'utilities/install.tar')
             return
-    if args.target == 'audio':
-        audio_tools()['artifacts'](output)
-        print(output / 'audio/install.tar')
-        return
     if args.target in ('wifi', 'bluetooth', 'rotate', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
     if args.target in ('wifi', 'desktop'):

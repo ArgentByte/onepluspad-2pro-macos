@@ -5,7 +5,6 @@ import hashlib
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 from pathlib import Path
@@ -63,25 +62,3 @@ def stage(output, inputs, checkout):
         if dest.exists():
             shutil.rmtree(dest)
         root.rename(dest)
-
-
-def artifacts(output):
-    work = output/'audio'
-    root = work/'install'
-    target = root/'Library/Firmware/ErhaiAudio'
-    subprocess.run([sys.executable,AUDIO/'firmware.py',target],check=True)
-    with tempfile.NamedTemporaryFile(dir=work,delete=False) as temp:
-        tmp = Path(temp.name)
-    try:
-        with tarfile.open(tmp,'w') as archive:
-            for f in sorted(target.iterdir()):
-                info = archive.gettarinfo(str(f),str(f.relative_to(root)))
-                info.uid=info.gid=info.mtime=0
-                info.uname=info.gname=''
-                info.mode=0o644
-                with f.open('rb') as src:
-                    archive.addfile(info,src)
-        tmp.replace(work/'install.tar')
-    finally:
-        tmp.unlink(missing_ok=True)
-    return root

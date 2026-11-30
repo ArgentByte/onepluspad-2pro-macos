@@ -98,7 +98,7 @@ python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inp
 
 `--ssh user@tablet` 和 `--ota` 可以在同一条命令里一起给。工具按缺项选取 OTA 中的 `uefi`、`vendor`、`modem`、`odm` 分区，核对后清理临时文件。它用 `mcopy` 读 modem 的 FAT，用 `fsck.erofs` 提取 ODM 和 vendor 的 EROFS；主机缺这些程序时，把固定的 Ubuntu 包解到临时目录使用，离线时提供 [Wi-Fi 锁文件](../pins/wifi.lock.toml)所列的 `mtools`、`erofs` 包。它复用 PATH 中哈希匹配的 `payload_dumper`，或者取得固定的 x86_64 Linux 版 [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4) 校验后临时使用，离线时把 `payload_dumper-linux-x86_64.zip` 放进输入目录；摘要见[工具锁文件](../pins/image-tools.lock.toml)。Wi-Fi 从 `modem:/image/peach` 取 `amss20.bin`、`phy_ucode20.elf`、`aux_ucode20.elf`、`qdss_trace_config_v2.cfg`，从 `odm:/etc/wifi/peach` 取 `bdwlan.elf`、`regdb.bin`，存到 `inputs/firmware/WCN7860/`，大小和 SHA-256 见[板级清单](../boards/erhai/board.toml)。只采集 Wi-Fi 可以用 `tools/wifi-stock.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs`。
 
-仓内 `firmware/vendor/erhai/audio/` 还有 C.34 modem 的 ADSP 和 DTB 分段，以及 odm 的 AW88261 型号配置。桌面构建逐件校验 SHA-256、核对 MDT 的签名元数据，并按 ELF 偏移重组固件；功放的电压和电流校准值在启动时从各芯片的 efuse 读取。[成员与来源](../pins/audio.lock.toml)
+仓内 `firmware/vendor/erhai/audio/` 还有 odm 的 AW88261 型号配置。构建时校验它的 SHA-256，编进音频驱动；功放的电压和电流校准值在启动时从各芯片的 efuse 读取。[成员与来源](../pins/audio.lock.toml)
 
 ### 复用 Apple 加密镜像
 
@@ -211,7 +211,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ### 内置扬声器与 ADSP 固件
 
-`ErhaiAdsp` 运行时直接通过 `NativeUfs` 跨 LUN 只读加载原厂 `modem_a` 分区中的分段 ADSP/DTB 镜像（零拷贝，不再需要向 Data 卷复制 39 MiB `adsp.mbn`/`adsp_dtb.mbn`）。构建仅打包并校验六个声道的 AW88261 音乐配置；升级现有持久 Data 若只需刷新功放配置，可执行 `tools/build audio --output "$OUT" --inputs "$INPUTS"` 并以 root 解包 `$OUT/audio/install.tar` 到 `/`（旧 `/Library/Firmware/ErhaiAudio/{adsp.mbn,adsp_dtb.mbn}` 可直接删除）。WCD9390 双麦通过标准系统音频接口提供 48 kHz 双声道输入，板级路由来自 `board.toml`，不需要额外提取固件。[音频输入清单](../pins/audio.lock.toml)、[双麦来源清单](../pins/audio-input.lock.toml)
+`ErhaiAdsp` 启动时通过 `NativeUfs` 只读加载平板自己的原厂 `modem_a` 分区里的分段 ADSP 和 DTB 镜像（读不到再用 `modem_b`），所以构建不打包 ADSP 固件。功放配置编进了音频驱动，不需要另装文件。WCD9390 双麦通过标准系统音频接口提供 48 kHz 双声道输入，板级路由来自 `board.toml`，不需要额外提取固件。[音频输入清单](../pins/audio.lock.toml)、[双麦来源清单](../pins/audio-input.lock.toml)
 
 ## 蓝牙与待机（WCN7860 / `s2idle`）
 
