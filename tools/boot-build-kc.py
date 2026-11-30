@@ -110,9 +110,18 @@ def split_boot_args(text):
     return head, tail
 
 
-def write_identity_with_tail(src, dst, tail):
-    """Copy board identity and inject firmware versions plus optional boot arguments."""
+def write_identity_with_tail(src, dst, tail, persistent=False):
+    """Copy board identity and inject firmware versions plus optional boot arguments.
+
+    persistent: the Data volume survives reboots (data-persist other than 0). Without payload.adt.persistent_data the
+    device tree says /chosen/ephemeral-storage = 1, and usermanagerd then skips its persona manager and aborts.
+    """
     text = src.read_text()
+    if persistent:
+        section = "[payload.adt]\n"
+        if section not in text:
+            raise ValueError(f"missing {section.strip()} section in {src}")
+        text = text.replace(section, section + "persistent_data = true\n", 1)
     # Loaded by path: boot-build-coexist runs this file through runpy, without tools/ on sys.path.
     values = runpy.run_path(str(ROOT / 'tools/project_identity.py'))['firmware']()
     if tail:
@@ -186,7 +195,8 @@ def main():
         except ValueError as err:
             parser.error(str(err))
         identity_path = work / "board-identity.toml"
-        write_identity_with_tail(config_path, identity_path, boot_args_tail)
+        persistent = any(a.startswith("data-persist=") and a != "data-persist=0" for a in args.boot_args.split())
+        write_identity_with_tail(config_path, identity_path, boot_args_tail, persistent)
         (device / "board.toml").symlink_to(identity_path)
         (device / "dts/piano.dts").write_text(dts)
         (device / "configs/k27-gop-display.toml").symlink_to(BOARD / "gop.toml")
