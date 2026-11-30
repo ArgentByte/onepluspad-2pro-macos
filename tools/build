@@ -562,7 +562,11 @@ def update_kernel(output, inputs):
         if any(Path(f).suffix.lower() not in ('.c', '.cc', '.cpp', '.s')
                and not (f.startswith(('osfmk/', 'pexpert/')) and Path(f).suffix == '.h') for f in changed):
             sys.exit('Kernel headers or build inputs changed; use a fresh output to regenerate the SDK and kext ABI')
-        run(*git, 'merge', '--ff-only', 'FETCH_HEAD')
+        # The tree is derived from the series: its history need not lead to the new one (an earlier patch changed, so every
+        # later commit differs), and a fast-forward-only merge refused such updates. It has no local changes (checked above)
+        # and only sources differ, so take the new tree; git rewrites only the files that differ, which keeps the build
+        # incremental.
+        run(*git, 'reset', '-q', '--hard', 'FETCH_HEAD')
         run(*git, 'update-ref', 'refs/xnu-tree/applied', 'HEAD')
     in_container(output, PIN['container']['image'], 'kernel.py', '--incremental')
     # Each collection must be relinked at least once against the updated Mach-O.
