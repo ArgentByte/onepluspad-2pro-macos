@@ -264,6 +264,8 @@ In an output directory where `desktop` has already run, the kernel, drivers, fir
 
 `--esp-files /path/to/esp-files` adds other firmware and this device's calibration files at their relative ESP paths, such as the hardware video decode firmware and sensor pack described above. `--recipe` works as for `desktop`.
 
+`--development` opens the USB debug channel: an unauthenticated root shell and remote HID input, for developers debugging their own test device; the host reads logs, takes screenshots and runs commands over USB. It is off by default; anyone who plugs in a USB cable can use it, so leave it off on a device in daily use.
+
 Bundles can be large and contain Apple files and device inputs; keep them local. See [installation](INSTALL.en.md#installation). Offline regressions do not touch devices:
 
 ```sh

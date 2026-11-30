@@ -11,7 +11,7 @@
 - 默认桌面配方自动登录，账户为 `erhai`，初始密码为 `yzddmr6`。部署前通过私有配方设置独立密码，并保护包含账户种子的构建输出。
 - FileVault 不受支持。系统分区只读和专用分区写入规则是防误写措施，不提供静态数据加密。USB 调试通道及内核日志会暴露系统信息；仅连接可信主机。
 
-`tools/build boot` 和 `tools/build desktop` 默认传入 `piano-usb-shell=0 piano-usb-hid=0`，不启用 USB root shell 和远程 HID 注入。开发时使用唯一选项 `--development` 启用两者；root shell 无认证，仅连接可信主机。已有 Data 上的 shell 服务受启动参数控制；开发种子还须包含 `pianousb-shell` 用户态服务。USB 网络、内核诊断控制台仍保留，这不是关闭全部 USB 调试。
+`tools/build boot`、`tools/build desktop` 和 `tools/build bundle` 默认传入 `piano-usb-shell=0 piano-usb-hid=0`，不启用 USB root shell 和远程 HID 注入。开发时使用唯一选项 `--development` 启用两者；root shell 无认证，仅连接可信主机。已有 Data 上的 shell 服务受启动参数控制；开发种子还须包含 `pianousb-shell` 用户态服务。USB 网络、内核诊断控制台仍保留，这不是关闭全部 USB 调试。
 
 ## 报告问题
 

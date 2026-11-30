@@ -933,7 +933,7 @@ def data_capacity(layout):
     return lambda root: capacity(layout, root.stat().st_size)
 
 
-def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_files=None, dry_run=False):
+def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_files=None, dry_run=False, development=False):
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
     work = output / 'bundle-work'
@@ -985,7 +985,8 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
              '--installer-image', installer / 'installer.img', '--memory-output', memory_map)
     step(f'Desktop with Data sized for the {layout} layout; up-to-date products are reused',
          python, __file__, 'desktop', '--inputs', inputs, '--output', output, '--esp', '--persistent-data',
-         '--reset-after', 0, '--layout', layout, '--memory-map', memory_map, *(['--recipe', recipe] if recipe else []))
+         '--reset-after', 0, '--layout', layout, '--memory-map', memory_map, *(['--recipe', recipe] if recipe else []),
+         *(['--development'] if development else []))
     root = volumes / 'root.img'
     size = data_capacity(layout)(root) if root.is_file() else 'MIB'
     if dry_run and root.is_file():
@@ -1025,7 +1026,7 @@ def main():
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
                         help='reset after SECONDS (default: 300); 0 enables guarded continuous operation')
-    parser.add_argument('--development', action='store_true', help='enable unauthenticated USB root shell and remote HID input (boot/desktop only)')
+    parser.add_argument('--development', action='store_true', help='enable the unauthenticated USB root shell and remote HID input (boot, desktop, bundle): for a test device only')
     parser.add_argument('--esp', action='store_true', help='load the separate BOOT.BIN from the ESP at boot')
     parser.add_argument('--persistent-data', action='store_true', help='enable persistent APFS Data on the dedicated partition')
     parser.add_argument('--data-seed', type=Path, help='packed desktop RAM Data image for boot')
@@ -1049,8 +1050,8 @@ def main():
         args.reset_after = 300
     elif args.target not in ('boot', 'desktop') or not 0 <= args.reset_after <= 0xffffffff:
         parser.error('--reset-after requires boot or desktop and an unsigned 32-bit number of seconds')
-    if args.development and args.target not in ('boot', 'desktop'):
-        parser.error('--development requires boot or desktop')
+    if args.development and args.target not in ('boot', 'desktop', 'bundle'):
+        parser.error('--development requires boot, desktop or bundle')
     if args.esp and args.target not in ('boot', 'desktop'):
         parser.error('--esp requires boot or desktop')
     if args.recipe and args.target not in ('volumes', 'desktop', 'bundle'):
@@ -1079,7 +1080,7 @@ def main():
         parser.error('Collect /sys/firmware/fdt on the target and run tools/erhai-memory.py --fdt TARGET.dtb --output ' + str(memory_map))
     if args.target == 'bundle':
         bundle(output, inputs, args.layout, memory_map.resolve(), args.serial, args.recipe and args.recipe.resolve(),
-               args.esp_files and args.esp_files.resolve(), args.dry_run)
+               args.esp_files and args.esp_files.resolve(), args.dry_run, args.development)
         return
     kernel = output / 'builder/out/k27/kernel.macho'
     if args.target == 'kernel-update':

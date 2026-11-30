@@ -11,7 +11,7 @@ This development port uses a custom kernel and drivers and does not provide the 
 - The default desktop recipe logs in automatically as `erhai` with the initial password `yzddmr6`. Set a unique password through a private recipe before deployment and protect build outputs containing the account seed.
 - FileVault is unsupported. Read-only system volumes and dedicated-partition write rules prevent accidental writes; they do not encrypt data at rest. USB debugging and kernel logs expose system information; connect only trusted hosts.
 
-`tools/build boot` and `tools/build desktop` pass `piano-usb-shell=0 piano-usb-hid=0` by default, disabling the USB root shell and remote HID injection. The single `--development` option enables both; the root shell has no authentication and must only be connected to trusted hosts. An existing Data shell service is gated by the boot argument; development seeds must also include the `pianousb-shell` userland service. USB networking and the kernel diagnostic console remain available; this does not disable all USB debugging.
+`tools/build boot`, `tools/build desktop` and `tools/build bundle` pass `piano-usb-shell=0 piano-usb-hid=0` by default, disabling the USB root shell and remote HID injection. The single `--development` option enables both; the root shell has no authentication and must only be connected to trusted hosts. An existing Data shell service is gated by the boot argument; development seeds must also include the `pianousb-shell` userland service. USB networking and the kernel diagnostic console remain available; this does not disable all USB debugging.
 
 ## Reporting
 

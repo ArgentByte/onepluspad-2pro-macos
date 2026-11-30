@@ -264,6 +264,8 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
 
 `--esp-files /path/to/esp-files` 把其他固件和本机校准文件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件和传感器包。`--recipe` 的用法与 `desktop` 相同。
 
+`--development` 打开 USB 调试通道：不需认证的 root shell 和远程 HID 输入，供开发者调试自己的测试机，主机通过 USB 读日志、截图、执行命令。默认关闭；它对插上 USB 线的任何人都开放，日常使用的设备不要打开。
+
 安装包可能很大，且含 Apple 文件和本机输入，始终留在本地。使用方法见[安装](INSTALL.md#安装)。离线回归不触碰设备：
 
 ```sh
