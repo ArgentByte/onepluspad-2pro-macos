@@ -772,6 +772,10 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
                 'rootauth=0 union-hide-lower=1 piano-gpu=2 piano-gpu-user-vm=1 '
                 'k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/watchdogd,/usr/libexec/PerfPowerServices '
                 'panic_on_crash_disabled=1')
+        # There is no Secure Enclave. acm_fastsim=1 makes AppleCredentialManager (in the collection's keep list) run
+        # its built-in software command dispatcher instead of waiting for AppleSEPManager, so LocalAuthentication can
+        # create the credential contexts that every password sheet and authorization prompt goes through.
+        args += ' acm_fastsim=1'
         args += ' piano-wifi=8 piano-wifi-l8status=0 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2 piano-wifi-sheng=0x7b'
         args += (' data-persist=2 data-store-flatten=1' if persistent
                  else f' data-persist=0 data-volatile-mib={volatile_data_mib(memory_map)} data-volatile-reserve-mib=512')

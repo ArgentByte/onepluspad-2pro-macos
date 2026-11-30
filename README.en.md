@@ -61,7 +61,6 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | ❌ | Stock 67 W fast charging, deep standby | In development |
 | ❌ | Apple Account, iCloud, App Store, online system updates, FileVault | They depend on a Mac's security chip, which this device lacks |
 | ❌ | x86 apps | Only arm64 apps are supported |
-| ❌ | Administrator unlock in System Settings | The unlock dialog relies on a Mac's security chip; make administrator changes in Terminal with `sudo` |
 
 **Roadmap**: choosing the system at boot; stock 67 W fast charging and deep standby; external displays, Bluetooth pairing and stylus charging.
 

@@ -293,7 +293,13 @@ def platform_standin():
     compile_driver('ARMPlatformStandIn', [PACKAGE / 'ARMPlatformStandIn/ARMPlatformStandIn.cpp',
                    PACKAGE / 'ARMPlatformStandIn/UsbCableKeys.cpp',
                    PACKAGE / 'PianoUsbHostStandIn/PianoUsbHostStandIn.cpp',
-                   DRIVERS / 'common/smmu/Sm8750SmmuLock.cpp'])
+                   DRIVERS / 'common/smmu/Sm8750SmmuLock.cpp',
+                   DRIVERS / 'common/platform/SepManagerStandIn.cpp'])
+    # AppleCredentialManager's library for the Secure Enclave this SoC lacks (SepManagerStandIn.cpp).
+    descriptor = OUTPUT / 'ARMPlatformStandIn.json'
+    spec = json.loads(descriptor.read_text())
+    spec['stands_in_for'].append('com.apple.driver.AppleSEPManager')
+    descriptor.write_text(json.dumps(spec, indent=2) + '\n')
 
 
 def policy_driver():
