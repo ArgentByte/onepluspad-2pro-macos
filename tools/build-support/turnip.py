@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path('/build/turnip')
 SDK = Path(os.environ['MACOS_SDK'])
@@ -13,6 +14,9 @@ LLVM = Path('/usr/lib/llvm-21/bin')
 LINKER = '/project/tools/build-support/darwin-ld'
 BUILD = ROOT / 'compile'
 flags = ['-target', 'arm64e-apple-macos14.0', '-isysroot', str(SDK), '-fstack-protector-strong']
+# The BO cache budgets count full-screen surfaces of this board's panel (userland/turnip/patches/0039).
+width, height = tomllib.loads(Path('/project/boards/erhai/board.toml').read_text())['display']['panel']['active']
+flags.append(f'-DTU_DARWIN_SURFACE_BYTES={width * height * 4}ull')
 cross = ROOT / 'darwin.cross'
 cross.write_text("[binaries]\n" +
                  ''.join(f"{key} = '{LLVM / tool}'\n" for key, tool in

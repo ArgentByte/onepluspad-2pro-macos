@@ -60,6 +60,8 @@ sbu_i2c_address = 0x0e
 model = "CSOT XN242"
 # Linux panel-novatek-nt36536.c, csot_xn242_desc.
 size_mm = [274, 193]
+# Linux panel-novatek-nt36536.c, csot_xn242_modes: 1696 pixels a DSI link, two links, by 2400.
+active = [3392, 2400]
 
 [[display.panel.modes]]
 hz = 120
