@@ -713,10 +713,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
               project=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
-    image_lock = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
-    adt = image_lock['unixnu-adt-chosen-children']
-    checkout('UniXNU', {'url': adt['git'], 'commit': adt['base_commit']}, inputs, directory / 'UniXNU')
-    checkout('soc-dts', PIN['soc_dts'], inputs, directory / 'soc-dts')
     for key in ('dtc', 'libfdt', 'linux_boot'):
         pin = PIN[key]
         deb = directory / pin['filename']
@@ -742,7 +738,6 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     command = ['python3', '/project/tools/boot-build-kc.py', '--kc', f'/build/kernelcollection{suffix}.bin',
                '--fd', f'/build/erhai{variant}.fd', '--dtb', '/build/boot-inputs/erhai-abl.dtb',
                '--adt-tools', '/build/driver-inputs/native/tooling/adt',
-               '--soc-dts', '/build/boot-inputs/soc-dts/soc/sm8750/dts', '--unixnu', '/build/boot-inputs/UniXNU',
                '--abl-splash-region', '--unique-chip-id', chip_identity(inputs)[0], '--output', f'/build/{filename}']
     if esp:
         command += ['--esp-bundle', '/build/BOOT.BIN']

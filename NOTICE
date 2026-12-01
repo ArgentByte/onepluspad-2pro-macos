@@ -76,12 +76,22 @@ UniXNU contributors, revision 8542980, BSD-2-Clause-Patent
   image/seed_settings.py uses the Setup Assistant pane identifiers from
   scripts/make-macos-data-seed.py and adapts its staff membership setup.
 
-UniXNU contributors, revision 8542980d02b4d2cc5c32ee3542de1760b2562aac,
+UniXNU contributors, revision c1ecc5b74c9dc4ced13bcfbd81a2c3998025a5e5,
 BSD-2-Clause-Patent
+  boot/adt/unixnu holds __init__.py, config.py, devicetree.py, profiles.py
+  and util.py of scripts/unixnu at that revision, unchanged; the Apple device
+  tree generator imports them. The revision is no longer on the upstream
+  main branch.
   boot/patches/unixnu-chosen-children.patch extracts the /chosen child-node
-  serialization in scripts/unixnu/devicetree.py and adapts its context to
-  revision c1ecc5b74c9dc4ced13bcfbd81a2c3998025a5e5. The build applies it
-  to temporary copies of the generator's Python modules.
+  serialization in scripts/unixnu/devicetree.py of UniXNU/UniXNU
+  8542980d02b4d2cc5c32ee3542de1760b2562aac and adapts its context to
+  c1ecc5b. The build applies it and adt-memory-banks.patch to temporary
+  copies of the modules.
+
+zenkernelsam/UniXNU_elden, revision 689e6e6e657423b869511c095f7f3ecf9be8a0eb,
+BSD-3-Clause per its SPDX tag
+  boot/adt/dts/sm8750.dtsi is soc/sm8750/dts/sm8750.dtsi at that revision,
+  unchanged: the SoC device tree include of the Apple device tree generator.
 
 XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   The series applies to Apple XNU xnu-12377.121.6 from
@@ -129,10 +139,7 @@ Native build inputs
   42adb3b4a15b494cad71908c6a91b6347afebf37 (BSD-2-Clause-Patent, the
   repository licence), extracts the headers XNU needs from the Kernel Debug
   Kit. The builder's Linux toolchain setup uses the pinned openstep_parser
-  2.0.3 wheel (MIT, Ignacio Calderon). The SoC device tree include
-  soc/sm8750/dts/sm8750.dtsi is fetched from zenkernelsam/UniXNU_elden
-  689e6e6e657423b869511c095f7f3ecf9be8a0eb (BSD-3-Clause per its SPDX tag)
-  for the Apple device tree generator. Ubuntu device-tree-compiler and
+  2.0.3 wheel (MIT, Ignacio Calderon). Ubuntu device-tree-compiler and
   libfdt1 1.7.0-2build1 (GPL-2.0-or-later; libfdt GPL-2.0-or-later OR
   BSD-2-Clause) supply the device tree tools for the boot image.
   pins/kernel-build.lock.toml records these inputs.
