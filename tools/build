@@ -685,6 +685,16 @@ def chip_identity(inputs, serial=None, create=True):
     return value, origin
 
 
+def wifi_country(output):
+    """The Wi-Fi regulatory country the radio starts with: the region of the desktop's locale (the recipe's, by default
+    the seed's zh_CN). The firmware's own default is US, whose 5 GHz rules allow bands other regions forbid."""
+    sys.path.insert(0, str(REPO / 'image'))
+    import seed_settings
+    profile = output / 'desktop/desktop.toml'
+    settings = tomllib.loads(profile.read_text()).get('settings', {}) if profile.is_file() else {}
+    return seed_settings.localization(settings)[1].rsplit('_', 1)[-1]
+
+
 def volatile_data_mib(memory_map):
     """RAM budget for a volatile Data volume: a quarter of the granted memory, at most 1536 MiB.
 
@@ -775,6 +785,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         # create the credential contexts that every password sheet and authorization prompt goes through.
         args += ' acm_fastsim=1'
         args += ' piano-wifi=8 piano-wifi-l8status=0 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2 piano-wifi-sheng=0x7b'
+        args += f' piano-wifi-country={wifi_country(output)}'
         args += (' data-persist=2 data-store-flatten=1' if persistent
                  else f' data-persist=0 data-volatile-mib={volatile_data_mib(memory_map)} data-volatile-reserve-mib=512')
         board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
