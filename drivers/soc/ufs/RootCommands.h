@@ -116,6 +116,8 @@ struct PartitionRange {
 // Published only after the complete LUN 0 GPT and root manifest have been validated.
 static PartitionRange gAllowedData;
 static uint64_t gStoreRegionFirst, gStoreRegionBlocks;
+// The first window block UNMAP may touch (the store's page area; native_ufs_store_unmap_open), 0 while unmap is off.
+static uint64_t gStoreUnmapFloor;
 static unsigned storeMode ();
 
 static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dataBytes, uint32_t timeoutUs, uint64_t *deadline,
@@ -123,18 +125,31 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
                            bool dataSynced = false)
 {
   *ocs = 15;
-  // Check the final UPIU before filling the transfer descriptor or ringing the doorbell.
-  if (direction == 1 || (slot.ucd[0] == 1 && slot.ucd[16] == 0x2a)) {
+  // Check the final UPIU before filling the transfer descriptor or ringing the doorbell. WRITE(10) and UNMAP are the only commands
+  // that change the medium, and both only inside the open store window.
+  if (direction == 1 || (slot.ucd[0] == 1 && (slot.ucd[16] == 0x2a || slot.ucd[16] == 0x42))) {
 #if NATIVE_UFS_DATA_WRITES
     const uint8_t *cdb = slot.ucd + 16;
-    const uint64_t lba = (uint32_t (cdb[2]) << 24) | (uint32_t (cdb[3]) << 16) |
-                         (uint32_t (cdb[4]) << 8) | cdb[5];
-    const uint32_t blocks = (uint32_t (cdb[7]) << 8) | cdb[8];
-    if (slot.ucd[0] != 1 || slot.ucd[1] != 0x20 || slot.ucd[2] != 0 || cdb[0] != 0x2a ||
-        direction != 1 || dataBytes != blocks * 4096U || storeMode () != 2 ||
-        !gAllowedData.contains (lba, blocks) || lba < gStoreRegionFirst ||
-        lba - gStoreRegionFirst >= gStoreRegionBlocks ||
-        blocks > gStoreRegionBlocks - (lba - gStoreRegionFirst)) return kIOReturnNotWritable;
+    if (slot.ucd[0] != 1 || slot.ucd[1] != 0x20 || slot.ucd[2] != 0 || direction != 1 || storeMode () != 2)
+      return kIOReturnNotWritable;
+    if (cdb[0] == 0x42) {
+      // UNMAP (RootUnmap.h): its blocks are named in the parameter list, which is sent from the slot's data area (never a caller's
+      // pages: what is checked here is what the controller sends), and they must lie in the window's page area.
+      uint64_t lba = 0;
+      uint32_t blocks = 0;
+      if (prds || !gStoreUnmapFloor ||
+          !ufsUnmapAllowed (cdb, slot.data, dataBytes, gStoreRegionFirst + gStoreUnmapFloor, gStoreRegionFirst + gStoreRegionBlocks,
+                            &lba, &blocks) ||
+          !gAllowedData.contains (lba, blocks)) return kIOReturnNotWritable;
+    } else {
+      const uint64_t lba = (uint32_t (cdb[2]) << 24) | (uint32_t (cdb[3]) << 16) |
+                           (uint32_t (cdb[4]) << 8) | cdb[5];
+      const uint32_t blocks = (uint32_t (cdb[7]) << 8) | cdb[8];
+      if (cdb[0] != 0x2a || dataBytes != blocks * 4096U ||
+          !gAllowedData.contains (lba, blocks) || lba < gStoreRegionFirst ||
+          lba - gStoreRegionFirst >= gStoreRegionBlocks ||
+          blocks > gStoreRegionBlocks - (lba - gStoreRegionFirst)) return kIOReturnNotWritable;
+    }
 #else
     return kIOReturnNotWritable;
 #endif
@@ -336,8 +351,10 @@ static IOReturn hostScsiIssue (const UfsSlot &slot, uint8_t lun, const uint8_t *
   return hostIssue (slot, direction ? direction : 0U, dataBytes, timeoutUs, deadline, &ocs, prd, prds, buffer, dataSynced);
 }
 
+// *got (when given): the caller takes a short answer (INQUIRY: a page shorter than the allocation length, SPC-4 6.6.1). A GOOD
+// status with an underflow then sets *got to the bytes received instead of failing as a protocol error; an overflow still fails.
 static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBytes, uint64_t deadline, uint32_t *scsiStatus,
-                               const void *buffer = nullptr, bool dataSynced = false, bool *live = nullptr)
+                               const void *buffer = nullptr, bool dataSynced = false, bool *live = nullptr, uint32_t *got = nullptr)
 {
   *scsiStatus = 0xffff;
   uint32_t ocs = 0xf;
@@ -360,7 +377,11 @@ static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBy
     else if (senseLength >= 4 && ((sense[0] & 0x7f) == 0x72 || (sense[0] & 0x7f) == 0x73))
       gRootDiagnostic.sense = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
   }
-  if (!*scsiStatus && ((rsp[1] & 0x60) || gRootDiagnostic.residual)) return hostProtocolError (6);
+  // Response UPIU flags: bit 6 O (overflow), bit 5 U (underflow); the residual counts the bytes not transferred.
+  const uint32_t residual = gRootDiagnostic.residual;
+  const bool shortAnswer = got && (rsp[1] & 0x60) == 0x20 && residual && residual <= dataBytes;
+  if (!*scsiStatus && ((rsp[1] & 0x60) || residual) && !shortAnswer) return hostProtocolError (6);
+  if (got) *got = shortAnswer ? dataBytes - residual : dataBytes;
   IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;
   gRootDiagnostic.result = static_cast<uint32_t> (result);
   return result;
@@ -369,13 +390,13 @@ static IOReturn hostScsiAwait (const UfsSlot &slot, uint8_t lun, uint32_t dataBy
 static IOReturn hostScsiDir (const UfsSlot &slot, uint8_t lun, const uint8_t *cdb, unsigned cdbLength, unsigned direction,
                              uint32_t dataBytes, uint32_t timeoutUs, uint32_t *scsiStatus,
                              const UfsPrd *prd = nullptr, unsigned prds = 0, const void *buffer = nullptr, bool dataSynced = false,
-                             bool *live = nullptr)
+                             bool *live = nullptr, uint32_t *got = nullptr)
 {
   uint64_t deadline = 0;
   IOReturn status = hostScsiIssue (slot, lun, cdb, cdbLength, direction, dataBytes, timeoutUs, &deadline, scsiStatus, prd, prds, buffer,
                                    dataSynced);
   return status != kIOReturnSuccess ? status : hostScsiAwait (slot, lun, dataBytes, deadline, scsiStatus, prds ? buffer : nullptr,
-                                                              dataSynced, live);
+                                                              dataSynced, live, got);
 }
 
 // The original read-only entry point: data, when present, always flows device -> host.
@@ -680,3 +701,53 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
   return status;
 #endif
 }
+
+// UNMAP (RootUnmap.h) of `blocks` blocks at `lba` on LUN 0, one descriptor; hostIssue confines it to the store window's page area.
+// The timeout is Linux's for UNMAP (sd.c sd_setup_unmap_cmnd: SD_TIMEOUT, 30 s): a large unmap may take the device a while, and a
+// command that times out stops the controller for every LUN (hostAwait).
+static constexpr uint32_t kUnmapTimeoutUs = 30000000;
+static IOReturn hostUnmap4k (uint64_t lba, uint32_t blocks, uint32_t *scsi)
+{
+  *scsi = 0xffff;
+#if !NATIVE_UFS_DATA_WRITES
+  (void) lba; (void) blocks;
+  return kIOReturnNotWritable;
+#else
+  if (!gHost.ready || !blocks) return kIOReturnBadArgument;
+  bool pooled;
+  const UfsSlot slot = hostSlotTake (&pooled);
+  gRootDiagnostic.lba = lba;
+  uint8_t cdb[10];
+  ufsUnmapCommand (cdb, slot.data, lba, blocks);
+  IOReturn status;
+  for (unsigned attempt = 0;; ++attempt) {
+    status = hostScsiDir (slot, 0, cdb, 10, 1, kUfsUnmapListBytes, kUnmapTimeoutUs, scsi);
+    if (!hostRetryable (status, *scsi, attempt)) break;
+  }
+  hostSlotGive (slot, pooled);
+  return status;
+#endif
+}
+
+#if NATIVE_UFS_DATA_WRITES   // only native_ufs_store_unmap_open's probe uses it
+// A command that reads at most `bytes` (a multiple of 4, at most kDataMax) into dst on a pooled slot, taking a short answer:
+// *got the bytes received. For the run-time probes (READ CAPACITY(16), INQUIRY); BUSY is retried as for reads.
+static IOReturn hostScsiReadShort (uint8_t lun, const uint8_t *cdb, unsigned cdbLength, uint32_t bytes, void *dst, uint32_t *got,
+                                   uint32_t *scsi)
+{
+  *got = 0;
+  *scsi = 0xffff;
+  if (!gHost.ready || !dst || !bytes || bytes > kDataMax || (bytes & 3)) return kIOReturnBadArgument;
+  bool pooled;
+  const UfsSlot slot = hostSlotTake (&pooled);
+  IOReturn status;
+  for (unsigned attempt = 0;; ++attempt) {
+    status = hostScsiDir (slot, lun, cdb, cdbLength, 2, bytes, 1000000, scsi, nullptr, 0, nullptr, false, nullptr, got);
+    if (!hostRetryable (status, *scsi, attempt)) break;
+  }
+  if (status == kIOReturnSuccess) memcpy (dst, slot.data, *got);
+  else *got = 0;
+  hostSlotGive (slot, pooled);
+  return status;
+}
+#endif

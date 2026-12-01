@@ -26,6 +26,7 @@
 #include "SparseDisk.h"
 #include "PersistOverlay.h"
 #include "DirectDisk.h"
+#include "DirectUnmap.h"
 #include "VolatileDisk.h"
 #include "VolatilePool.h"
 #include "ProjectDisk.h"
@@ -54,6 +55,9 @@ int native_ufs_store_read(uint64_t, uint32_t, void *);
 int native_ufs_store_write(uint64_t, uint32_t, const void *);
 int native_ufs_store_sync(void);
 unsigned native_ufs_store_gpt_check(void);
+// Unmap of the direct disk's freed pages (DirectUnmap.h): the UFS side's probe and command (NativeUfs, RootUnmap.h).
+int native_ufs_store_unmap_open(uint64_t, uint32_t *, const char **);
+int native_ufs_store_unmap(uint64_t, uint64_t);
 // UniXNU-piano (NativeUfs, native-ufs-suspend=1): the Data disk's power parent (nullptr: no part in a system sleep), and the veto a
 // failed store sync sends it (its suspend then leaves the link up).
 IOService *native_ufs_power_parent(void);
@@ -67,6 +71,10 @@ volatile uint32_t native_data_persist_state = 0, native_data_persist_header = 9,
 volatile uint64_t native_data_persist_pages = 0, native_data_persist_loaded = 0, native_data_persist_writes = 0,
                   native_data_persist_syncs = 0, native_data_persist_errors = 0, native_data_persist_first_lba = 0,
                   native_data_persist_present = 0, native_data_persist_flattened = 0, native_ram_block_volatile_bytes = 0;
+// Unmap of the direct disk: doUnmap calls, pages unmapped on the medium, extents with no whole page in them (or past the disk, or
+// after a store error), extents whose UNMAP failed (their pages hold what they held: APFS reads none of them).
+volatile uint64_t native_data_persist_unmap_calls = 0, native_data_persist_unmap_pages = 0, native_data_persist_unmap_skipped = 0,
+                  native_data_persist_unmap_failures = 0;
 }
 
 // UniXNU-piano (2026-11-11, docs/forensics-2026-11-11.md): native-ram-trace=1 prints a short console line before and after each step
@@ -206,6 +214,12 @@ class NativeRamBlock : public IOBlockStorageDevice {
   // Direct mode (the store is open read-write): changed pages live in the store window only, never in RAM; reads of them go to the
   // window. A failed store write stops all further writes (a page the system was told is written must be on the medium).
   bool direct = false, directFailed = false;
+  // Unmap (TRIM) in direct mode (DirectUnmap.h): on when the UFS LU supports UNMAP (native_ufs_store_unmap_open) and data-store-unmap
+  // is not 0; only then is the feature advertised. unmapTicks: time spent in UFS unmaps; unmapShownAt: the last status line.
+  bool storeUnmap = false;
+  uint64_t unmapTicks = 0, unmapShownAt = 0;
+  void storeUnmapOpen();
+  void storeUnmapStatus();
   struct StoreOps {
     // UniXNU-piano: the set-up's calls get native-ram-trace=1's lines (attachStore sets traceBitmap to the bitmap's size); 0: none.
     uint64_t traceBitmap = 0;
@@ -406,6 +420,7 @@ public:
         }
         native_data_persist_present = overlay.present;
         native_data_persist_gpt_after = native_ufs_store_gpt_check();
+        if (direct && !directFailed && overlay.active && !overlay.readOnly) storeUnmapOpen();
       }
     }
     if (isBig && !direct) {
@@ -940,12 +955,60 @@ void NativeRamBlock::volatileReserveShown()
   IOLockLock(gate);
 }
 
-// UniXNU-piano: unmap (TRIM, advertised only for the volatile disk): the pages APFS freed go back to the pool. Never allocates.
+// Direct mode (attachStore, the store open read-write): ask NativeUfs whether LUN 0 takes UNMAP for the store's page area, and
+// advertise unmap to APFS only if it does. Called with the gate held, before the disk is registered.
+//   data-store-unmap=0   never unmap the store's pages (the feature is not advertised, as before)
+void NativeRamBlock::storeUnmapOpen()
+{
+  uint32_t wanted = 1;
+  PE_parse_boot_argn("data-store-unmap", &wanted, sizeof wanted);
+  if (!wanted) {
+    IOLog("NativeRamBlock: Data unmap off (data-store-unmap=0): freed pages stay on the medium\n");
+    return;
+  }
+  uint32_t perCommand = 0;
+  const char *why = "";
+  const uint64_t floor = persist::pageBlock(overlay.pages, 0);
+  if (!native_ufs_store_unmap_open(floor, &perCommand, &why)) {
+    IOLog("NativeRamBlock: Data unmap off: %s; the disk does not advertise unmap\n", why);
+    return;
+  }
+  if (OSDictionary *features = OSDictionary::withCapacity(1)) {
+    features->setObject(kIOStorageFeatureUnmap, kOSBooleanTrue);
+    setProperty(kIOStorageFeaturesKey, features);
+    features->release();
+  }
+  storeUnmap = true;
+  IOLog("NativeRamBlock: Data unmap on: a freed page's block (window block %llu and up, %u blocks per UFS command) is unmapped on "
+        "the medium; the header, the bitmap and the bits are never touched\n", floor, perCommand);
+}
+
+// "NativeRamBlock: Data unmap: ..." after the first unmap, then at most once a minute while unmaps come. Without any lock (after
+// doUnmap's ordered section): a line never holds up I/O.
+void NativeRamBlock::storeUnmapStatus()
+{
+  const uint64_t now = mach_absolute_time();
+  uint64_t shown = __atomic_load_n(&unmapShownAt, __ATOMIC_RELAXED), interval = 0;
+  nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &interval);
+  if (shown && now - shown < interval) return;
+  if (!__atomic_compare_exchange_n(&unmapShownAt, &shown, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+  uint64_t ms = 0;
+  absolutetime_to_nanoseconds(__atomic_load_n(&unmapTicks, __ATOMIC_RELAXED), &ms);
+  const uint64_t pages = native_data_persist_unmap_pages;
+  IOLog("NativeRamBlock: Data unmap: %llu calls, %llu pages (%llu MiB) unmapped on UFS in %llu ms, %llu extents with no whole page "
+        "(or skipped), %llu failed\n", native_data_persist_unmap_calls, pages, pages / 256, ms / 1000000,
+        native_data_persist_unmap_skipped, native_data_persist_unmap_failures);
+}
+
+// UniXNU-piano: unmap (TRIM) of the volatile disk: the pages APFS freed go back to the pool. Never allocates.
+// Direct mode, when storeUnmap (storeUnmapOpen): the whole pages of each extent are unmapped on the medium (DirectUnmap.h). A
+// failure is not the disk's error: those pages hold what they held, or zeros, and APFS reads none of them; doUnmap succeeds.
 IOReturn NativeRamBlock::doUnmap(IOBlockStorageDeviceExtent *extents, UInt32 extentsCount, IOStorageUnmapOptions)
 {
   if (!io.beginOrdered()) return kIOReturnNotReady;
   IOReturn result = unmap(extents, extentsCount);
   io.endOrdered();
+  if (storeUnmap && result == kIOReturnSuccess) storeUnmapStatus();
   return result;
 }
 
@@ -953,6 +1016,26 @@ IOReturn NativeRamBlock::unmap(IOBlockStorageDeviceExtent *extents, UInt32 exten
 {
   if (!extents && extentsCount) return kIOReturnBadArgument;
   IOLockLock(gate);
+  if (storeUnmap) {
+    // As transfer(): a system sleep holds the request until the UFS link is back (PowerHold.h).
+    while (power.held) { ++powerWaits; IOLockSleep(gate, &power, THREAD_UNINT); }
+    if (!online) { IOLockUnlock(gate); return kIOReturnNotReady; }
+    const bool usable = !directFailed && overlay.active && !overlay.readOnly;
+    const uint64_t t0 = mach_absolute_time();
+    for (UInt32 k = 0; k < extentsCount; ++k) {
+      DirectRun run;
+      if (!usable || !directUnmapRun(capacity, overlay.pages, extents[k].blockStart, extents[k].blockCount, &run)) {
+        __atomic_fetch_add(&native_data_persist_unmap_skipped, 1, __ATOMIC_RELAXED);
+        continue;
+      }
+      if (native_ufs_store_unmap(run.block, run.count)) __atomic_fetch_add(&native_data_persist_unmap_pages, run.count, __ATOMIC_RELAXED);
+      else __atomic_fetch_add(&native_data_persist_unmap_failures, 1, __ATOMIC_RELAXED);
+    }
+    __atomic_fetch_add(&unmapTicks, mach_absolute_time() - t0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&native_data_persist_unmap_calls, 1, __ATOMIC_RELAXED);
+    IOLockUnlock(gate);
+    return kIOReturnSuccess;
+  }
   if (!online || !isBig || direct || !vol.dir || !unmapOn) { IOLockUnlock(gate); return kIOReturnUnsupported; }
   struct Give { VolatilePool *pool; void operator()(uint8_t *page) { pool->give(page); } } give = { &pool };
   for (UInt32 k = 0; k < extentsCount; ++k) {

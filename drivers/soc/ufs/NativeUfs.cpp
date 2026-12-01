@@ -47,6 +47,7 @@ extern const uint8_t verified_root_key[];
 #include <PianoPowerContract.h>   // UniXNU-piano: native-ufs-suspend=1 (RootPower.h)
 #include "Erhai.h"
 #include "RootDiagnostics.h"
+#include "RootUnmap.h"
 #include "TransferPoll.h"
 #include "SmmuTakeover.h"
 #include <Sm8750SmmuLock.h>
@@ -981,6 +982,80 @@ extern "C" int native_ufs_store_sync (void)
   if (storeMode () != 2 || !gStoreRegionBlocks) return 0;
   // FUA commits each completed write without a whole-LUN flush.
   return gHost.ready && !gHost.poisoned;
+}
+
+// Unmap of the store's freed pages (RootUnmap.h). native_ufs_store_unmap_open asks LUN 0, once the window is open read-write, what
+// Linux's sd asks it: READ CAPACITY(16), the Block Limits and the Logical Block Provisioning VPD pages. When the LU supports UNMAP
+// it returns 1 with the blocks per command in *maxBlocks, and native_ufs_store_unmap may then unmap the window's blocks from `floor`
+// on (the caller's page area; the window blocks below it, the store's header and bitmap, never). 0 with the reason in *why otherwise,
+// and nothing is ever unmapped.
+static uint32_t gStoreUnmapMax;
+static uint64_t gStoreUnmapFailures;   // the first four get a console line
+extern "C" int native_ufs_store_unmap_open (uint64_t floor, uint32_t *maxBlocks, const char **why)
+{
+  const char *reason = "";
+  *maxBlocks = 0;
+#if !NATIVE_UFS_DATA_WRITES
+  (void) floor;
+  reason = "this NativeUfs writes nothing";
+#else
+  if (storeMode () != 2) reason = "the store is not read-write";
+  else if (!layoutReady () || !gHost.ready) reason = "no root layout";
+  else if (!gStoreRegionBlocks) reason = "no store window";
+  else if (gStoreUnmapFloor) reason = "already open";
+  else if (floor < 2 || floor >= gStoreRegionBlocks) reason = "no page area in the window";
+  else {
+    uint8_t rc16[32] = {}, b0[64] = {}, b2[8] = {};
+    uint32_t rc16Bytes = 0, b0Bytes = 0, b2Bytes = 0, rcScsi = 0, b0Scsi = 0, b2Scsi = 0;
+    // READ CAPACITY(16) (SBC-4: 9Eh, service action 10h, allocation length in bytes 10..13); INQUIRY with EVPD (SPC-4: 12h, page
+    // code in byte 2, allocation length in bytes 3..4). An LU that refuses a page answers CHECK CONDITION: the page is absent.
+    const uint8_t readCapacity[16] = { 0x9e, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, sizeof rc16, 0, 0 };
+    const uint8_t blockLimits[6] = { 0x12, 1, 0xb0, 0, sizeof b0, 0 };
+    const uint8_t provisioning[6] = { 0x12, 1, 0xb2, 0, sizeof b2, 0 };
+    const IOReturn rc = hostScsiReadShort (0, readCapacity, sizeof readCapacity, sizeof rc16, rc16, &rc16Bytes, &rcScsi);
+    if (rc == kIOReturnSuccess && hostScsiReadShort (0, blockLimits, sizeof blockLimits, sizeof b0, b0, &b0Bytes, &b0Scsi) != kIOReturnSuccess)
+      b0Bytes = 0;
+    if (rc == kIOReturnSuccess && hostScsiReadShort (0, provisioning, sizeof provisioning, sizeof b2, b2, &b2Bytes, &b2Scsi) != kIOReturnSuccess)
+      b2Bytes = 0;
+    UfsUnmapLimits limits;
+    const uint32_t max = ufsUnmapSupport (rc16, rc16Bytes, b0, b0Bytes, b2, b2Bytes, &limits, &reason);
+    IOLog ("NativeUfs: unmap probe: READ CAPACITY(16) %#x/%#x (%u bytes) LBPME %u LBPRZ %u; Block Limits VPD %#x (%u bytes): max %u "
+           "blocks, %u descriptors, granularity %u, alignment %u; Provisioning VPD %#x (%u bytes) LBPU %u\n", rc, rcScsi, rc16Bytes,
+           rc16[14] >> 7 & 1, rc16[14] >> 6 & 1, b0Scsi, b0Bytes, limits.deviceMaxBlocks, limits.maxDescriptors, limits.granularity,
+           limits.alignment, b2Scsi, b2Bytes, b2Bytes >= 8 ? b2[5] >> 7 : 0);
+    if (max) {
+      gStoreUnmapMax = max;
+      gStoreUnmapFloor = floor;
+      *maxBlocks = max;
+    }
+  }
+#endif
+  if (why) *why = reason;
+  return *maxBlocks != 0;
+}
+
+// UNMAP of the window's blocks [rel, rel + blocks), in commands of at most the LU's limit. Only inside the page area that
+// native_ufs_store_unmap_open was given (and hostIssue checks every command again). 1 done, 0 refused or failed (the blocks then
+// hold what they held, or zeros where the device got to them).
+extern "C" int native_ufs_store_unmap (uint64_t rel, uint64_t blocks)
+{
+  uint64_t lba = 0;
+  if (!gStoreUnmapFloor || !ufsUnmapWindowRun (gStoreRegionFirst, gStoreRegionBlocks, gStoreUnmapFloor, rel, blocks, &lba)) return 0;
+  while (blocks) {
+    const uint32_t chunk = blocks > gStoreUnmapMax ? gStoreUnmapMax : static_cast<uint32_t> (blocks);
+    uint32_t scsi = 0;
+    const IOReturn status = hostUnmap4k (lba, chunk, &scsi);
+    if (status != kIOReturnSuccess) {
+      const uint64_t failures = __atomic_add_fetch (&gStoreUnmapFailures, 1, __ATOMIC_RELAXED);
+      if (failures <= 4)
+        IOLog ("NativeUfs: UNMAP of %u blocks at LBA %llu failed: %#x, SCSI status %#x, sense %05x%s\n", chunk, lba, status, scsi,
+               gRootDiagnostic.sense, failures == 4 ? " (later failures are only counted by NativeRamBlock)" : "");
+      return 0;
+    }
+    lba += chunk;
+    blocks -= chunk;
+  }
+  return 1;
 }
 
 // The boot logger can query this ABI, but it has no storage window.
