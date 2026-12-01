@@ -71,7 +71,21 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro at 3365412ecd7bfe63fd7a
    return IOService::probe(provider, score);
  }
  
-@@ -1103,6 +1109,8 @@
+@@ -1023,8 +1029,11 @@
+     gVideoService=this;
+     gBringup.dma.session = true;
+     gBringup.dma.arenaBytes = session::kAvcArenaBytes;
+-    gBringup.dmaHeld = gHw.dmaAlloc(gBringup.dma);
+-    if (gBringup.dmaHeld) {
++    // Only VideoToolbox opens native sessions, and its service exists only with piano-video-vt at boot (below). Without
++    // it the 256 MiB arena would stay wired for nothing, so it is not taken.
++    if (!bootArg("piano-video-vt", 0)) {
++      note("V9h boot reservation skipped: piano-video-vt=0, no session can open (arena %u not taken)", gBringup.dma.arenaBytes);
++    } else if ((gBringup.dmaHeld = gHw.dmaAlloc(gBringup.dma))) {
+       gHw.dmaOwners("ready");
+       note("V9h boot reservation ready backing %u core-lifetime 1",gBringup.dma.arenaBytes);
+     } else {
+@@ -1103,6 +1112,8 @@
    SmmuSurvey m;
    if (gArgs.smmu) {
      stage(4, gArgs.smmu >= 2 ? "SMMU streams 0x1940-0x194f and their banks (read only)" : "SMMU streams 0x1940-0x194f (global pages, read only)");
