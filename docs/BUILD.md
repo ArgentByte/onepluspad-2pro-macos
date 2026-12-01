@@ -251,7 +251,7 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
 
 在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。Linux 内核按锁定的 SHA-256 复用 `linux/Image`。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及 Data 种子会复用还是重建。
 
-`--esp-files /path/to/esp-files` 把其他固件和本机校准文件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件和传感器包。`--recipe` 的用法与 `desktop` 相同。
+`--esp-files /path/to/esp-files` 把其他固件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件。安装包里的文件每台平板都一样：传感器包和身份文件由安装器按每台平板生成，不要放进这里，否则装的每台平板都会用同一台的校准。`--recipe` 的用法与 `desktop` 相同。
 
 `--development` 打开 USB 调试通道：不需认证的 root shell 和远程 HID 输入，供开发者调试自己的测试机，主机通过 USB 读日志、截图、执行命令。默认关闭；它对插上 USB 线的任何人都开放，日常使用的设备不要打开。
 
@@ -305,7 +305,7 @@ python3 tools/installer-pack --inputs /path/to/inputs \
   --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
 ```
 
-单系统使用 `--layout macos` 分别查询和打包，省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件和本机校准文件，保持它们在 ESP 中的相对路径。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
+单系统使用 `--layout macos` 分别查询和打包，省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件，保持它们在 ESP 中的相对路径；传感器包和身份文件由安装器按每台平板写入，不放进安装包。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
 
 安装器的分区布局：GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性；`userdata` 改为 16 GiB，其后按 8 MiB 对齐分配。双系统时 Linux 与 macOS 的总份额相等，差不超过 8 MiB；`linux_rootfs` 为 60 GiB，余下为 `linux_data`。`macos_root` 至少 48 GiB，以后更大的系统卷可以原地刷写，不用重新分区、清空 Data；完整 `root.img` 的逻辑长度更大时按它向上对齐，不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
 
