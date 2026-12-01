@@ -1,6 +1,6 @@
 diff -ruN a/package/include/PianoWcnRails.h b/package/include/PianoWcnRails.h
---- a/package/include/PianoWcnRails.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/include/PianoWcnRails.h	2026-11-27 10:17:43.145914860 +0800
+--- a/package/include/PianoWcnRails.h
++++ b/package/include/PianoWcnRails.h
 @@ -89,18 +89,14 @@
      const char *supply, *regulator, *cmd_db;
      uint8_t sid, smps, ldo, order;
@@ -130,8 +130,8 @@ diff -ruN a/package/include/PianoWcnRails.h b/package/include/PianoWcnRails.h
                                   piano_wcn_kernel_mutex_unlock, piano_wcn_kernel_report},                                         \
                                  nullptr, (label)}
 diff -ruN a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi80211.h
---- a/package/PianoWifi/PianoWifi80211.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/PianoWifi80211.h	2026-11-27 10:17:43.148967006 +0800
+--- a/package/PianoWifi/PianoWifi80211.h
++++ b/package/PianoWifi/PianoWifi80211.h
 @@ -892,6 +892,7 @@
  // the station is authorized, failed, superseded or powered off (bounded) lets the next request find the network current.
  void PianoWifi80211::waitAssociationOutcome()
@@ -150,8 +150,8 @@ diff -ruN a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi8021
    note80211("%s: PianoWifiAssociateWaitV1 generation %u: %s after %llu ms", fIfName, unsigned(generation), outcome,
              (unsigned long long)(elapsedNs / 1000000ull));
 diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
---- a/package/PianoWifi/PianoWifi.cpp	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/PianoWifi.cpp	2026-11-27 10:17:43.151884387 +0800
+--- a/package/PianoWifi/PianoWifi.cpp
++++ b/package/PianoWifi/PianoWifi.cpp
 @@ -91,6 +91,10 @@
  #include "WifiChannels.h"
  #include "WifiDp.h"
@@ -860,8 +860,8 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
        setProperty("piano-wifi-user-radio", "on: firmware restarting");
        note("PianoWifiPowerLifecycleV1 radio on: clean firmware restart");
 diff -ruN a/package/PianoWifi/tests/qmi_host.cpp b/package/PianoWifi/tests/qmi_host.cpp
---- a/package/PianoWifi/tests/qmi_host.cpp	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/tests/qmi_host.cpp	2026-11-27 10:17:43.145654382 +0800
+--- a/package/PianoWifi/tests/qmi_host.cpp
++++ b/package/PianoWifi/tests/qmi_host.cpp
 @@ -34,9 +34,9 @@
  //             the configuration (nine pipes, fourteen services, the shadow list with piano-wifi-shadow=1) and the mode;
  //   its faults: a refused request, a missing file, a region larger than the window (the "ask again smaller" form, and the smaller
@@ -977,8 +977,8 @@ diff -ruN a/package/PianoWifi/tests/qmi_host.cpp b/package/PianoWifi/tests/qmi_h
  }
  
 diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/tests/user_control_host.cpp
---- a/package/PianoWifi/tests/user_control_host.cpp	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/tests/user_control_host.cpp	2026-11-27 10:17:43.149224027 +0800
+--- a/package/PianoWifi/tests/user_control_host.cpp
++++ b/package/PianoWifi/tests/user_control_host.cpp
 @@ -52,20 +52,20 @@
    u.stopped(idleLeave);
    CHECK(u.allowed(u.read()));
@@ -1013,9 +1013,67 @@ diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/te
    CHECK(request.finish(12, 2, 20004) && request.result(20004) == 2);
    const uint32_t first = u.disconnect();
    CHECK(u.join());
+diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_host.cpp
+--- a/package/PianoWifi/tests/wmi_host.cpp
++++ b/package/PianoWifi/tests/wmi_host.cpp
+@@ -182,7 +182,7 @@
+   bool readySent = false, connectSeen = false, setupSeen = false, initSeen = false, vdevSeen = false, scanSeen = false,
+        stopSeen = false, deleteSeen = false;
+   // the radio's set-up (P22): the hardware mode, the parameters and the channel list
+-  bool hwModeSeen = false, chanListSeen = false, answerHwMode = true, sendReg = true, regExtended = false;
++  bool hwModeSeen = false, chanListSeen = false, answerHwMode = true, sendReg = true, regExtended = false, macConfigSeen = false;
+   uint32_t hwModeIndex = 0, hwModePdev = 0, hwModeBands = 0, hwModeStatus = 0;
+   uint32_t paramsSeen = 0, chanListCount = 0, chanListFlags = 0, chanListPdev = 0;
+   std::vector<std::pair<uint32_t, uint32_t>> params;     // (parameter, value) in the order they arrived
+@@ -550,6 +550,13 @@
+       event(kWmiEvtPdevSetHwModeResp, buffer, 4 + 6 * 4);
+       return;
+     }
++    case uint32_t(kWmiCmdPdevSetHwMode) + 1: {   // SET_MAC_CONFIG, after the extended capability (no answer)
++      macConfigSeen = true;
++      uint32_t size = 0;
++      const uint8_t *cmd = wmiFind(tlvs, left, uint32_t(kWmiTagPdevSetHwModeCmd) + 1, &size);
++      CHECK(cmd && size == 3 * 4);
++      return;
++    }
+     case kWmiCmdPdevSetParam: {
+       uint32_t size = 0;
+       const uint8_t *cmd = wmiFind(tlvs, left, kWmiTagPdevSetParamCmd, &size);
+@@ -1050,13 +1057,15 @@
+     CHECK(found5180 && found5260Passive && !found5500);
+     // The order the commands went out in: the mode, the parameters, the list, the device, the scan.
+     const std::vector<uint32_t> &order = h.firmware.commandOrder;
+-    CHECK(order.size() >= 10);
++    // (the MAC configuration follows the mode, the firmware's extended capability having announced one)
++    CHECK(order.size() >= 11);
+     CHECK(order[0] == uint32_t(kWmiCmdInit));
+     CHECK(order[1] == uint32_t(kWmiCmdPdevSetHwMode));
+-    for (unsigned i = 0; i < kPdevParamCount; ++i) CHECK(order[2 + i] == uint32_t(kWmiCmdPdevSetParam));
+-    CHECK(order[2 + kPdevParamCount] == uint32_t(kWmiCmdScanChanList));
+-    CHECK(order[3 + kPdevParamCount] == uint32_t(kWmiCmdVdevCreate));
+-    CHECK(order[4 + kPdevParamCount] == uint32_t(kWmiCmdStartScan));
++    CHECK(order[2] == uint32_t(kWmiCmdPdevSetHwMode) + 1);
++    for (unsigned i = 0; i < kPdevParamCount; ++i) CHECK(order[3 + i] == uint32_t(kWmiCmdPdevSetParam));
++    CHECK(order[3 + kPdevParamCount] == uint32_t(kWmiCmdScanChanList));
++    CHECK(order[4 + kPdevParamCount] == uint32_t(kWmiCmdVdevCreate));
++    CHECK(order[5 + kPdevParamCount] == uint32_t(kWmiCmdStartScan));
+     CHECK(h.link.scan.count == 3 && h.link.unexpected == 0 && h.link.unknownEvents == 0);
+   }
+   {   // the extended regulatory event: the same rules, read through the longer header and the wider rule
+@@ -1121,7 +1130,9 @@
+     h.firmware.sendReady();
+     CHECK(h.run(800) == kLinkDone);
+     CHECK(!h.firmware.hwModeSeen && h.firmware.paramsSeen == 0 && !h.firmware.chanListSeen);
+-    CHECK(h.firmware.commandOrder[1] == uint32_t(kWmiCmdVdevCreate));
++    // (the MAC configuration the extended capability announced goes out whatever bit 0 says)
++    CHECK(h.firmware.commandOrder[1] == uint32_t(kWmiCmdPdevSetHwMode) + 1);
++    CHECK(h.firmware.commandOrder[2] == uint32_t(kWmiCmdVdevCreate));
+   }
+   {   // bit 6: no scan at all — the device is created, the level holds, then the teardown deletes it
+     Host h;
 diff -ruN a/package/PianoWifi/WifiBringup.h b/package/PianoWifi/WifiBringup.h
---- a/package/PianoWifi/WifiBringup.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/WifiBringup.h	2026-11-27 10:17:43.144790990 +0800
+--- a/package/PianoWifi/WifiBringup.h
++++ b/package/PianoWifi/WifiBringup.h
 @@ -321,37 +321,14 @@
    p.step = kStepRailsRead;
    if (opt.stopAfter == kStepRailsRead) return p.error = kErrStopped, kErrStopped;
@@ -1086,8 +1144,8 @@ diff -ruN a/package/PianoWifi/WifiBringup.h b/package/PianoWifi/WifiBringup.h
    p.wlanEnIo = rd(hw, kWinTlmm, kPins[kPinWlanEn].gpio * kTlmmStride + 4);
    p.swCtrlIo = rd(hw, kWinTlmm, kPins[kPinSwCtrl].gpio * kTlmmStride + 4);
 diff -ruN a/package/PianoWifi/WifiHw.h b/package/PianoWifi/WifiHw.h
---- a/package/PianoWifi/WifiHw.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/WifiHw.h	2026-11-27 10:17:43.144995447 +0800
+--- a/package/PianoWifi/WifiHw.h
++++ b/package/PianoWifi/WifiHw.h
 @@ -16,6 +16,7 @@
  #pragma once
  #include <stddef.h>
@@ -1182,8 +1240,8 @@ diff -ruN a/package/PianoWifi/WifiHw.h b/package/PianoWifi/WifiHw.h
  constexpr const char *kAuxUcName = "aux_ucode20.elf";     // the auxiliary microcode, handed over by address
  constexpr const char *kQdssName = "qdss_trace_config_v2.cfg";   // the trace configuration, downloaded in segments
 diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
---- a/package/PianoWifi/WifiLink.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/WifiLink.h	2026-11-27 10:17:43.145277091 +0800
+--- a/package/PianoWifi/WifiLink.h
++++ b/package/PianoWifi/WifiLink.h
 @@ -54,7 +54,7 @@
  
  // What the machine still has to send. One at a time: the firmware answers each before the next is due.
@@ -1258,8 +1316,8 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
      ++link.extEvents;
      if (id == uint32_t(kWmiEvtServiceReadyExt2)) link.ext2Seen = true;
 diff -ruN a/package/PianoWifi/WifiSta.h b/package/PianoWifi/WifiSta.h
---- a/package/PianoWifi/WifiSta.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/WifiSta.h	2026-11-27 10:17:43.149703393 +0800
+--- a/package/PianoWifi/WifiSta.h
++++ b/package/PianoWifi/WifiSta.h
 @@ -939,6 +939,13 @@
      }
      if ((a.kind == kDot11AnsDeauth || a.kind == kDot11AnsDisassoc) && (a.toUs || a.broadcast)) {
@@ -1275,8 +1333,8 @@ diff -ruN a/package/PianoWifi/WifiSta.h b/package/PianoWifi/WifiSta.h
        s.disconnect = a.kind == kDot11AnsDeauth ? kStaDiscDeauth : kStaDiscDisassoc;
        s.disconnectReason = a.reason;
 diff -ruN a/package/PianoWifi/WifiUserControl.h b/package/PianoWifi/WifiUserControl.h
---- a/package/PianoWifi/WifiUserControl.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/WifiUserControl.h	2026-11-27 10:17:43.149846768 +0800
+--- a/package/PianoWifi/WifiUserControl.h
++++ b/package/PianoWifi/WifiUserControl.h
 @@ -10,7 +10,8 @@
  // Serialized with the profile store. Native control is sticky across radio
  // restarts, while every accepted SET20 grants exactly one station attempt.
@@ -1317,8 +1375,8 @@ diff -ruN a/package/PianoWifi/WifiUserControl.h b/package/PianoWifi/WifiUserCont
    }
  };
 diff -ruN a/package/PianoWifi/WifiWlfw.h b/package/PianoWifi/WifiWlfw.h
---- a/package/PianoWifi/WifiWlfw.h	2026-11-26 02:40:28.000000000 +0800
-+++ b/package/PianoWifi/WifiWlfw.h	2026-11-27 10:17:43.145459782 +0800
+--- a/package/PianoWifi/WifiWlfw.h
++++ b/package/PianoWifi/WifiWlfw.h
 @@ -19,10 +19,7 @@
  //   510 the board file             request 0x0025 in 6 KiB segments -> bd_p81.elf (China-region, this unit's own)
  //   511 the PHY microcode          request 0x003c {address, size}   -> phy_ucode20.elf, in our window
