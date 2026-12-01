@@ -314,8 +314,20 @@ void PianoThermal::poll() {
         int peak=-2049;
         unsigned hottest=0, valid=0;
         for (unsigned s=0; s<erhai::tsens[c].count; ++s) {
-            uint32_t raw=tm[c].read(0xa0+4*s);
-            if (!(raw&(1u<<21))) continue;
+            // Linux tsens_read_temp (drivers/thermal/qcom/tsens.c, MAX_READ_RETRY): up to three reads for a sample with the
+            // VALID bit; without one, the second read when it equals the first, else the third when it equals the second.
+            // A sensor read once and skipped on a clear VALID bit dropped out of 5-9 % of the samples on this tablet.
+            uint32_t reads[3]={}, raw=0;
+            bool got=false;
+            for (unsigned r=0; r<3 && !got; ++r) {
+                reads[r]=tm[c].read(0xa0+4*s);
+                if (reads[r]&(1u<<21)) { raw=reads[r]; got=true; }
+            }
+            if (!got) {
+                if ((reads[0]&0xfff)==(reads[1]&0xfff)) raw=reads[1];
+                else if ((reads[1]&0xfff)==(reads[2]&0xfff)) raw=reads[2];
+                else continue;
+            }
             int temp=int(raw&0xfff);
             if (temp&0x800) temp-=4096;
             if (temp>peak) { peak=temp; hottest=s; }
