@@ -14,13 +14,15 @@ live in [`../drivers`](../drivers).
 patches/<xnu version>/
   series        the order in which patches apply
   local/        changes that first appeared in this project
+  droidvm/ veil/ sm8750/
+                patches imported from other repositories
 config/         kernel configuration fragments
 ```
 
 Imported patches keep their original author, date and message, and carry an
 `Origin:` line naming the repository and commit they came from. The pinned
-XNU revision and those origins are recorded in
-[`../pins/kernel.lock.toml`](../pins/kernel.lock.toml).
+XNU revision is recorded in [`../pins/kernel.lock.toml`](../pins/kernel.lock.toml)
+and the import origins in [`NOTICE`](../NOTICE).
 
 ## Working on the kernel
 
