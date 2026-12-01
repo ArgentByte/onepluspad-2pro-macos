@@ -156,7 +156,7 @@ tools/build wifi --persistent-data --inputs /path/to/inputs --output /path/to/bu
   --trust-cache /path/to/current.trustcache
 ```
 
-产物为 `kernelcollection-persistent.bin`、`wifi/install.tar` 和 `wifi/wifi.trustcache`。合并后的信任缓存保留原有模块，加入四个 Mach-O 程序的 CDHash。打包时使用这一套内核集合与信任缓存，并沿用原 Data 种子。桌面启动入口设置 `piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2`。桌面开关及入网程序从 PianoWifi80211 查询实际 BSD 接口名。
+产物为 `kernelcollection-persistent.bin`、`wifi/install.tar` 和 `wifi/wifi.trustcache`。合并后的信任缓存保留原有模块，加入四个 Mach-O 程序的 CDHash。打包时使用这一套内核集合与信任缓存，并沿用原 Data 种子。桌面启动入口设置 `piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2`，并按桌面的系统地区设置 `piano-wifi-country=<国家码>`（简体中文为 `CN`）。桌面开关及入网程序从 PianoWifi80211 查询实际 BSD 接口名。
 
 在 macOS 上以 root 执行 `/usr/bin/tar -xpf /path/to/install.tar -C /`，将 16 个 Wi-Fi 文件装入 Data。下次用匹配内核集合及信任缓存启动时，launchd 自动加载服务。若当前系统已经使用这套内核集合及信任缓存，解包后可直接注册：
 

@@ -156,7 +156,7 @@ tools/build wifi --persistent-data --inputs /path/to/inputs --output /path/to/bu
   --trust-cache /path/to/current.trustcache
 ```
 
-This produces `kernelcollection-persistent.bin`, `wifi/install.tar` and `wifi/wifi.trustcache`. The merged trust cache retains the original modules and trusts all four new Mach-O executables. Use it with the matching kernel collection and existing Data seed. The desktop boot entry sets `piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2`. The controls and join helper look up the BSD interface published by PianoWifi80211.
+This produces `kernelcollection-persistent.bin`, `wifi/install.tar` and `wifi/wifi.trustcache`. The merged trust cache retains the original modules and trusts all four new Mach-O executables. Use it with the matching kernel collection and existing Data seed. The desktop boot entry sets `piano-wifi=8 piano-wifi-iova=1 piano-wifi-apple80211=1 piano-wifi-native-boot=1 piano-wifi-phy=2`, and `piano-wifi-country=<country code>` from the desktop's system region (`CN` for Simplified Chinese). The controls and join helper look up the BSD interface published by PianoWifi80211.
 
 Install the tar on macOS as root with `/usr/bin/tar -xpf /path/to/install.tar -C /`. It adds 16 Wi-Fi files to Data. Launchd loads the jobs on the next boot with the matching kernel collection and trust cache. For a running system already using that pair, register the new jobs with:
 
