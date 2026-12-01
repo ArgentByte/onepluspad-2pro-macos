@@ -414,7 +414,8 @@ Native peripheral and display integration:
   encoding reference is oppo-source/android_kernel_oppo_mt6835
   9c93b939b3198a82775bbe3fb74f6e647b533825 (GPL-2.0).
 
-- CameraTables.h CSIPHY lane data: yzddmr6/linux-sm8750-piano,
+- CameraTables.h CSIPHY lane data: yzddmr6/linux-sm8750 (formerly
+  linux-sm8750-piano),
   7f8d6bedde479a01f4a05d6d0581b43c7fd20a01, GPL-2.0-only,
   drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c;
   copyright 2011-2015 The Linux Foundation and 2016-2018 Linaro Ltd.
