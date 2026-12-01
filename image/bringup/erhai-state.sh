@@ -1,11 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-# The RAM seed supplies a UTC floor until a board RTC is available.
-stamp=/private/var/db/erhai-build-utc
-if [ -f "$stamp" ] && read -r utc < "$stamp"; then
-    if [ "$(/bin/date -u +%Y)" -ge 2024 ] || /bin/date -u "$utc" >/dev/null; then
-        /bin/rm -f "$stamp"
-    fi
+# A floor for the clock when it starts below it: the build time from the seed, or the last time this system knew
+# (erhai-persist touches the clock file while it runs and at shutdown), whichever is later. Both stay: a boot without
+# a network and without an RTC offset falls back to them every time. The kernel keeps a time set in the RTC.
+floor=0
+if [ -f /private/var/db/erhai-build-utc ] && read -r utc < /private/var/db/erhai-build-utc; then
+    floor=$(/bin/date -j -u -f %m%d%H%M%Y.%S "$utc" +%s 2>/dev/null || echo 0)
+fi
+if [ -f /private/var/db/erhai-clock ]; then
+    last=$(/usr/bin/stat -f %m /private/var/db/erhai-clock 2>/dev/null || echo 0)
+    [ "$last" -gt "$floor" ] && floor=$last
+fi
+if [ "$floor" -gt "$(/bin/date -u +%s)" ]; then
+    /bin/date -u "$(/bin/date -j -u -r "$floor" +%m%d%H%M%Y.%S)" >/dev/null &&
+        printf 'ERHAI-STATE clock raised to the floor %s\n' "$(/bin/date -u -r "$floor" +%Y-%m-%dT%H:%M:%SZ)"
 fi
 exec /usr/bin/perl - "$@" <<'PERL'
 use strict;
