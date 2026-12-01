@@ -60,7 +60,7 @@ GunyahVM (yzddMr6), revision 5ba760ec, GPL-2.0-only
   image/patches/apfsprogs-root-owner.patch and
   linux-apfs-rw-user-data-block-counters.patch (by lateautumn233) come from
   this revision. All three image/patches apply to the APFS tools listed
-  under "Disk image and OTA tools".
+  under "Disk image tools".
 
 UniXNU-xiaomipad8pro (Leo Zhang), revision 2438556, BSD-2-Clause-Patent
   tools/fetch-inputs.py follows tooling/k273/ipsw-members.py for the ZIP64
@@ -282,8 +282,9 @@ OnePlus stock firmware and configuration
   LICENSES/ of kernel-firmware/linux-firmware
   16a7a3f83c2f83239b0395faac8da4acbbbb0ffe, which carries the GMU image as
   qcom/gen80000_gmu.bin.
-  The update package OPD2413_11.C.34_1340_202607031844 is pinned as [stock]
-  in pins/firmware.lock.toml. LICENSES/LicenseRef-OnePlus-C34-Stock.txt
+  The SHA-256 of the update package OPD2413_11.C.34_1340_202607031844 is
+  recorded as archive_sha256 in pins/stock-license-status.lock.toml.
+  LICENSES/LicenseRef-OnePlus-C34-Stock.txt
   states the source partitions, the redistribution status and how a rights
   holder can have the files removed. LICENSES/LicenseRef-LICENSE.qcom.txt
   is the same LICENSE.qcom text.
@@ -503,7 +504,7 @@ Standalone host installer and RAM environment
   Center): https://github.com/MiCode/Xiaomi_Kernel_OpenSource,
   45fb9bd6ae5ba2942fc1d53e4b6b46ef76992f71, drivers/soc/qcom/socinfo.c.
 
-Disk image and OTA tools
+Disk image tools
   pins/image-tools.lock.toml pins the tools that write the macOS volumes on
   a Linux host: linux-apfs/linux-apfs-rw
   03187127cd2e62cf78321cdb942eb3a7b17981f9 (GPL-2.0-only) and
@@ -511,11 +512,7 @@ Disk image and OTA tools
   with the patches in image/patches. image/apfs_vm.py runs them in a
   throwaway KVM guest that boots the pinned Ubuntu
   linux-image-6.14.0-29-generic and its headers packages; the packages keep
-  their copyright files. tools/stock-inputs.py extracts stock members from
-  the pinned OTA with the rhythmcache/payload-dumper-rust 0.8.4 release
-  binary (e05d1d6fb006dd1ce472036b8bbd3cf091fde0d3, Apache-2.0); the Wi-Fi
-  input step uses Ubuntu erofs-utils 1.7.1-1build2 and mtools
-  4.0.43-1build1 (pins/wifi.lock.toml). tools/boot-seal-coexist.py uses
+  their copyright files. tools/boot-seal-coexist.py uses
   avbtool.py from AOSP platform/external/avb
   c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb (MIT, The Android Open Source
   Project), pinned in pins/boot-select.lock.toml. The boot selector

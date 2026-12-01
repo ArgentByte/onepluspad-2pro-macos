@@ -4,14 +4,6 @@
 git = "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git"
 commit = "2438556c77c90c22c7b76e57eb8b40c44b35f1af"
 
-[ota_extractor]
-git = "https://github.com/rhythmcache/payload-dumper-rust"
-commit = "e05d1d6fb006dd1ce472036b8bbd3cf091fde0d3"
-url = "https://github.com/rhythmcache/payload-dumper-rust/releases/download/payload-dumper-rust-v0.8.4/payload_dumper-linux-x86_64.zip"
-filename = "payload_dumper-linux-x86_64.zip"
-sha256 = "d2a7cf4d8ef4daa73ebd34e0c6f77eb6c116a1745a1b31ad897e9ce2b2f54151"
-binary_sha256 = "664a6fa2e2e319ff62776ffdb1ac555a42f85d134d3c0d525ad83cbcff6be895"
-
 [linux-apfs-rw]
 git = "https://github.com/linux-apfs/linux-apfs-rw"
 commit = "03187127cd2e62cf78321cdb942eb3a7b17981f9"

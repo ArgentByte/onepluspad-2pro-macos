@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Binary members are relative to firmware/vendor/erhai/.
 release = "OPD2413_11.C.34_1340_202607031844"
-archive_pin = "firmware.lock.toml#stock"
+archive_sha256 = "71bd5d0cf23b2a46e7b134a3a362c3703322aaaaf3a9951938c827d8b3a67bde"
 stock_license = "LicenseRef-OnePlus-C34-Stock"
 stock_license_note = "Original vendor firmware from the OnePlus OTA. No standalone license text was identified for these stock members."
 

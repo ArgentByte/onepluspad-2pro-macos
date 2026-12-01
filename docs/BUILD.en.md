@@ -51,7 +51,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 ## Inputs
 
-The clone includes the C.34 UEFI configuration, four Adreno files and six WCN7860 files under `firmware/vendor/erhai/`. The build verifies the eleven files against their pins. Their source partitions, original paths and SHA-256 hashes are in the [firmware manifest](../pins/vendor-firmware.lock.toml). To reproduce these files from the stock system, see [reproduce the bundled stock firmware](#reproduce-the-bundled-stock-firmware).
+The clone includes the C.34 UEFI configuration, four Adreno files and six WCN7860 files under `firmware/vendor/erhai/`. The build verifies the eleven files against their pins. Their source partitions, original paths and SHA-256 hashes are in the [firmware manifest](../pins/vendor-firmware.lock.toml). To recover the UEFI configuration and GPU firmware among them from the tablet, see [reproduce the bundled stock firmware](#reproduce-the-bundled-stock-firmware).
 
 Put the local files in the directory passed to `--inputs`. The build downloads the remaining fixed dependencies as needed. Versions, URLs, names and SHA-256 values are in `pins/kernel-build.lock.toml`, `pins/apple.lock.toml` and `pins/firmware.lock.toml`.
 
@@ -80,23 +80,13 @@ A `.xip` is a xar archive whose `Content` member is a pbzx stream of a cpio arch
 
 ### Reproduce the bundled stock firmware
 
-Normal builds do not need this. The commands below reproduce the eleven bundled C.34 model-wide firmware files (one UEFI configuration file, four Adreno files and six WCN7860 files) from stock inputs in a separate inputs directory, for comparison or maintenance.
-
-Recover the UEFI configuration and GPU firmware from the tablet's Ubuntu:
+Normal builds do not need this. The command below recovers the bundled C.34 UEFI configuration and the four Adreno files from the tablet's Ubuntu into a separate inputs directory, for comparison or maintenance:
 
 ```sh
 python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 ```
 
 The tablet needs Python 3, `lsblk` and SSH access; the tablet's `zstd` decompresses compressed firmware. The SSH account needs read access to the active UEFI partition; the tool tries `sudo -n cat` if direct access is denied, and uses read-only `sudo -n blkid -p` if partition attributes require it. All output stays on the build host. The tool checks the active slot from the kernel command line, bootconfig and device tree; this device's bootloader sometimes omits the slot, and then the active and unbootable GPT attributes of the two boot partitions identify the unique active slot, from whose `uefi_a` or `uefi_b` it extracts `SecParti.cfg`. GPU firmware is read from `/usr/lib/firmware/qcom`, including the model-signed ZAP under `sm8750/erhai`; generic Linux firmware with the same name may differ from C.34. The tool lists any files still missing and keeps the inputs that passed verification.
-
-Reproduce all eleven files from the pinned full OTA: get the official full update `OPD2413_11.C.34_1340_202607031844`; the tool checks the whole archive against the [lock file](../pins/firmware.lock.toml). Vendor CDN links may need a fresh signature; a previously downloaded full ZIP of the same release works directly.
-
-```sh
-python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs
-```
-
-`--ssh user@tablet` and `--ota` can be given in the same command. The tool selects the `uefi`, `vendor`, `modem` and `odm` partitions it needs from the OTA and removes the temporary extracts after verification. It uses `mcopy` for the modem FAT and `fsck.erofs` for the ODM and vendor EROFS images; when a utility is missing it extracts the pinned Ubuntu package into a temporary directory, and for offline use the `mtools` and `erofs` packages named in [the Wi-Fi lock](../pins/wifi.lock.toml) can be supplied. It reuses a matching `payload_dumper` from PATH, or fetches the pinned x86_64 Linux release of [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4) and verifies it for this extraction; for offline use, place `payload_dumper-linux-x86_64.zip` in the inputs directory. The digests are in the [tool lock](../pins/image-tools.lock.toml). Wi-Fi uses `amss20.bin`, `phy_ucode20.elf`, `aux_ucode20.elf` and `qdss_trace_config_v2.cfg` from `modem:/image/peach`, and `bdwlan.elf` and `regdb.bin` from `odm:/etc/wifi/peach`, saved in `inputs/firmware/WCN7860/`; their sizes and SHA-256 digests are in [the board manifest](../boards/erhai/board.toml). `tools/wifi-stock.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs` collects only this set.
 
 `firmware/vendor/erhai/audio/` also holds the ODM AW88261 model profile. The build checks its SHA-256 and compiles it into the audio driver; the amplifiers' voltage and current calibration is read from each chip's own efuses at boot. [Members and provenance](../pins/audio.lock.toml)
 

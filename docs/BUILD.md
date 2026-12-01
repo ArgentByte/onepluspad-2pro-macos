@@ -51,7 +51,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 
 ## 输入
 
-克隆包含 C.34 的 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件，位于 `firmware/vendor/erhai/`。构建直接读取并核对这十一项。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。需要从原厂系统复原这些文件时，见[复原随仓的原厂固件](#复原随仓的原厂固件)。
+克隆包含 C.34 的 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件，位于 `firmware/vendor/erhai/`。构建直接读取并核对这十一项。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。需要从平板复原其中的 UEFI 配置和 GPU 固件时，见[复原随仓的原厂固件](#复原随仓的原厂固件)。
 
 本地输入放在 `--inputs` 指定的目录。构建按需下载其余固定依赖。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`。
 
@@ -80,23 +80,13 @@ tools/apple-sdk --inputs /path/to/inputs Xcode_26.5_Apple_silicon.xip Xcode_26.1
 
 ### 复原随仓的原厂固件
 
-常规构建不需要这一步。以下命令在单独的输入目录里从原厂输入复原随仓的十一项 C.34 通用固件（一份 UEFI 配置、四个 Adreno 固件和六个 WCN7860 文件），供比对或维护。
-
-从平板的 Ubuntu 复原 UEFI 配置与 GPU 固件：
+常规构建不需要这一步。以下命令在单独的输入目录里从平板的 Ubuntu 复原随仓的 C.34 UEFI 配置和四个 Adreno 固件，供比对或维护：
 
 ```sh
 python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 ```
 
 平板需要 Python 3、`lsblk` 和 SSH 访问，压缩的固件用平板上的 `zstd` 解包。SSH 账户须能读取活动 UEFI 分区，直接读取权限不足时工具尝试 `sudo -n cat`，分区属性必要时用只读的 `sudo -n blkid -p` 查询；输出都留在构建主机。工具从内核命令行、bootconfig 和设备树核对活动槽；这台设备的引导器有时省略槽号，这时按两个 boot 分区的 GPT 活动位和不可启动位识别唯一的活动槽，再从对应的 `uefi_a` 或 `uefi_b` 提取 `SecParti.cfg`。GPU 固件从 `/usr/lib/firmware/qcom` 读取，包括 `sm8750/erhai` 下该型号签名的 ZAP；通用 Linux 固件即使同名，内容也可能与 C.34 不同。工具列出仍缺的文件，已核对成功的输入可以继续用。
-
-从固定版完整 OTA 复原全部十一项：准备官方完整更新包 `OPD2413_11.C.34_1340_202607031844`，工具按[锁文件](../pins/firmware.lock.toml)校验整个归档。厂商 CDN 链接可能需要重新签发，已下载的同版完整 ZIP 可以直接用。
-
-```sh
-python3 tools/stock-inputs.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs
-```
-
-`--ssh user@tablet` 和 `--ota` 可以在同一条命令里一起给。工具按缺项选取 OTA 中的 `uefi`、`vendor`、`modem`、`odm` 分区，核对后清理临时文件。它用 `mcopy` 读 modem 的 FAT，用 `fsck.erofs` 提取 ODM 和 vendor 的 EROFS；主机缺这些程序时，把固定的 Ubuntu 包解到临时目录使用，离线时提供 [Wi-Fi 锁文件](../pins/wifi.lock.toml)所列的 `mtools`、`erofs` 包。它复用 PATH 中哈希匹配的 `payload_dumper`，或者取得固定的 x86_64 Linux 版 [payload-dumper-rust 0.8.4](https://github.com/rhythmcache/payload-dumper-rust/releases/tag/payload-dumper-rust-v0.8.4) 校验后临时使用，离线时把 `payload_dumper-linux-x86_64.zip` 放进输入目录；摘要见[工具锁文件](../pins/image-tools.lock.toml)。Wi-Fi 从 `modem:/image/peach` 取 `amss20.bin`、`phy_ucode20.elf`、`aux_ucode20.elf`、`qdss_trace_config_v2.cfg`，从 `odm:/etc/wifi/peach` 取 `bdwlan.elf`、`regdb.bin`，存到 `inputs/firmware/WCN7860/`，大小和 SHA-256 见[板级清单](../boards/erhai/board.toml)。只采集 Wi-Fi 可以用 `tools/wifi-stock.py --ota /path/to/C.34-full.zip --inputs /path/to/inputs`。
 
 仓内 `firmware/vendor/erhai/audio/` 还有 odm 的 AW88261 型号配置。构建时校验它的 SHA-256，编进音频驱动；功放的电压和电流校准值在启动时从各芯片的 efuse 读取。[成员与来源](../pins/audio.lock.toml)
 
