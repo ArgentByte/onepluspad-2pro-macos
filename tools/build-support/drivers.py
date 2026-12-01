@@ -424,6 +424,19 @@ def extra_driver(name):
     shutil.copyfile(DRIVERS / 'soc/camera/PianoCamera.json.license', OUTPUT / 'PianoCamera.json.license')
 
 
+def null_ethernet():
+    # Upstream's built-in en0, with this tablet's address from the device tree (drivers/common/network).
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        archive = stage / 'network.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/PianoNullEthernet')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', DRIVERS / 'common/network/null-ethernet-address.patch')
+        compile_driver('PianoNullEthernet', [stage / 'package/PianoNullEthernet/PianoNullEthernet.cpp'], [INCLUDE])
+
+
 def thermal_driver():
     thermal = DRIVERS / 'soc/thermal'
     compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
@@ -438,7 +451,7 @@ def main():
     storage_driver()
     compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'], storage, common)
     backlight()
-    compile_driver('PianoNullEthernet', [PACKAGE / 'PianoNullEthernet/PianoNullEthernet.cpp'], [INCLUDE])
+    null_ethernet()
     compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
     touch_driver()
     input_driver()
@@ -481,5 +494,7 @@ if __name__ == '__main__':
         storage_driver(persistent='--persistent-data' in sys.argv[1:])
         compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'],
                        [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk'], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+        # drivers/common, like the storage drivers: the same stamp (tools/build storage_version) covers it.
+        null_ethernet()
     else:
         main()

@@ -133,7 +133,7 @@ def storage_version():
              REPO / 'kernel/config/desktop-kc-keep.txt', REPO / 'VERSION', REPO / 'tools/project_identity.py']
     files += sorted((REPO / 'drivers').rglob('*.json'))
     for folder in ('drivers/common', 'drivers/soc/ufs'):
-        files += sorted(f for f in (REPO / folder).rglob('*') if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp'))
+        files += sorted(f for f in (REPO / folder).rglob('*') if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch'))
     digest = hashlib.sha256()
     for f in files:
         digest.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
