@@ -67,7 +67,7 @@ def native(work):
         subprocess.run(['dpkg-deb', '-x', work / 'inputs' / deb['filename'], sysroot], check=True)
     shutil.copy2(sysroot / 'usr/bin/busybox', root / 'bin/busybox')
     shutil.copy2(sysroot / 'sbin/sgdisk', root / 'bin/sgdisk')
-    applets = 'sh mount umount mountpoint mkdir ln cat sed head tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip sha256sum stat cp mv rm printf reboot insmod tar'.split()
+    applets = 'sh mount umount mkdir ln cat sed head tr awk sleep sync stty watchdog blockdev dd base64 gzip gunzip sha256sum stat cp mv rm printf reboot insmod tar'.split()
     for name in applets:
         (root / 'bin' / name).symlink_to('busybox')
     libraries = ('ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6', 'libgcc_s.so.1',

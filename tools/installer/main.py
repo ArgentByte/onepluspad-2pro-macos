@@ -475,7 +475,7 @@ class Installer:
                 self.channel.run(f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync && mv {path}.NEW {path} && sync')
                 need(self.channel.run('sha256sum ' + path).split()[0] == digest(local), f'{target} readback mismatch')
         finally:
-            self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
+            self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
 
     def finish_install(self, new):
         self.channel.reboot_bootloader()
@@ -648,7 +648,7 @@ class Installer:
                     need(self.channel.run('sha256sum /run/esp/EFI/DARWIN/' + name).split()[0] ==
                          self.manifest['files'][role]['sha256'], 'ESP update readback mismatch')
         finally:
-            self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
+            self.channel.run('if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
         # An existing identity stays: the hardware UUID and the addresses derived from it do not change.
         files = ([] if has_identity else [(self.identity_file(backup), identity.FILE)]) + ([(pack, sensors.PACK)] if pack else [])
         if files:
