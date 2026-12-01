@@ -6,6 +6,7 @@
 #     are left alone; every other variable is saved while the system runs and at shutdown, and set again at the next boot.
 #   - The last known time. With the build time it is the floor for a boot without a network whose RTC has no valid
 #     offset yet (erhai-state.sh applies it early); the kernel then writes the RTC offset from it.
+# And, once per Data volume, the computer's own name from its Wi-Fi address, so that tablets on one network differ.
 set -u
 # The saved variables include the Wi-Fi networks macOS keeps in NVRAM (preferred-networks): root only.
 umask 077
@@ -52,6 +53,22 @@ if [ "$session" != "$(/bin/cat "$dir/session" 2>/dev/null)" ]; then
         [ -s "$dir/restore.txt" ] && say "restored $restored NVRAM variable(s)${refused:+; not taken:$refused}"
     fi
     printf '%s\n' "$session" > "$dir/session"
+fi
+
+# Once per Data volume: a name from the last two bytes of the Wi-Fi address (the hardware UUID without one).
+if [ ! -f "$dir/named" ]; then
+    mac=$(/usr/sbin/ioreg -p IODeviceTree -n chosen -r -d 1 |
+        /usr/bin/sed -n 's/.*"mac-address-wifi0" = <\([0-9a-fA-F]\{12\}\)>.*/\1/p' | /usr/bin/head -n 1)
+    suffix=$(printf '%s' "$mac" | /usr/bin/cut -c9-12 | /usr/bin/tr a-f A-F)
+    if [ -z "$suffix" ]; then
+        suffix=$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice |
+            /usr/bin/sed -n 's/.*"IOPlatformUUID" = "\([0-9A-F]\{4\}\).*/\1/p' | /usr/bin/head -n 1)
+    fi
+    if [ -n "$suffix" ] && /usr/sbin/scutil --set ComputerName "OnePlus Pad 2 Pro ($suffix)" &&
+        /usr/sbin/scutil --set LocalHostName "OnePlus-Pad-2-Pro-$suffix"; then
+        /usr/bin/touch "$dir/named"
+        say "computer name OnePlus Pad 2 Pro ($suffix), local host name OnePlus-Pad-2-Pro-$suffix"
+    fi
 fi
 
 trap 'save; /usr/bin/touch "$clock"; exit 0' TERM INT HUP
