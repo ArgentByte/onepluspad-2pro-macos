@@ -917,7 +917,7 @@ def graphics_versions():
     native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
     common = json.dumps([PIN['builder'], native, PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
     metal = hashlib.sha256(common)
-    update(metal, [REPO / 'tools/build-support/metal.py'])
+    update(metal, [REPO / 'tools/build-support/metal.py', REPO / 'userland/metal/patches'])
     turnip = hashlib.sha256(common)
     update(turnip, [REPO / 'userland/turnip/patches', REPO / 'pins/gpu.lock.toml', REPO / 'boards/erhai/board.toml',
                     REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld'])
