@@ -51,6 +51,39 @@ static void set_chosen(struct mailbox *box, UINT8 *tree, CONST CHAR8 *name, CONS
 }
 #endif
 
+// FEAT_RNG (ID_AA64ISAR0_EL1.RNDR, bits 63:60). RNDR (S3_3_C2_C4_0) clears NZCV when it returns a number and sets Z
+// when it has none.
+static BOOLEAN hardware_random(UINT64 *value)
+{
+    UINT64 features, valid;
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(features));
+    if (!(features >> 60)) return FALSE;
+    __asm__ volatile("mrs %0, s3_3_c2_c4_0\n\tcset %1, ne" : "=r"(*value), "=r"(valid) :: "cc");
+    return valid != 0;
+}
+
+// /chosen/random-seed is generated once per build, so every copy of BOOT.BIN starts XNU's early random generator
+// (PE_get_random_seed) from the same bytes. Mix in this boot's: RNDR where the CPU has it, the counter always.
+static void refresh_seed(struct mailbox *box, UINT8 *tree)
+{
+    UINTN pos = 0, bytes = 0, fresh = 0;
+    UINT8 *seed = chosen_property(tree, &pos, 0, "random-seed", &bytes);
+    if (!seed) {
+        checkpoint(box, "DarwinBoot random-seed missing\n");
+        return;
+    }
+    for (UINTN at = 0; at + 8 <= bytes; at += 8) {
+        UINT64 mix = counter(), random;
+        if (hardware_random(&random)) {
+            mix ^= random;
+            ++fresh;
+        }
+        WriteUnaligned64((UINT64 *)(seed + at), ReadUnaligned64((UINT64 *)(seed + at)) ^ mix);
+    }
+    checkpoint(box, fresh && fresh == bytes / 8 ? "DarwinBoot random-seed from RNDR\n" :
+                    fresh ? "DarwinBoot random-seed partly from RNDR\n" : "DarwinBoot random-seed without RNDR\n");
+}
+
 EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     VOID *hob = GetFirstGuidHob(&gSiliciumEntryArgHobGuid);
@@ -120,6 +153,7 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         set_chosen(box, tree, "mac-address-wifi0", identity.WifiMac, sizeof(identity.WifiMac));
     }
 #endif
+    refresh_seed(box, tree);
     const UINT8 *seed_data = adt + input->tree_bytes;
     if (input->seed_bytes) {
         if (!packed || seed == MAX_UINTN) failure(box, "ADT missing PackedRAMDisk\n");
