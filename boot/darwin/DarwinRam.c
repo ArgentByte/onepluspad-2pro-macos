@@ -33,6 +33,24 @@ static void set_range(UINT8 *tree, UINTN offset, UINT64 base, UINT64 size)
     WriteUnaligned64((UINT64 *)(tree + offset + 8), size);
 }
 
+#ifdef DARWIN_ESP
+// Replace a /chosen value of the same length in place; the tree's layout does not change. The checkpoint names the
+// property, not the value: these identify the tablet.
+static void set_chosen(struct mailbox *box, UINT8 *tree, CONST CHAR8 *name, CONST UINT8 *value, UINTN size)
+{
+    UINTN pos = 0, bytes = 0;
+    UINT8 *data = chosen_property(tree, &pos, 0, name, &bytes);
+    checkpoint(box, "DarwinBoot ");
+    checkpoint(box, name);
+    if (!data || bytes != size) {
+        checkpoint(box, data ? " kept: length differs\n" : " kept: not in /chosen\n");
+        return;
+    }
+    CopyMem(data, value, size);
+    checkpoint(box, " from ESP identity\n");
+}
+#endif
+
 EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     VOID *hob = GetFirstGuidHob(&gSiliciumEntryArgHobGuid);
@@ -42,9 +60,13 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     checkpoint(box, "DarwinBoot enter\n");
     panel_reset_checkpoint(handoff);
     const struct boot_bundle *input = handoff->bundle;
+#ifdef DARWIN_ESP
+    DEVICE_IDENTITY identity;
+    identity.Present = FALSE;
+#endif
     if (!input) {
 #ifdef DARWIN_ESP
-        if (EFI_ERROR(UfsLoadEspBundle(box, &input)))
+        if (EFI_ERROR(UfsLoadEspBundle(box, &input, &identity)))
             failure(box, "ESP bundle unavailable\n");
 #else
         failure(box, "Missing embedded Darwin bundle\n");
@@ -90,6 +112,14 @@ EFI_STATUS EFIAPI DarwinRamEntry(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         !match_chosen(tree, "darwinboot-dram-banks", DdrBanks, sizeof(DdrBanks), sizeof(DdrBanks)) ||
         !match_chosen(tree, "darwinboot-memory-excluded", MainHoles, sizeof(MainHoles), sizeof(MainHoles)))
         failure(box, "FD and ADT memory maps differ\n");
+#ifdef DARWIN_ESP
+    // The build carries placeholders; this tablet's values come from the ESP (EspBundle.c). Without the file (a
+    // temporary RAM boot, or an installation before it) the placeholders stay.
+    if (identity.Present) {
+        set_chosen(box, tree, "unique-chip-id", identity.Ecid, sizeof(identity.Ecid));
+        set_chosen(box, tree, "mac-address-wifi0", identity.WifiMac, sizeof(identity.WifiMac));
+    }
+#endif
     const UINT8 *seed_data = adt + input->tree_bytes;
     if (input->seed_bytes) {
         if (!packed || seed == MAX_UINTN) failure(box, "ADT missing PackedRAMDisk\n");
