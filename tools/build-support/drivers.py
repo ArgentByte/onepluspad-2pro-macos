@@ -300,14 +300,19 @@ def platform_standin():
 
 
 def policy_driver():
-    stage = Path('/build/policy')
-    stage.mkdir(exist_ok=True)
-    source = PACKAGE / 'PianoPolicy/PianoPolicy.cpp'
-    adapted = stage / source.name
-    adapted.write_text(replace_exact(source.read_text(), '"PianoKeyboard", "IOPMPowerSource"',
-                                     '"ErhaiKeyboard", "IOPMPowerSource"', 'policy cover service'))
-    compile_driver('PianoPolicy', [adapted],
-                   [PACKAGE / 'PianoPolicy', INCLUDE], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+    with tempfile.TemporaryDirectory(dir='/build') as tmp:
+        stage = Path(tmp)
+        archive = stage / 'policy.tar'
+        run('git', '-C', NATIVE, 'archive', '--output', archive, 'HEAD', 'package/PianoPolicy')
+        with tarfile.open(archive) as files:
+            files.extractall(stage, filter='data')
+        run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
+            '-i', DRIVERS / 'common/policy/policy-hardening.patch')
+        policy = stage / 'package/PianoPolicy'
+        source = policy / 'PianoPolicy.cpp'
+        source.write_text(replace_exact(source.read_text(), '"PianoKeyboard", "IOPMPowerSource"',
+                                        '"ErhaiKeyboard", "IOPMPowerSource"', 'policy cover service'))
+        compile_driver('PianoPolicy', [source], [policy, INCLUDE], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
 
 
 def bluetooth_driver():
