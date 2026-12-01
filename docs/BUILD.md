@@ -40,7 +40,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --per
 
 此次构建生成 `boot-esp-persistent.img` 和独立的 `BOOT.BIN`。前者包含 shim、板级 UEFI 和 ABL 设备树，后者包含 KC、Apple 设备树、Data 种子和信任缓存。省略 `--persistent-data` 时启动镜像名为 `boot-esp.img`。`tools/build boot` 同样接受 `--esp`，可传入已有的种子与信任缓存。两种 Data 配置均将本次选择的载荷写到输出目录的 `BOOT.BIN`。
 
-ESP 固件单独构建到 `firmware-esp/`，产物为 `erhai-esp.fd`。已有输出目录中的内核、匹配的内核集合、图形和系统卷可继续使用。UFS 读盘源码按 `pins/ufs-loader.lock.toml` 获取，离线可提供 `inputs/git/sunuefi`。UEFI 按 GPT 类型及 `macos_esp` 名称识别只读窗口，从 FAT32 文件 `EFI/DARWIN/BOOT.BIN` 读取载荷。
+ESP 固件单独构建到 `firmware-esp/`，产物为 `erhai-esp.fd`。已有输出目录中的内核、匹配的内核集合、图形和系统卷可继续使用。UFS 读盘源码随仓在 `firmware/ufs-loader/`。UEFI 按 GPT 类型及 `macos_esp` 名称识别只读窗口，从 FAT32 文件 `EFI/DARWIN/BOOT.BIN` 读取载荷。
 
 需要生成本地 FAT32 分区镜像时，安装 mtools，从目标设备现有 GPT 取 ESP 的首块及块数（均为 4096 字节块），代入以下命令。工具从生成的镜像读回载荷并校验 SHA-256。
 
@@ -66,7 +66,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 | `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
 | `erhai-kernel-image.deb` | 可选，锁定的一加 Linux 内核包。打包器从其中的 v4 vendor boot 镜像提取 ABL 设备树并核对 SHA-256。 |
 
-离线构建可以把其余锁定文件按 `filename` 放入输入目录。容器配方的缓存名为 `Dockerfile`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`bootstrap_cmds-linux`、`cctools-port-linux`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`native`、`IONetworkingFamily`、`lzfse`、`board-patch` 和 `DarwinBoot`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。构建器的固定提交和它自己的锁文件确定 Linux 工具适配层、cctools、MIG、平台库和生成的 IIG 头文件。
+离线构建可以把其余锁定文件按 `filename` 放入输入目录。容器配方的缓存名为 `Dockerfile`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`bootstrap_cmds-linux`、`cctools-port-linux`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`native`、`IONetworkingFamily`、`lzfse`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。构建器的固定提交和它自己的锁文件确定 Linux 工具适配层、cctools、MIG、平台库和生成的 IIG 头文件。
 
 ### 在 Linux 上取得 Apple SDK
 

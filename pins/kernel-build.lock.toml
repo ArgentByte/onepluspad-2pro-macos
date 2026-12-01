@@ -55,10 +55,6 @@ build = "26C5035r"
 member = "kernelcache.release.mac17j"
 sha256 = "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9"
 
-[darwinboot]
-url = "https://github.com/UniXNU/DarwinBoot.git"
-commit = "8544957e04bdc43e2aac9243764ac16979f15c42"
-
 [linux_boot]
 url = "https://github.com/yzddmr6/onepluspad-2pro-mainline/releases/download/apt/erhai-kernel-image-7.4.0-rc2-erhai-dev-g658c139dd9f3-a464d6c0f_0.12.2_2bg658c139dd9f3.be7088577_arm64.deb"
 filename = "erhai-kernel-image.deb"

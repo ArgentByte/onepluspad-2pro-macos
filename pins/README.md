@@ -20,7 +20,6 @@ Git 输入以 URL 和提交固定，下载文件以 SHA-256 固定。SDK setting
 - [power.lock.toml](power.lock.toml)
 - [sensors.lock.toml](sensors.lock.toml)
 - [stock-license-status.lock.toml](stock-license-status.lock.toml)
-- [ufs-loader.lock.toml](ufs-loader.lock.toml)
 - [usb-host.lock.toml](usb-host.lock.toml)
 - [vendor-firmware.lock.toml](vendor-firmware.lock.toml)
 - [video.lock.toml](video.lock.toml)

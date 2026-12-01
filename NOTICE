@@ -130,11 +130,12 @@ Native build inputs
   a90a5b4c23aebd424a610b21885f22680b2b2695.
   These upstream trees and container images are external inputs.
 
-  UniXNU/DarwinBoot 8544957e04bdc43e2aac9243764ac16979f15c42
-  (BSD-2-Clause-Patent) is fetched for the UEFI firmware build:
-  tools/boot-stage-darwin.py stages Entry.S, BootArgs.h, WindowSize.h and the
-  MH_FILESET readers of DarwinBootPkg/Driver into the board's DarwinRam
-  driver.
+  boot/darwin/DarwinBoot holds Entry.S, BootArgs.h, WindowSize.h and
+  DarwinBoot.c of DarwinBootPkg/Driver at UniXNU/DarwinBoot
+  8544957e04bdc43e2aac9243764ac16979f15c42, unchanged (BSD-2-Clause-Patent,
+  Copyright (c) 2026, DarwinBoot contributors). tools/boot-stage-darwin.py
+  stages the first three and the MH_FILESET readers of DarwinBoot.c into the
+  board's DarwinRam driver.
   scripts/kdk-headers.py from UniXNU (none24smu),
   42adb3b4a15b494cad71908c6a91b6347afebf37 (BSD-2-Clause-Patent, the
   repository licence), extracts the headers XNU needs from the Kernel Debug
@@ -226,9 +227,10 @@ UEFI firmware build inputs
   (BSD-3-Clause) and devicetree-org/pylibfdt
   cfff805481bdea27f900c32698171286542b8d3c (libfdt, GPL-2.0-or-later OR
   BSD-2-Clause).
-  The board package is patches/uefi-erhai.patch from linux0922/UniXNU-erhai
-  5d1f305549cb2c5376f583e08a628546efca064b, applied in the external
-  firmware directory. It adds Platforms/OnePlus/erhaiPkg,
+  The board package firmware/erhai/uefi-erhai.patch is
+  patches/uefi-erhai.patch of linux0922/UniXNU-erhai
+  5d1f305549cb2c5376f583e08a628546efca064b, unchanged; the build applies it
+  in the external firmware directory. It adds Platforms/OnePlus/erhaiPkg,
   BootShim/BootShim.S and Resources/Configs/erhai.toml. Its files carry
   Project Mu BSD-2-Clause-Patent headers where they have one; the
   repository has no separate licence file and states that its components
@@ -242,8 +244,9 @@ BSD-2-Clause-Patent
   The request follows fs/pstore/pmsg.c, ram.c and ram_core.c and the
   ramoops node of arch/arm64/boot/dts/qcom/sm8750-erhai.dts in
   yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
-  firmware/ufs-loader fetches the pinned PianoUfsDmaLayout and PianoGpt
-  source files into the external firmware build directory. The local reader
+  firmware/ufs-loader/PianoUfsDmaLayout.c, PianoUfsDmaLayout.h, PianoGpt.c
+  and PianoGpt.h are uefi/core/storage files at that revision, unchanged.
+  The local reader
   supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.
 
 Ubuntu coexistence kernel

@@ -601,18 +601,18 @@ def container_image(inputs, directory):
 def firmware_version(esp, board_config, memory_map):
     board = tomllib.loads(board_config.read_text())
     size = digest(memory_map)
-    version = hashlib.sha256(json.dumps([size, esp, PIN['container'], PIN['darwinboot']],
-                                        sort_keys=True).encode())
+    version = hashlib.sha256(json.dumps([size, esp, PIN['container']], sort_keys=True).encode())
     files = ['pins/firmware.lock.toml', 'boards/erhai/erhai.dts', 'tools/fw-prepare-diagnostic.py',
              'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py', 'tools/fw-compile-diagnostic.sh',
-             'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/diagnostic/Checkpoint.h',
+             'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/erhai/uefi-erhai.patch', 'firmware/diagnostic/Checkpoint.h',
              'boot/darwin/DarwinRam.c', 'boot/darwin/DarwinRam.inf', 'boot/darwin/Handoff.h',
              'boot/darwin/MemoryHandoff.inc', 'tools/erhai-memory.py']
+    files += ['boot/darwin/DarwinBoot/' + name for name in ('Entry.S', 'BootArgs.h', 'WindowSize.h', 'DarwinBoot.c')]
     if esp:
         files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h']
-        files += ['pins/ufs-loader.lock.toml']
         files += ['firmware/ufs-loader/' + name for name in ('EspVolume.c', 'EspVolume.h',
-                  'Transport.c', 'Transport.h', 'Stream.cpp', 'EspBundle.c', 'EspBundle.h')]
+                  'Transport.c', 'Transport.h', 'Stream.cpp', 'EspBundle.c', 'EspBundle.h',
+                  'PianoUfsDmaLayout.c', 'PianoUfsDmaLayout.h', 'PianoGpt.c', 'PianoGpt.h')]
     for name in files:
         version.update(name.encode() + b'\0' + (REPO / name).read_bytes() + b'\0')
     return version.hexdigest()
@@ -644,10 +644,6 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
         uefi = src / 'uefi'
         for tree in lock['tree']:
             checkout('uefi/' + tree['path'], tree, inputs, uefi / tree['path'], objects_only=True)
-    community = src / 'board-patch'
-    checkout('board-patch', lock['board_patch'], inputs, community, objects_only=True)
-    darwin = src / 'DarwinBoot'
-    checkout('DarwinBoot', PIN['darwinboot'], inputs, darwin, objects_only=True)
     # A changed configuration must also restage the generated C memory map.
     build = output / f'firmware{variant}' / version
     build.parent.mkdir(exist_ok=True)
@@ -655,15 +651,12 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
         # Publish only a complete source tree; an interrupted compiler can then resume.
         with tempfile.TemporaryDirectory(dir=output) as preparation:
             staged = Path(preparation) / 'source'
-            run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi, '--community', community,
+            run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi,
                 '--secpart', secpart, '--output', staged)
-            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, darwin, '--board-config', board_config, '--memory-map', memory_map)
+            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--board-config', board_config, '--memory-map', memory_map)
             if esp:
-                loader = tomllib.loads((REPO / 'pins/ufs-loader.lock.toml').read_text())
-                source = src / 'sunuefi'
-                checkout('sunuefi', loader['sunuefi'], inputs, source, objects_only=True)
                 run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--mode', 'boot',
-                    '--esp-name', 'macos_esp', '--sunuefi', source)
+                    '--esp-name', 'macos_esp')
             staged.rename(build)
     image = container_image(inputs, src)
     jobs = build_jobs()
