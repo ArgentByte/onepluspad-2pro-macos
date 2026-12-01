@@ -907,16 +907,50 @@ def graphics_compile(output, inputs, script):
             'python3', str(Path('/project/tools/build-support') / script))
 
 
+def graphics_versions():
+    """What the Metal bridge, Turnip and the signed graphics products are built from. A product
+    whose stamp differs is rebuilt; an existing file alone does not make it current."""
+    def update(state, paths):
+        for path in paths:
+            for file in sorted([path] if path.is_file() else (p for p in path.rglob('*') if p.is_file())):
+                state.update(file.relative_to(REPO).as_posix().encode() + b'\0' + file.read_bytes() + b'\0')
+    native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
+    common = json.dumps([PIN['builder'], native, PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
+    metal = hashlib.sha256(common)
+    update(metal, [REPO / 'tools/build-support/metal.py'])
+    turnip = hashlib.sha256(common)
+    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'pins/gpu.lock.toml', REPO / 'boards/erhai/board.toml',
+                    REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld'])
+    turnip.update(PIN['mesa']['commit'].encode())
+    signed = hashlib.sha256((metal.hexdigest() + turnip.hexdigest()).encode() + json.dumps(PIN['signer'], sort_keys=True).encode())
+    update(signed, [REPO / 'tools/build-support/graphics.py', REPO / 'userland/metal', REPO / 'userland/firmware-loader',
+                    REPO / 'userland/metal-probe'])
+    return {'metal': metal.hexdigest(), 'turnip': turnip.hexdigest(), 'graphics': signed.hexdigest()}
+
+
+def graphics_current(output, name):
+    stamp = output / f'{name}.inputs.sha256'
+    return stamp.is_file() and stamp.read_text() == graphics_versions()[name]
+
+
 def turnip(output, inputs):
-    if not (output / 'turnip/abi/NativeAdrenoABI.h').is_file():
+    if not graphics_current(output, 'turnip'):
+        # The series is applied to the Mesa checkout in place: a changed series or ABI needs a fresh tree.
+        for name in ('mesa', 'abi', 'compile'):
+            shutil.rmtree(output / 'turnip' / name, ignore_errors=True)
         turnip_sources(output, inputs)
     graphics_compile(output, inputs, 'turnip.py')
+    (output / 'turnip.inputs.sha256').write_text(graphics_versions()['turnip'])
 
 
 def graphics(output, inputs):
-    if not (output / 'metal/builder/out/metal/bridge/libnative_metal_bridge.a').is_file():
+    if graphics_current(output, 'graphics'):
+        return
+    if not graphics_current(output, 'metal'):
+        shutil.rmtree(output / 'metal', ignore_errors=True)
         metal(output, inputs)
-    if not (output / 'turnip/libvulkan_freedreno.dylib').is_file():
+        (output / 'metal.inputs.sha256').write_text(graphics_versions()['metal'])
+    if not graphics_current(output, 'turnip'):
         turnip(output, inputs)
     directory = output / 'graphics-tools'
     directory.mkdir(exist_ok=True)
@@ -929,6 +963,7 @@ def graphics(output, inputs):
             shutil.copyfileobj(src, dst)
     (directory / 'rcodesign').chmod(0o755)
     graphics_compile(output, inputs, 'graphics.py')
+    (output / 'graphics.inputs.sha256').write_text(graphics_versions()['graphics'])
 
 
 def data_capacity(layout):
@@ -1152,8 +1187,7 @@ def main():
             print(output / 'rotate/install.tar')
             return
     if args.target == 'desktop':
-        if not (output / 'graphics/erhai-metal-probe').is_file():
-            graphics(output, inputs)
+        graphics(output, inputs)
         module = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
         work = module['build'](output, inputs, args.recipe, data_size)
         run(sys.executable, __file__, 'boot', '--inputs', inputs, '--output', output, *mode,
