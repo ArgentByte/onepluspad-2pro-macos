@@ -30,10 +30,6 @@ url = "https://developer.apple.com/download/all/?q=Xcode%2026.1"
 directory = "MacOSX26.1.sdk"
 settings_sha256 = "5129596158c8ed65953feb9f40eac98e74c8e4fcf5acb5629a0642f3f65663ff"
 
-[network_headers]
-url = "https://github.com/apple-oss-distributions/IONetworkingFamily.git"
-commit = "bb910e2b458939f6b1f53c0fa6907f258b431ea4"
-
 [display_reference]
 build = "26A434"
 member = "kernelcache.release.vma2"

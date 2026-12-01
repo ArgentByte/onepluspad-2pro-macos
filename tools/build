@@ -107,7 +107,6 @@ def drivers(output, inputs):
     kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
     native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
     checkout('native', native, inputs, directory / 'native')
-    checkout('IONetworkingFamily', PIN['network_headers'], inputs, directory / 'network')
     sources = json.loads((output / 'builder/configs/sources.lock.json').read_text())
     checkout('lzfse', sources['sources']['lzfse'], inputs, directory / 'lzfse')
     apple = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())

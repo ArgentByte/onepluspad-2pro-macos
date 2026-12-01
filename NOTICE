@@ -9,6 +9,7 @@ It contains and distributes no Apple files.
 Licences
   Original code                 BSD-2-Clause-Patent
   kernel/patches (XNU-derived)  APSL-2.0
+  IONetworkingFamily headers    APSL-1.1
   Code taken from Linux         GPL-2.0-only
   Mesa and Turnip patches       MIT
   Bundled stock firmware        LicenseRef-OnePlus-C34-Stock and
@@ -159,9 +160,12 @@ Native build inputs
   5ba8df86d8957842d5f6e7a26b22b492b1e2746e (pins/gpu.lock.toml; adreno830/
   and kits/ MIT, board/ BSD-2-Clause-Patent), and drivers/soc/gpu/*.patch
   adapt it to this board.
-  IONetworkingFamily bb910e2b458939f6b1f53c0fa6907f258b431ea4 supplies the
-  Apple network class declarations. Original licences remain in the
-  source directories obtained by the build.
+  drivers/common/network/include holds the twelve headers of
+  apple-oss-distributions/IONetworkingFamily
+  bb910e2b458939f6b1f53c0fa6907f258b431ea4 that the network drivers
+  include, unchanged: the Apple network class declarations (APSL-1.1,
+  Copyright (c) 1998-2008, 2021 Apple Inc.; section 7 of that licence also
+  permits use under APSL-2.0).
 
   The host builds the Metal frontend and bridge using Droid-VM/NativeMetal
   7e5c5210c5b17d9f41bf0063b7ec5f4cb71d42f5 and steelbrain/metal2vulkan
