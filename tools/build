@@ -8,7 +8,6 @@ import json
 import os
 import runpy
 from pathlib import Path
-import secrets
 import shlex
 import shutil
 import struct
@@ -671,20 +670,6 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
     print(fd)
 
 
-def chip_identity(inputs, serial=None, create=True):
-    """The tablet's ECID (unique-chip-id) for the Apple device tree. XNU derives IOPlatformUUID from it, so it
-    lives with the memory map in the inputs, not in an output directory: a new build directory keeps the
-    hardware UUID. The first value is random, not derived from the serial: ioreg shows the ECID to every
-    process, and a serial of eight hex digits would be recovered from any hash of it."""
-    path = inputs / 'erhai-ecid'
-    if path.is_file():
-        return path.read_text().strip(), 'kept'
-    value, origin = secrets.token_hex(8), 'generated'
-    if create:
-        path.write_text(value + '\n')
-    return value, origin
-
-
 def wifi_country(output):
     """The Wi-Fi regulatory country the radio starts with: the region of the desktop's locale (the recipe's, by default
     the seed's zh_CN). The firmware's own default is US, whose 5 GHz rules allow bands other regions forbid."""
@@ -737,7 +722,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     command = ['python3', '/project/tools/boot-build-kc.py', '--kc', f'/build/kernelcollection{suffix}.bin',
                '--fd', f'/build/erhai{variant}.fd', '--dtb', '/build/boot-inputs/erhai-abl.dtb',
                '--adt-tools', '/build/driver-inputs/native/tooling/adt',
-               '--abl-splash-region', '--unique-chip-id', chip_identity(inputs)[0], '--output', f'/build/{filename}']
+               '--abl-splash-region', '--output', f'/build/{filename}']
     if esp:
         command += ['--esp-bundle', '/build/BOOT.BIN']
     mounts = ['-v', f'{memory_map.resolve()}:/target-memory.json:ro']
@@ -1011,8 +996,6 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
             print('  - ' + problem, file=sys.stderr)
         sys.exit(1)
     print('==> Preflight: host tools, Docker, KVM, disk space and Apple inputs are in place', flush=True)
-    _, origin = chip_identity(inputs, serial, create=not dry_run)
-    print(f'==> Device identity (ECID) in {inputs / "erhai-ecid"}: {origin}', flush=True)
     if not dry_run:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)

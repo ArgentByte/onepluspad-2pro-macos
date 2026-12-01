@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "boards/erhai"
 ADT = ROOT / "boot/adt"
 BASE_ARGS = "-v pstore-console=0xAFFFA0000 pstore-console-size=0x40000 vm_compression_limit=1572864"
+# The build carries no tablet's identity. XNU derives the hardware UUID (and the Bluetooth address) from
+# /chosen/unique-chip-id: the loader replaces this placeholder, and board.toml's mac-address-wifi0, with the values the
+# installer wrote to EFI/DARWIN/IDENTITY.BIN on the ESP. A boot without that file keeps both placeholders.
+PLACEHOLDER_ECID = "0000000000000001"
 
 def abl_dtb(path, work, splash_region):
     if not splash_region:
@@ -142,8 +146,8 @@ def main():
     parser.add_argument("--root-image", type=Path)
     parser.add_argument("--trust-inventory", type=Path)
     parser.add_argument("--memory-map", type=Path, required=True)
-    parser.add_argument("--unique-chip-id", required=True, metavar="HEX",
-                        help="the tablet's ECID, kept with its inputs (XNU derives IOPlatformUUID from it)")
+    parser.add_argument("--unique-chip-id", default=PLACEHOLDER_ECID, metavar="HEX",
+                        help="ECID in the device tree (default: a placeholder the loader replaces from the ESP)")
     args = parser.parse_args()
     if args.data_seed and not (args.trust_inventory and args.root_image):
         parser.error("Data payloads require --root-image and --trust-inventory from final APFS bytes")
