@@ -285,6 +285,9 @@ WCN7860 Wi-Fi and macOS network services
   drivers/soc/wifi adapts board resources, power, firmware delivery and
   WLAN configuration. userland/wifi-services/erhai-interface.patch
   discovers the actual BSD interface and waits for its publication.
+  erhai-wifi.patch and erhai-interface.patch also carry the later upstream
+  commits 84efb729 (join receipts scoped to the current association) and
+  fb0c440f (radio OFF acknowledgements across a same-cycle ON).
   Trust cache assembly calls the pinned stage-soft-metal.py helpers.
   The six WCN7860 firmware files are stock inputs listed below.
 
@@ -381,6 +384,14 @@ USB Ethernet transmit flow control
   revision onto the existing USB driver: Ncm.h, PianoDwc3.cpp,
   PianoUsbNet.cpp, UsbNet.h and tests/ncm_host.cpp, as that commit changes
   them on 2438556c77c90c22c7b76e57eb8b40c44b35f1af.
+
+USB device controller recovery and lid policy hardening
+  UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent.
+  drivers/soc/usb/patches/usb-wedge-recovery.patch carries 6c8d15bc (EP0 left
+  with SET STALL, a wedged core recovered by a soft reset) and the controller
+  recovery of 75faca5e in PianoDwc3.cpp. drivers/common/policy/
+  policy-hardening.patch carries PianoPolicy's part of 9cea58ce. Both apply
+  on 2438556c77c90c22c7b76e57eb8b40c44b35f1af.
 
 Erhai keyboard cover
   The frame codec, GPIO power and half-duplex direction, attach and heartbeat

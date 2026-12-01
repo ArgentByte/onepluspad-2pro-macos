@@ -14,6 +14,12 @@
 - **Network**: each tablet has its own computer name, "OnePlus Pad 2 Pro (XXXX)", and local host name, with XXXX from its Wi‑Fi address. All tablets used to have the same name on the network.
 - **Storage**: Data blocks APFS frees are unmapped (TRIM) on the UFS device, only within macOS's Data partition; not enabled when the storage device does not support it, and the boot argument `data-store-unmap=0` turns it off.
 - **Memory**: with hardware video decoding off (the default), 256 MiB of memory is no longer taken at startup.
+- **Restart and shutdown**: a restart or shutdown stuck for more than 120 seconds is completed by the system itself, without a long press of the power key.
+- **Wi‑Fi**: a quick off and on no longer loses the off acknowledgement; the join helper accepts receipts only for the current association and tries once more when the join at startup did not succeed (upstream fixes).
+- **Lid**: opening the keyboard cover tells the system first, so the tablet no longer goes back to sleep right after it is opened (upstream fix).
+- **Thermal**: an invalid temperature sample is read again and taken the way Linux takes it; 5–9 % of the samples used to miss a sensor, and a sensor that stayed invalid counted as cool.
+- **USB debugging**: the device controller recovers by itself with a soft reset when it wedges, and reconnects to the computer (upstream fix).
+- **Installation**: when upgrading an installed tablet, the installer can write a second file to the ESP in the same session (for example the tablet's identity); the RAM installer lacked `mountpoint`, so the ESP stayed mounted and the second mount failed.
 - **Build**: rebuilding on an existing output now recompiles the Metal plugin, Turnip and the graphics bundle when their inputs change. They used to be reused whenever the old files were present, so 0.1.1 built on a 0.1.0 output kept the old Turnip and missed the 0.1.1 GPU memory cache budget fix. If you built that way, run `tools/build bundle` once more with the current version; builds in a fresh output are not affected.
 - **Build**: the few files and the XNU patches taken from community sources (Droid-VM, veil, lenzhang, UniXNU, DarwinBoot, Project-SunUEFI, UniXNU-erhai) ship with the repository instead of being downloaded one by one; their origins and licences are listed in `NOTICE`. The build products are unchanged.
 - **Build**: the optional path that re-extracted stock firmware from a full OTA package is gone; the stock files ship with the repository.
