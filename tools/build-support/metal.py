@@ -20,7 +20,9 @@ def run(*args, **kwargs):
 
 def main():
     for base, name in ((METAL, 'metal-native-display'), (METAL, 'metal-cache-argument'),
-                       (METAL, 'metal-optional-shader-cache'), (BUILDER, 'metal-device-startup')):
+                       (METAL, 'metal-optional-shader-cache'), (METAL, 'metal-encode-thread-handshake'),
+                       (METAL, 'metal-compiler-arguments'), (METAL, 'metal-function-reflection'),
+                       (METAL, 'metal-browser-gpu-family'), (BUILDER, 'metal-device-startup')):
         run('patch', '--batch', '--fuzz=0', '-p1', '-d', base, '-i', PROJECT / f'userland/metal/patches/{name}.patch')
     for name, src in [('plugin', BUILDER / 'overlay/metal/NativeAdrenoMetalPlugin.mm'),
                       ('frontend', METAL / 'NativeBridgeMetalFrontend.mm'),

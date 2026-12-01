@@ -5,6 +5,7 @@
 
 ## 未发布
 
+- **图形**：吸收 lenzhang 8 Pro 项目的四项 Metal 前端改进：WindowServer 的编码线程以合成线程的优先级运行，并减少线程唤醒；Chrome 等浏览器能用 GPU 的 WebGL 和 WebGPU；Core Image 运行时编译的内核可以取得函数反射信息，并保留调用方的编译参数。
 - **构建**：在已有的输出目录上重新构建时，Metal 插件、Turnip 和图形包现在会按输入变化重新编译。此前只要旧文件存在就直接复用，所以在 0.1.0 的输出目录上构建的 0.1.1 带着旧的 Turnip，缺少 0.1.1 的显存缓存预算修复。这样构建过的，用当前版本再执行一次 `tools/build bundle` 即可；全新目录构建的不受影响。
 - **构建**：社区来源的少量文件和 XNU 补丁（Droid-VM、veil、lenzhang、UniXNU、DarwinBoot、Project-SunUEFI、UniXNU-erhai）随仓提供，构建不再逐个下载；来源和许可证记在 `NOTICE`。构建产物不变。
 - **构建**：去掉从完整 OTA 包重新提取原厂固件的可选路径；原厂文件已随仓提供。
