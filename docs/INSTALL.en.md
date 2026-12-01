@@ -68,6 +68,8 @@ The installer accepts only the known 512 GB stock layout, the Linux dual-boot la
 | `macos` | 1 GiB ESP, a system volume of at least 48 GiB, Data takes all the rest (about 395 GiB) | Starts macOS directly |
 | `dual` | About 222 GiB each for Linux and macOS: 60 GiB Linux system, the rest Linux data; about 173 GiB macOS Data | Ubuntu by default, macOS on a one-time request |
 
+Each tablet's identity is generated at installation: on the computer the installer generates a random ECID (XNU derives the hardware UUID from it, and the Bluetooth address follows from it) and a locally administered Wi‑Fi address, writes them to `EFI/DARWIN/IDENTITY.BIN` on the ESP, and at startup the loader puts them into the device tree; a copy stays in `--work/identity/`. One bundle therefore installs on several tablets with different hardware UUIDs and network addresses. A reinstallation generates a new identity.
+
 Auto-brightness and auto-rotation use this tablet's sensor calibration pack: in the read-only RAM environment the installer reads the sensor registry from `persist` and the SoC identity, combines them with the bundled stock sensor configuration and writes the pack to the ESP. If they cannot be read, it warns and carries on without auto-brightness and auto-rotation; a later [upgrade](#upgrade) with the same bundle tries again.
 
 ### macOS only
@@ -125,7 +127,7 @@ To move an installed system to a new version, use `tools/install update`. **It r
 | --- | --- |
 | `BOOT.BIN` and `VERSION` on the ESP | Replaced by the new version: the kernel, the drivers and the project's own components are all in `BOOT.BIN` |
 | `boot_a` | Written only when the new bundle's boot image differs from the one on the tablet |
-| Other firmware and calibration files on the ESP | Kept |
+| Other firmware, calibration files and the identity file on the ESP | Kept; a missing identity file is generated and added |
 | System volume (`macos_root`), Data (your files and settings), Android, partition table | Untouched |
 
 The project's own components (graphics plugin, Wi‑Fi and Bluetooth services, camera app, command-line tools, peripheral firmware) live in the read-only project image in `BOOT.BIN`, with the programs under `/opt/erhai`; the commands in `/usr/local/bin` and the app in the Applications folder are links to it, checked at each boot, and those directories stay writable. When upgrading from an earlier version, project files the old version left in those directories are moved to `/private/var/db/erhai-relocated/` at the first boot, not deleted.
@@ -145,7 +147,7 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
   --work /path/to/private-update --execute
 ```
 
-Both commands first show the installed and the new version, including the project image identity `project_sha256`. Executing first backs up the old `BOOT.BIN`, `VERSION` and any `boot_a` it replaces to `--work/update-backup/<time>/` (one directory per upgrade, so the same `--work` can be reused), then writes `.NEW` files on the ESP, syncs and renames them; a missing sensor calibration pack is added. When it finishes, the tablet restarts into the new version. The older spelling `--erase-android` works here the same as `--execute`.
+Both commands first show the installed and the new version, including the project image identity `project_sha256`. Executing first backs up the old `BOOT.BIN`, `VERSION` and any `boot_a` it replaces to `--work/update-backup/<time>/` (one directory per upgrade, so the same `--work` can be reused), then writes `.NEW` files on the ESP, syncs and renames them; a missing sensor calibration pack or identity file is added. When it finishes, the tablet restarts into the new version. The older spelling `--erase-android` works here the same as `--execute`.
 
 **Rolling back**: keep the old bundle and the backups in `--work/update-backup/`. If the new version has problems, run `update` again with the old bundle to put the old `BOOT.BIN` back.
 
@@ -163,7 +165,8 @@ During installation and upgrades, the installer stores its backups on the comput
 | `backup/current/` | `boot_a.img`, `init_boot_a.img`, `vendor_boot_a.img` of slot A from before installation | Returning to the previous system while the partition table is still unchanged |
 | `backup/android/` | The stock Android versions of these three boot partitions | Restoring Android; booting Android before installing Linux with dual boot |
 | `install-state.json` | How far the installation got | Resuming an interrupted installation |
-| `update-backup/<time>/` | `BOOT.BIN`, `VERSION` and any replaced `boot_a` from before an upgrade | Comparing and rolling back after a problem with an upgrade |
+| `identity/IDENTITY.BIN` | The identity generated for this tablet at installation (ECID and Wi‑Fi address) | Record; restores the ESP's identity file should it be lost |
+| `update-backup/<time>/` | `BOOT.BIN`, `VERSION` and any replaced `boot_a` from before an upgrade; the generated `IDENTITY.BIN` when the upgrade added one | Comparing and rolling back after a problem with an upgrade |
 
 Keep the entire `--work` directory of every installation and upgrade, and the matching bundle (recovery uses its RAM installer `installer.img`). These backups are the only basis for restoring Android; they hold only the partition table and boot partitions, **not your files**. Slot B is not a recovery option.
 

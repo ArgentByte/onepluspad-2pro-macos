@@ -7,7 +7,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import runpy
 import shlex
@@ -20,6 +20,7 @@ import uuid
 from dataclasses import asdict, replace
 
 from layout import CFG, GIB, SECTOR, TYPES, Partition, Table, commands, need, parse, plan, show, validate
+import identity
 import sensors
 from sparse import encode, empty_overlay, logical_size
 from transport import Fastboot, Serial, preflight, quote
@@ -296,7 +297,7 @@ class Installer:
         for name, file in [('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
                            ('macos_data', self.work / 'data-init.sparse')]:
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(file)]))
-        self.preview_sensor_write(new)
+        self.preview_device_files(new)
         if self.args.layout == 'macos':
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
         if not self.apply:
@@ -312,6 +313,7 @@ class Installer:
         empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size, self.manifest['data_bytes'])
         # Read-only, before any write. Without a pack the installation goes on; only the sensors stay off.
         self.sensor_pack()
+        self.identity_file()
         self.backup(live_sizes)
         self.state = dict(serial=self.args.serial, layout=self.args.layout,
                           manifest_sha256=digest(self.bundle / 'install.json'),
@@ -386,7 +388,7 @@ class Installer:
         self.verify_files(['root', 'esp', 'boot_' + self.args.layout])
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
         empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size, self.manifest['data_bytes'])
-        if 'sensors:macos_esp' not in self.state['completed'] and not (self.work / 'sensors/erhai-sensors.pack').is_file():
+        if 'device-files:macos_esp' not in self.state['completed'] and not (self.work / 'sensors/erhai-sensors.pack').is_file():
             self.sensor_pack()
         self.finish_install(new)
 
@@ -419,32 +421,59 @@ class Installer:
                                            '--execute']), flush=True)
             return None
 
-    def preview_sensor_write(self, table):
-        esp = CFG['disk'] + str(table.part('macos_esp').number)
-        self.preview('fastboot boot installer.img; upload ' + str(self.work / 'sensors/erhai-sensors.pack') +
-                     ' -> /run/erhai-sensors.pack; sha256sum /run/erhai-sensors.pack')
-        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat -o rw {esp} /run/esp')
-        self.preview(f'cp /run/erhai-sensors.pack /run/esp/{sensors.PACK}.NEW && sync && '
-                     f'mv /run/esp/{sensors.PACK}.NEW /run/esp/{sensors.PACK} && sync')
-        self.preview(f'sha256sum /run/esp/{sensors.PACK}; umount /run/esp; sync; reboot-bootloader')
+    def identity_file(self, directory=None):
+        """The identity this run writes to the ESP (tools/installer/identity.py), generated once on the host and kept:
+        in --work/identity for an installation, in the run's backup directory for an update."""
+        path = (directory or self.work / 'identity') / 'IDENTITY.BIN'
+        if not path.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('xb') as stream:
+                stream.write(identity.generate())
+                stream.flush()
+                os.fsync(stream.fileno())
+        return path
 
-    def write_sensor_pack(self, table):
-        """Add the pack to the freshly written ESP from the RAM installer, which boot_a still holds."""
+    def device_files(self):
+        """This tablet's own ESP files, as (host file, ESP path): its identity, and its sensor pack when one was built."""
+        pack = self.work / 'sensors/erhai-sensors.pack'
+        return [(self.identity_file(), identity.FILE)] + ([(pack, sensors.PACK)] if pack.is_file() else [])
+
+    def preview_device_files(self, table):
+        esp = CFG['disk'] + str(table.part('macos_esp').number)
+        files = [(self.work / 'identity/IDENTITY.BIN', identity.FILE),
+                 (str(self.work / 'sensors/erhai-sensors.pack') + ' (when built)', sensors.PACK)]
+        self.preview('fastboot boot installer.img')
+        for local, target in files:
+            staged = '/run/' + PurePosixPath(target).name
+            self.preview(f'upload {local} -> {staged}; sha256sum {staged}')
+        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat -o rw {esp} /run/esp')
+        for _, target in files:
+            path = '/run/esp/' + target
+            self.preview(f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync && mv {path}.NEW {path} && sync; '
+                         f'sha256sum {path}')
+        self.preview('umount /run/esp; sync; reboot-bootloader')
+
+    def write_device_files(self, table):
+        """Add this tablet's files to the freshly written ESP from the RAM installer, which boot_a still holds."""
         self.reconnect()
-        self.install_pack(self.work / 'sensors/erhai-sensors.pack', CFG['disk'] + str(table.part('macos_esp').number))
+        self.install_files(self.device_files(), CFG['disk'] + str(table.part('macos_esp').number))
         self.channel.reboot_bootloader()
         need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
 
-    def install_pack(self, pack, esp):
-        target = '/run/esp/' + sensors.PACK
-        self.channel.upload(pack, '/run/erhai-sensors.pack')
-        need(self.channel.run('sha256sum /run/erhai-sensors.pack').split()[0] == digest(pack),
-             'Sensor pack transfer mismatch')
+    def install_files(self, files, esp):
+        """Write (host file, ESP path) pairs from the RAM installer: each file is staged in RAM and checked before the
+        ESP becomes writable, then copied beside its target as .NEW, synced, renamed over it and read back."""
+        for local, target in files:
+            staged = '/run/' + PurePosixPath(target).name
+            self.channel.upload(local, staged)
+            need(self.channel.run('sha256sum ' + staged).split()[0] == digest(local), f'{target} transfer mismatch')
         self.channel.run('blockdev --setrw ' + CFG['disk'])
         self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o rw {esp} /run/esp')
         try:
-            self.channel.run(f'cp /run/erhai-sensors.pack {target}.NEW && sync && mv {target}.NEW {target} && sync')
-            need(self.channel.run('sha256sum ' + target).split()[0] == digest(pack), 'Sensor pack readback mismatch')
+            for local, target in files:
+                path = '/run/esp/' + target
+                self.channel.run(f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync && mv {path}.NEW {path} && sync')
+                need(self.channel.run('sha256sum ' + path).split()[0] == digest(local), f'{target} readback mismatch')
         finally:
             self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
 
@@ -458,8 +487,8 @@ class Installer:
         actions += [('flash', name, file) for name, file in [
             ('macos_esp', self.work / 'esp.sparse'), ('macos_root', self.file('root')),
             ('macos_data', self.work / 'data-init.sparse')]]
-        if (self.work / 'sensors/erhai-sensors.pack').is_file():
-            actions.append(('sensors', 'macos_esp', None))
+        # The identity always, the sensor pack when it was built: one RAM session for both.
+        actions.append(('device-files', 'macos_esp', None))
         if self.args.layout == 'macos':
             actions.append(('flash', 'boot_a', self.file('boot_macos')))
         for operation, name, file in actions:
@@ -468,8 +497,8 @@ class Installer:
                 continue
             if operation == 'erase':
                 self.fb.run('erase', name)
-            elif operation == 'sensors':
-                self.write_sensor_pack(new)
+            elif operation == 'device-files':
+                self.write_device_files(new)
             else:
                 self.fb.flash(name, file)
             self.state['completed'].append(key)
@@ -530,11 +559,13 @@ class Installer:
             self.preview('download /run/esp/EFI/DARWIN/' + name + ' -> ' + str(backup / name) +
                          ' (when either differs from the bundle)')
         self.preview(f'test -f /run/esp/{sensors.PACK}')
+        self.preview(f'test -f /run/esp/{identity.FILE}')
         if boot_changes:
             self.preview('download /dev/disk/by-partlabel/boot_a -> ' + str(backup / 'boot_a.img'))
         self.preview('umount /run/esp')
         self.preview('when the ESP has no sensor pack:')
         self.preview_sensor_read()
+        self.preview('when the ESP has no identity: generate ' + str(backup / 'IDENTITY.BIN'))
         for role, name in [('payload', 'BOOT.NEW'), ('version', 'VERSION.NEW')]:
             self.preview('upload ' + str(self.file(role)) + ' -> /run/' + name)
             self.preview('sha256sum /run/' + name)
@@ -545,8 +576,8 @@ class Installer:
         for name in ('BOOT.BIN', 'VERSION'):
             self.preview('sha256sum /run/esp/EFI/DARWIN/' + name)
         self.preview('umount /run/esp')
-        self.preview(f'when a sensor pack was built: upload, mount -t vfat -o rw {esp_device} /run/esp, '
-                     f'cp and mv /run/esp/{sensors.PACK}, sha256sum, umount')
+        self.preview(f'when a sensor pack was built or an identity generated: upload, mount -t vfat -o rw {esp_device} '
+                     f'/run/esp, cp and mv /run/esp/{sensors.PACK} and /run/esp/{identity.FILE}, sha256sum, umount')
         self.preview('sync; reboot-bootloader')
         if boot_changes:
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
@@ -580,7 +611,8 @@ class Installer:
                     for name in ('BOOT.BIN', 'VERSION')}
             esp_changes = (live['BOOT.BIN'], live['VERSION']) != (self.manifest['files']['payload']['sha256'],
                                                                   self.manifest['files']['version']['sha256'])
-            has_pack = self.channel.run(f'if [ -f /run/esp/{sensors.PACK} ]; then echo present; fi') == 'present'
+            present = lambda name: self.channel.run(f'if [ -f /run/esp/{name} ]; then echo present; fi') == 'present'
+            has_pack, has_identity = present(sensors.PACK), present(identity.FILE)
             if esp_changes:
                 for name in ('BOOT.BIN', 'VERSION'):
                     self.channel.download('/run/esp/EFI/DARWIN/' + name, backup / name)
@@ -617,8 +649,10 @@ class Installer:
                          self.manifest['files'][role]['sha256'], 'ESP update readback mismatch')
         finally:
             self.channel.run('if mountpoint -q /run/esp; then umount /run/esp; fi')
-        if pack:
-            self.install_pack(pack, esp_device)
+        # An existing identity stays: the hardware UUID and the addresses derived from it do not change.
+        files = ([] if has_identity else [(self.identity_file(backup), identity.FILE)]) + ([(pack, sensors.PACK)] if pack else [])
+        if files:
+            self.install_files(files, esp_device)
         self.channel.reboot_bootloader()
         if boot_changes:
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
@@ -628,7 +662,7 @@ class Installer:
                  'boot_a readback differs from the written image; the backup is in ' + str(backup))
             self.channel.reboot_bootloader()
         print('Boot payload ' + ('updated' if esp_changes else 'unchanged') +
-              ('; sensor pack added' if pack else '') +
+              ('; sensor pack added' if pack else '') + ('' if has_identity else '; identity added') +
               ('; boot_a written and read back' if boot_changes else '') + '. Root and Data were not written.')
         if boot_changes and boot_role == 'boot_dual':
             print('NEXT In Ubuntu, store this boot_a in the switch archive and install the macOS menu entry with the '

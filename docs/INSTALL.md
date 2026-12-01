@@ -68,6 +68,8 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 | `macos` | ESP 1 GiB、系统卷至少 48 GiB、Data 占其余全部（约 395 GiB） | 直接进 macOS |
 | `dual` | Linux 与 macOS 各约 222 GiB：Linux 系统 60 GiB，其余是 Linux 数据；macOS 的 Data 约 173 GiB | 默认进 Ubuntu，可以一次性请求进 macOS |
 
+每台平板的身份在安装时生成：安装器在电脑上随机生成 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）和本地管理的 Wi‑Fi 地址，写进 ESP 的 `EFI/DARWIN/IDENTITY.BIN`，开机时由加载器填进设备树；`--work/identity/` 留一份。所以同一个安装包装多台平板，各台的硬件 UUID 和网络地址都不同。重新安装会生成新的身份。
+
 自动亮度和自动旋转要用这台平板的传感器校准包：安装器在只读的 RAM 环境里读取 `persist` 里的传感器注册表和 SoC 标识，和随仓的原厂传感器配置合成，写进 ESP。读不到时给出警告、继续安装，这时没有自动亮度和自动旋转；以后用同一个安装包[升级](#升级)会再试一次。
 
 ### 只装 macOS
@@ -125,7 +127,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 | --- | --- |
 | ESP 上的 `BOOT.BIN` 和 `VERSION` | 换成新版本：内核、驱动和项目自己的组件都在 `BOOT.BIN` 里 |
 | `boot_a` | 只在新安装包的启动镜像和平板上的不同时才写 |
-| ESP 上的其他固件和校准文件 | 保留 |
+| ESP 上的其他固件、校准文件和身份文件 | 保留；没有身份文件时生成一份补写 |
 | 系统卷（`macos_root`）、Data（你的文件和设置）、Android、分区表 | 不动 |
 
 项目自己的组件（图形插件、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）在 `BOOT.BIN` 的只读项目映像里，装在 `/opt/erhai`；`/usr/local/bin` 里的命令和“应用程序”里的应用是指向它的链接，每次启动时自动核对，这些目录照常可写。从更早的版本升级时，旧版本留在这些目录里的项目文件，第一次启动时移到 `/private/var/db/erhai-relocated/`，不会删除。
@@ -145,7 +147,7 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
   --work /path/to/private-update --execute
 ```
 
-两条命令都先显示已装的版本和新版本，包括项目映像的标识 `project_sha256`。执行时先把旧的 `BOOT.BIN`、`VERSION` 和要替换的 `boot_a` 备份到 `--work/update-backup/<时间>/`（每次升级一个目录，同一个 `--work` 可以反复使用），在 ESP 上先写 `.NEW` 文件、同步再改名；ESP 上没有传感器校准包时补写。完成后平板自动重启进新版本。旧写法 `--erase-android` 在这里和 `--execute` 等效。
+两条命令都先显示已装的版本和新版本，包括项目映像的标识 `project_sha256`。执行时先把旧的 `BOOT.BIN`、`VERSION` 和要替换的 `boot_a` 备份到 `--work/update-backup/<时间>/`（每次升级一个目录，同一个 `--work` 可以反复使用），在 ESP 上先写 `.NEW` 文件、同步再改名；ESP 上没有传感器校准包或身份文件时补写。完成后平板自动重启进新版本。旧写法 `--erase-android` 在这里和 `--execute` 等效。
 
 **回退**：保留旧的安装包和 `--work/update-backup/` 里的备份。新版本有问题时，用旧安装包再运行一次 `update`，换回旧的 `BOOT.BIN`。
 
@@ -163,7 +165,8 @@ python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/new-bundle
 | `backup/current/` | 安装前 A 槽的 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img` | 分区表还没改时回到原来的系统 |
 | `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；双系统装 Linux 之前启动 Android |
 | `install-state.json` | 安装做到了哪一步 | 安装中断后续跑 |
-| `update-backup/<时间>/` | 每次升级前的 `BOOT.BIN`、`VERSION`，以及被替换的 `boot_a` | 升级以后出问题时对照、回退 |
+| `identity/IDENTITY.BIN` | 安装时为这台平板生成的身份（ECID 和 Wi‑Fi 地址） | 记录；ESP 上的身份文件丢了时可以照它补回 |
+| `update-backup/<时间>/` | 每次升级前的 `BOOT.BIN`、`VERSION`，以及被替换的 `boot_a`；升级补写身份时，生成的 `IDENTITY.BIN` | 升级以后出问题时对照、回退 |
 
 要保留每次安装和升级的整个 `--work` 目录，以及对应的安装包（恢复时要用里面的 RAM 安装环境 `installer.img`）。这些备份是恢复 Android 的唯一依据，只有分区表和启动分区，**不含你的文件**。B 槽不是回退方案。
 

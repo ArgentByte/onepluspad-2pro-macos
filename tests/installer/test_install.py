@@ -20,9 +20,11 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools/installer'))
+import identity
 import main
 import sensors
 from layout import ALIGN, CFG, GIB, SECTOR, Partition, Table, commands, parse, plan, validate, data_capacity_mib
@@ -108,6 +110,8 @@ REGISTRY = {'registry/registry/sns_reg_accel': b'{"accel": 1}\n', 'registry/regi
             'registry/sns_reg_version': b'4\n', 'registry/parsed_file_list.csv': b'a.json,1\n'}
 SOCINFO = ('SOC0 soc_id 639\nSOC0 revision 2.0\nSOCINFO hardware_platform 8\n'
            'SOCINFO hardware_platform_subtype 0\nSOCINFO platform_version 65536')
+# An identity an earlier installation wrote to the ESP.
+INSTALLED_IDENTITY = identity.pack(bytes.fromhex('1122334455667788'), bytes.fromhex('020000000001'))
 ANDROID_SOC0 = dict(hw_platform=b'MTP\n', platform_subtype=b'Unknown\n', platform_subtype_id=b'0\n',
                     platform_version=b'65536\n', revision=b'2.0\n', soc_id=b'639\n')
 
@@ -186,6 +190,7 @@ class FakeSerial:
         self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = b'old payload'
         self.files['/run/esp/EFI/DARWIN/VERSION'] = json.dumps(version).encode()
         self.files['/run/esp/' + sensors.PACK] = b'installed pack'
+        self.files['/run/esp/' + identity.FILE] = INSTALLED_IDENTITY
         self.files['/sys/firmware/fdt'] = FDT_12
         self.sensors_fail = False
 
@@ -212,8 +217,12 @@ class FakeSerial:
                 raise RuntimeError('SOC0 soc_id 639\nSensor read did not finish within 60 seconds\n')
             self.files['/run/sensors/persist.tar'] = registry_tar()
             return SOCINFO
-        if command == f'if [ -f /run/esp/{sensors.PACK} ]; then echo present; fi':
-            return 'present' if '/run/esp/' + sensors.PACK in self.files else ''
+        test = re.fullmatch(r'if \[ -f (\S+) \]; then echo present; fi', command)
+        if test:
+            return 'present' if test[1] in self.files else ''
+        copy = re.fullmatch(r'cp (/run/[^/\s]+) (/run/esp/\S+)\.NEW && sync && mv \2\.NEW \2 && sync', command)
+        if copy:
+            self.files[copy[2]] = self.files[copy[1]]
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
         elif command.startswith('sgdisk --load-backup='):
@@ -243,8 +252,6 @@ class FakeSerial:
             path = shlex.split(command)[1]
             name = path.removeprefix('/dev/disk/by-partlabel/')
             return sha(self.live[name] if name in self.live else self.files[path]) + '  ' + path
-        elif command.startswith('cp /run/erhai-sensors.pack '):
-            self.files['/run/esp/' + sensors.PACK] = self.files['/run/erhai-sensors.pack']
         elif command.startswith('cp /run/BOOT.NEW '):
             self.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = self.files['/run/BOOT.NEW']
             self.files['/run/esp/EFI/DARWIN/VERSION'] = self.files['/run/VERSION.NEW']
@@ -439,7 +446,7 @@ class Acceptance(unittest.TestCase):
                             if abl_target(boot) != 'installer':
                                 self.assertEqual(app.state['completed'][:6], [
                                     'erase:userdata', 'erase:metadata', 'flash:macos_esp',
-                                    'flash:macos_root', 'flash:macos_data', 'sensors:macos_esp'])
+                                    'flash:macos_root', 'flash:macos_data', 'device-files:macos_esp'])
                                 active = False
                             else:
                                 count += 1
@@ -475,6 +482,9 @@ class Acceptance(unittest.TestCase):
                     self.assertFalse(any('DOWNLOAD' in c for c in resumed.channel.commands))
                     self.assertEqual(resumed.channel.files['/run/esp/' + sensors.PACK],
                                      (app.work / 'sensors/erhai-sensors.pack').read_bytes())
+                    # Generated once before the first write; a resumed run writes the same identity.
+                    self.assertEqual(resumed.channel.files['/run/esp/' + identity.FILE],
+                                     (app.work / 'identity/IDENTITY.BIN').read_bytes())
                     shutil.rmtree(app.work)
 
     def test_resume_rejects_changed_table_and_bundle(self):
@@ -717,9 +727,11 @@ class Acceptance(unittest.TestCase):
                 targets = [c[-2] for c in app.fb.commands if 'flash' in c]
                 self.assertEqual(targets, ['boot_a', 'macos_esp', 'macos_root', 'macos_data'] +
                                  (['boot_a'] if layout == 'macos' else []))
-                self.assertNotIn('sensors:macos_esp', app.state['completed'])
+                self.assertIn('device-files:macos_esp', app.state['completed'])
                 self.assertNotIn('/run/esp/' + sensors.PACK, app.channel.files)
                 self.assertFalse(any('erhai-sensors.pack' in c for c in app.channel.commands))
+                self.assertEqual(app.channel.files['/run/esp/' + identity.FILE],
+                                 (app.work / 'identity/IDENTITY.BIN').read_bytes())
                 log = self.log.getvalue()
                 self.assertIn('No sensor pack was built: SOC0 soc_id 639 Sensor read did not finish', log)
                 self.assertIn('automatic brightness and automatic rotation stay off', log)
@@ -744,6 +756,58 @@ class Acceptance(unittest.TestCase):
                     self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK],
                                      (app.work / 'sensors/erhai-sensors.pack').read_bytes())
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
+
+    def test_each_installation_generates_its_identity(self):
+        # One bundle, several tablets: every installation writes its own identity, the copy kept in --work, in the
+        # same RAM session as the sensor pack.
+        kept = []
+        for layout in ('macos', 'dual', 'dual'):
+            app = self.app(apply=True, layout=layout, table=stock_table() if layout == 'macos' else None)
+            app.args.work = app.work = self.root / f'identity-{len(kept)}'
+            self.run_app(app)
+            data = (app.work / 'identity/IDENTITY.BIN').read_bytes()
+            self.assertEqual(app.channel.files['/run/esp/' + identity.FILE], data)
+            ecid, mac = identity.unpack(data)
+            self.assertEqual(mac[0] & 3, 2)
+            self.assertEqual(sum('mount -t vfat -o rw' in c for c in app.channel.commands), 1)
+            kept.append((ecid, mac))
+        self.assertEqual(len(set(e for e, _ in kept)), 3)
+        self.assertEqual(len(set(m for _, m in kept)), 3)
+
+    def test_update_keeps_the_identity_and_adds_a_missing_one(self):
+        for present in (True, False):
+            with self.subTest(present=present):
+                self.log = io.StringIO()
+                app = self.app(action='update', apply=True, layout='dual')
+                app.args.work = app.work = self.root / f'update-identity-{present}'
+                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                if not present:
+                    del app.channel.files['/run/esp/' + identity.FILE]
+                self.run_app(app)
+                written = app.channel.files['/run/esp/' + identity.FILE]
+                self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
+                if present:
+                    self.assertEqual(written, INSTALLED_IDENTITY)
+                    self.assertFalse(any('IDENTITY' in c for c in app.channel.commands if c.startswith(('UPLOAD', 'cp '))))
+                    self.assertNotIn('identity added', self.log.getvalue())
+                else:
+                    run, = (app.work / 'update-backup').iterdir()
+                    self.assertEqual(written, (run / 'IDENTITY.BIN').read_bytes())
+                    identity.unpack(written)
+                    self.assertIn('identity added', self.log.getvalue())
+
+    def test_identity_file_layout(self):
+        data = identity.pack(bytes.fromhex('0102030405060708'), bytes.fromhex('0a0b0c0d0e0f'))
+        self.assertEqual(len(data), 32)
+        self.assertEqual(data[:8], b'DRID\x01\x00\x00\x00')
+        self.assertEqual(data[8:22], bytes.fromhex('0102030405060708' '0a0b0c0d0e0f'))
+        self.assertEqual(struct.unpack_from('<I', data, 28)[0], zlib.crc32(data[:28]))
+        for bad in (data[:31], data[:20] + b'\xff' + data[21:], b'DRIE' + data[4:]):
+            with self.assertRaises(ValueError):
+                identity.unpack(bad)
+        for ecid, mac in ((bytes(8), bytes.fromhex('020000000001')), (b'\1' * 8, bytes.fromhex('010000000001'))):
+            with self.assertRaises(ValueError):
+                identity.pack(ecid, mac)
 
     def test_update_writes_the_entry_over_its_plain_ubuntu(self):
         # After the Linux installer: boot_a is the plain Ubuntu the entry is built from; the ESP is current.
