@@ -132,7 +132,39 @@ diff -ruN a/package/include/PianoWcnRails.h b/package/include/PianoWcnRails.h
 diff -ruN a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi80211.h
 --- a/package/PianoWifi/PianoWifi80211.h
 +++ b/package/PianoWifi/PianoWifi80211.h
-@@ -892,6 +892,7 @@
+@@ -194,6 +194,10 @@
+   uint32_t gapMode();
+   void setGapMode(uint32_t mode, const char *why);
+   void refreshRegulatoryCountry();
++  void countryChanged(bool force);
++  // The country generation (piano_wifi_country) COUNTRY_CODE_CHANGED was last posted for; guarded by fLock
++  uint32_t fCountryPosted = 0;
++  bool fCountryPostedValid = false;
+ };
+ 
+ // (A subclass of IOEthernetInterface named IO80211Interface was tried for wm2-diag's Rank 2 and cannot be built: the 27.3
+@@ -687,6 +691,20 @@
+       }
+     }
+   }
++  if (a.effects & kDoSetCountry) {
++    // The firmware sets the country; the request returns once its regulatory event confirmed it (or with why not), outside
++    // every lock, and the front end then takes the new country and tells airportd (COUNTRY_CODE_CHANGED).
++    char was[3] = {};
++    IOLockLock(fLock);
++    memcpy(was, fState->country, sizeof was);
++    IOLockUnlock(fLock);
++    a.error = piano_wifi_set_country(a.country);
++    if (!a.error) countryChanged(true);
++    note80211("%s: PianoWifiCountryV1 SET51 %s (was %s) -> %d (%s)", fIfName, a.country, was, a.error,
++              !a.error ? "the firmware's regulatory event confirmed it" : a.error == EINVAL ? "the firmware refused it"
++              : a.error == ETIMEDOUT ? "no answer in time: the radio keeps its domain" : a.error == ENXIO ? "the radio is not up"
++              : "another change runs");
++  }
+   if (a.effects & (kDoPowerChanged | kDoDisassociate)) {
+     a.error = piano_wifi_user_control((a.effects & kDoDisassociate) ? PIANO_WIFI_USER_LEAVE :
+                                      a.powerOn ? PIANO_WIFI_USER_ON : PIANO_WIFI_USER_OFF);
+@@ -892,6 +910,7 @@
  // the station is authorized, failed, superseded or powered off (bounded) lets the next request find the network current.
  void PianoWifi80211::waitAssociationOutcome()
  {
@@ -140,7 +172,7 @@ diff -ruN a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi8021
    struct piano_wifi_assoc_snapshot raw = {};
    if (piano_wifi_assoc_snapshot(&raw) != 0 || raw.version != PIANO_WIFI_ASSOC_SNAPSHOT_VERSION) return;
    const uint32_t generation = raw.join_generation;
-@@ -908,7 +909,7 @@
+@@ -908,7 +927,7 @@
      if (!raw.power) { outcome = "power off"; break; }
      if (raw.authorized) { outcome = "authorized"; break; }
      if (raw.associate_result == 2 || raw.associate_result == 9) { outcome = raw.associate_result == 9 ? "timed out" : "failed"; break; }
@@ -149,6 +181,60 @@ diff -ruN a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi8021
    }
    note80211("%s: PianoWifiAssociateWaitV1 generation %u: %s after %llu ms", fIfName, unsigned(generation), outcome,
              (unsigned long long)(elapsedNs / 1000000ull));
+@@ -1160,6 +1179,7 @@
+   Tick tick(self);
+   if (!tick.run) return;
+   self->syncAssociation(true);
++  self->countryChanged(false);
+   self->arm(self->fAssociationCall, kAssociationTickMs);
+ }
+ 
+@@ -1262,18 +1282,33 @@
+ // service. XX remains the explicit fallback until that event has appeared.
+ void PianoWifi80211::refreshRegulatoryCountry()
+ {
+-  if (!fWifi) return;
+-  OSString *country = OSDynamicCast(OSString, fWifi->copyProperty("piano-wifi-regulatory-country"));
+-  if (!country) return;
+-  const char *text = country->getCStringNoCopy();
+-  if (text && country->getLength() >= 2 && text[0] >= 'A' && text[0] <= 'Z' && text[1] >= 'A' && text[1] <= 'Z') {
+-    IOLockLock(fLock);
+-    fState->country[0] = text[0];
+-    fState->country[1] = text[1];
+-    fState->country[2] = 0;
+-    IOLockUnlock(fLock);
+-  }
+-  country->release();
++  char text[3] = {};
++  if (piano_wifi_country(text, nullptr) || text[0] < 'A' || text[0] > 'Z' || text[1] < 'A' || text[1] > 'Z') return;
++  IOLockLock(fLock);
++  fState->country[0] = text[0];
++  fState->country[1] = text[1];
++  fState->country[2] = 0;
++  IOLockUnlock(fLock);
++}
++
++// The country of the firmware's domain changed (a SET 51 confirmed, `force`; or seen by the association tick: a radio
++// restart whose firmware kept another domain, an answer after its request's wait): GET 51 answers the new one, and airportd is
++// told once per change with COUNTRY_CODE_CHANGED (it clears its scan cache and reads the country again). The tick's first look
++// only takes the generation: the country airportd read at its start is no change.
++void PianoWifi80211::countryChanged(bool force)
++{
++  char text[3] = {};
++  uint32_t generation = 0;
++  if (piano_wifi_country(text, &generation)) return;
++  IOLockLock(fLock);
++  const bool post = (force || fCountryPostedValid) && generation != fCountryPosted;
++  fCountryPosted = generation;
++  fCountryPostedValid = true;
++  IOLockUnlock(fLock);
++  if (!post) return;
++  refreshRegulatoryCountry();
++  postEvent(pianowifi::a80211::kEvCountryCodeChanged);
++  note80211("%s: PianoWifiCountryV1 the regulatory domain is %s's now: COUNTRY_CODE_CHANGED posted", fIfName, text);
+ }
+ 
+ // Every open logged, whoever asks and whatever it asks for: that is the question wm3 answers.
 diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
 --- a/package/PianoWifi/PianoWifi.cpp
 +++ b/package/PianoWifi/PianoWifi.cpp
@@ -171,7 +257,20 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  #include "WifiSta.h"
  #include "WifiAssocSnapshot.h"
  #include "WifiUserControl.h"
-@@ -164,8 +169,8 @@
+@@ -137,8 +142,12 @@
+   uint32_t sleepOff, rejoin, dropTest, clientWaitMs;
+   uint32_t restart, restartCap, crashTest, fastRestart, haltWatch, en0, ps, psIdleMs, l8stats, bgScanS, phy, apple80211;
+   uint32_t rxba, reoPool, kickoutEnds;
++  char country[3];   // piano-wifi-country=XX: the radio's country; empty keeps the firmware's own domain
+ };
+ Args gArgs;
++// The country every pass of the ladder puts the radio in: piano-wifi-country's, then the last one a SET 51 of the
++// front end had the firmware confirm (a restart's pass asks for it again). Only the radio's thread writes it.
++char gCountryWanted[3];
+ 
+ uint32_t bootArg(const char *name, uint32_t fallback)
+ {
+@@ -164,8 +173,8 @@
    if (!gArgs.gen || gArgs.gen > kMaxGen) gArgs.gen = kDefaultGen;
    gArgs.physeq = bootArg("piano-wifi-physeq", 1);
    gArgs.rcg = bootArg("piano-wifi-rcg", 1);
@@ -182,7 +281,22 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    gArgs.stop = bootArg("piano-wifi-stop", 0);
    // Level 5 needs the firmware's regions, the two microcodes and the router's buffers in the same window as level 4's image.
    const uint32_t dmaDefault = (gArgs.level >= 5 ? kDmaWindowBytesL5 : kDmaWindowBytes) >> 20;
-@@ -674,9 +679,6 @@
+@@ -339,6 +348,14 @@
+   gArgs.bgScanS = bootArg("piano-wifi-bgscan", gArgs.apple80211 ? 120 : 0);
+   if (gArgs.bgScanS && gArgs.bgScanS < 30) gArgs.bgScanS = 30;
+   if (gArgs.sleepOff == 2 && !(gArgs.level >= 8 && gArgs.restart)) gArgs.sleepOff = 1;   // no restart: nothing brings it back
++  // piano-wifi-country=XX: two capital letters, the build's system region. Anything else is not a country: the firmware's
++  // own domain stays, and level 6 says so.
++  char country[4] = {};
++  if (PE_parse_boot_argn("piano-wifi-country", country, sizeof country) && countryValid(country) && !country[2]) {
++    gArgs.country[0] = country[0];
++    gArgs.country[1] = country[1];
++  }
++  for (unsigned i = 0; i < 3; ++i) gCountryWanted[i] = gArgs.country[i];
+ }
+ 
+ uint64_t nowMs();
+@@ -674,9 +691,6 @@
  }
  void spmiDelay(void *, unsigned us) { IODelay(us); }
  const Io gSpmi = {nullptr, spmiRd, spmiWr, spmiDelay};
@@ -192,7 +306,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  
  // ------------------------------------------------------------------------------------------------------------- the report
  const char *onOff(bool on) { return on ? "on" : "off"; }
-@@ -767,6 +769,7 @@
+@@ -767,6 +781,7 @@
  // survey, which also settles the LDO page rule). 0 means "not found", and a rail without both is never voted.
  uint32_t gRailAddress[kRailCount];
  uint16_t gRailPpid[kRailCount];
@@ -200,7 +314,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  // The PCIe NoC's bus clock manager (WifiHw.h, kNocBcmName): its RPMh address and aux data from cmd-db, and whether our vote stands.
  struct NocBcm {
    uint32_t address = 0, vote = 0;
-@@ -820,7 +823,7 @@
+@@ -820,7 +835,7 @@
           gNoc.rc == -4 ? "no aux data (unit, width): a vote would be the smallest one" : "not found", gNoc.rc);
  }
  
@@ -209,7 +323,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  // A rail with no regulator although the arbiter maps one of its pages: its reads failed, or its identity read as another kind (the
  // 01:19 probe, v34p: ldof3's TYPE 0x00 and smpi7's 0x04 with an "ok" status), so the survey found no regulator for that rail.
  static bool railUnread(const PmicSurvey &s)
-@@ -838,6 +841,7 @@
+@@ -838,6 +853,7 @@
  void reportPmic()
  {
    PmicSurvey s;
@@ -217,7 +331,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (!spmiObserverMapped()) {
      note("SPMI: the observer window %#llx does not map: no regulator read", (unsigned long long)kSpmiObsv);
      return;
-@@ -857,8 +861,6 @@
+@@ -857,8 +873,6 @@
    if (again)
      note("SPMI: the regulator survey taken %u more time(s), 100 ms apart: %s", again,
           railUnread(s) ? "a mapped regulator is still unreadable or of another kind" : "every mapped regulator read");
@@ -226,7 +340,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (!s.arbiter.v7) {
      note("SPMI: arbiter version %08x, %u peripherals: not v7, not read", s.arbiter.version, s.arbiter.count);
      return;
-@@ -873,7 +875,14 @@
+@@ -873,7 +887,14 @@
             r.ldo ? (st.alternate.present ? ", alternate present" : ", alternate absent") : "");
        continue;
      }
@@ -241,7 +355,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      note("rail %s %s (%s): ppid %03x apid %d owner %u type %02x/%02x status %02x (%s) %u mV mode %02x en %02x (%s), DT %u mV%s",
           r.supply, r.regulator, r.cmdDb, p->ppid, p->apid, p->owner, p->type, p->subtype, p->status, p->ready() ? "ready" : "not ready",
           p->millivolts(), p->regs40[5], p->regs40[6], p->enabled() ? "enabled" : "disabled", r.millivolts,
-@@ -1096,8 +1105,7 @@
+@@ -1096,8 +1117,7 @@
    return ((drvId >> 16) & 0xff) >= 3 ? RscLayout{672, 24, 0x04, 0x08, 0x20, 0x24, 0x28, 0x2c, 0x34, 0x38, 0x3c}
                                       : RscLayout{672, 20, 0x04, 0x08, 0x10, 0x14, 0x18, 0x1c, 0x30, 0x34, 0x38};
  }
@@ -251,7 +365,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  IOMemoryMap *gRscMap;
  uintptr_t gRscVa;
  RscLayout gRsc;
-@@ -1134,8 +1142,9 @@
+@@ -1134,8 +1154,9 @@
    int tcs = -1;
    bool done = false;
    uint32_t waitedUs = 0, status[3] = {0, 0, 0};
@@ -262,7 +376,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  
  uint64_t nowUs()
  {
-@@ -1144,59 +1153,95 @@
+@@ -1144,59 +1165,95 @@
    return ns / 1000;
  }
  
@@ -387,7 +501,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  {
    if (!gRscVa || !base || !cmds || !count || count > 3) return -22;
    uint32_t waits = 0;
-@@ -1209,9 +1254,37 @@
+@@ -1209,9 +1266,37 @@
    }
    const uint64_t taken = nowUs();
    TcsOutcome out;
@@ -426,7 +540,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (out.tcs < 0) {
      note("rsc: %s (%#x): no idle ACTIVE TCS, nothing sent (the DRV-2 lock held %llu us)", resource, base,
           (unsigned long long)heldUs);
-@@ -1224,22 +1297,37 @@
+@@ -1224,22 +1309,37 @@
    return rc;
  }
  
@@ -466,7 +580,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // The PCIe NoC's bus clock manager (WifiHw.h): voted before level 3's clocks, as pcie-qcom votes its "pcie-mem" path, at the
-@@ -1268,26 +1356,6 @@
+@@ -1268,26 +1368,6 @@
    }
  }
  
@@ -493,7 +607,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  const Hw gHw = {nullptr, hwRead, hwWrite, hwUdelay, hwMsleep, hwNow, hwVoteLock, hwVrm, hwPmic, hwStep};
  
  // The rails helper both radios run (PianoWcnRails.h; its words are PianoA830's): this driver's own VRM transaction (hwVrm, under
-@@ -1526,7 +1594,47 @@
+@@ -1526,7 +1606,47 @@
    }
    cleanToPoc(words, size_t(iova::kTableBytes));
    gIovaTable = table;
@@ -542,7 +656,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("iova: window %#x + %u MiB -> %#llx in %u blocks of 2 MiB, table at %#llx; SMMU groups %u banks %u pages %u: %s slot %u "
         "bank %u (output %u bits)",
         gIovaWindow.base, gIovaWindow.bytes >> 20, (unsigned long long)gDmaPa, gIovaWindow.blocks,
-@@ -1536,34 +1644,16 @@
+@@ -1536,34 +1656,16 @@
      note("iova: no context bank for stream %#x: %s", kStreamEndpoint, gIovaPlan.error);
      return false;
    }
@@ -580,7 +694,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    return true;
  }
  
-@@ -1834,7 +1924,7 @@
+@@ -1834,7 +1936,7 @@
    note("firmware: %s: boot loader sha256 %02x%02x%02x%02x... (%s), the file as the window holds it, %u bytes, sha256 "
         "%02x%02x%02x%02x... (%s)",
         when, sbl[0], sbl[1], sbl[2], sbl[3], sblStock ? "the stock file's first 512 KiB" : "NOT the stock boot loader", gImage.bytes,
@@ -589,7 +703,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // After a failed level 4: where the chip's DMA went. The PCI status and AER words of both ends (a request the root complex
-@@ -2321,7 +2411,7 @@
+@@ -2321,7 +2423,7 @@
    // What each download step sends (names and sizes only: nothing of a file is ever printed).
    auto file = [&](const char *name, const char *kind) {
      const uint32_t bytes = wlfwFileSize(nullptr, name);
@@ -598,7 +712,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      note("step %d: %s: %s, %u bytes, %u segment(s) of at most %u, file identifier %#x", step, kind, name, bytes,
           (bytes + kWlfwMaxDataBytes - 1) / kWlfwMaxDataBytes, kWlfwMaxDataBytes, gClient.boardId);
    };
-@@ -2653,13 +2743,6 @@
+@@ -2653,13 +2755,6 @@
      }
      if (nowMs() > deadline || levelLate()) {
        if (levelLate()) note("level 5: the level's hard deadline (%u ms) passed during %s", gArgs.deadlineMs, wlfwStepName(last));
@@ -612,7 +726,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
        wlfwTimedOut(gClient);
        break;
      }
-@@ -2680,10 +2763,6 @@
+@@ -2680,10 +2775,6 @@
         gClient.haveCapBoard ? "" : "gave none, so ", gClient.haveCapBoard ? gClient.capBoardId : kBoardIdDefault,
         gClient.havePhyBoard ? "" : "gave none: ", gClient.havePhyBoard ? gClient.phyBoardId : kBoardIdDefault,
         wlfwBoardFile(gClient.boardId, nullptr));
@@ -623,7 +737,109 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("level 5: the firmware: version %#x built %s, capabilities %#llx, status %#llx, %u MAC(s), %u mV", gClient.fwVersion,
         gClient.buildTimestamp[0] ? gClient.buildTimestamp : "?", (unsigned long long)gClient.fwCaps,
         (unsigned long long)gClient.fwStatus, gClient.macs, gClient.voltageMv);
-@@ -3128,6 +3207,8 @@
+@@ -2894,6 +2985,45 @@
+        idle ? "" : " (the chip had not taken everything: the rings were disabled anyway)");
+ }
+ 
++// ---- the country ----
++// The front end's view of it: the country of the domain the firmware last set (15:0, two characters) and a generation (31:16)
++// that moves with every change of it. Only the radio's thread writes it; PianoWifi80211 reads it (piano_wifi_country).
++volatile uint32_t gCountryNow;
++uint32_t gRegPublished;   // the accepted regulatory events (Link::regAccepted) the published domain covers
++// A change of the front end's (SET 51): its serial (31:16) and country (15:0), posted by piano_wifi_set_country; the answer: the
++// serial (31:16) and the result (15:0, 0 or an errno). The radio's thread takes a request (gCountryTaken) and runs it on the
++// link (gCountryServing, 0 when none).
++volatile uint32_t gCountryAsk, gCountryAnswer;
++uint32_t gCountryTaken, gCountryServing;
++constexpr uint32_t kCountryAskWaitMs = kCountryWaitMsDefault + 2000;   // the link's own wait, and the turns around it
++
++void countryAnswer(uint32_t serial, int error)
++{
++  __atomic_store_n(&gCountryAnswer, (serial & 0xffffu) << 16 | (uint32_t(error) & 0xffffu), __ATOMIC_RELEASE);
++}
++
++// The domain the firmware set (Link::reg) logged and published: the registry property, the front end's word.
++void publishRegDomain(IOService *owner, unsigned level)
++{
++  const RegDomain &reg = gLink.reg;
++  gRegPublished = gLink.regAccepted;
++  note("level %u: the regulatory domain: country \"%s\" (%#x), country number %u, domain %#x, radar region %u, status %u, "
++       "radio %u of %u, bandwidths 2.4 GHz %u-%u MHz 5 GHz %u-%u MHz, %u rule(s) (%u of the 2.4 GHz band, %u of the 5 GHz band; "
++       "%u read, %u not read)%s",
++       level, reg.alpha2, reg.country, reg.countryId, reg.domainCode, reg.dfsRegion, reg.status, reg.pdevId, reg.numPhy,
++       reg.minBw24, reg.maxBw24, reg.minBw5, reg.maxBw5, reg.rules24 + reg.rules5, reg.rules24, reg.rules5, reg.ruleCount,
++       reg.rulesDropped, reg.extended ? " (the extended event)" : "");
++  for (uint32_t i = 0; i < reg.ruleCount && i < 8; ++i)
++    note("level %u: regulatory rule %u: %u-%u MHz, up to %u MHz wide, %d dBm, flags %#x%s%s%s", level, i, reg.rule[i].startKhz,
++         reg.rule[i].endKhz, reg.rule[i].maxBwMhz, int(reg.rule[i].powerDbm), reg.rule[i].flags,
++         (reg.rule[i].flags & kRegRuleFlagDisabled) ? " disabled" : "", (reg.rule[i].flags & kRegRuleFlagNoIr) ? " passive" : "",
++         (reg.rule[i].flags & kRegRuleFlagRadar) ? " radar" : "");
++  owner->setProperty("piano-wifi-regulatory-country", reg.alpha2);
++  const uint32_t chars = uint32_t(uint8_t(reg.alpha2[0])) << 8 | uint8_t(reg.alpha2[1]);
++  const uint32_t was = __atomic_load_n(&gCountryNow, __ATOMIC_ACQUIRE);
++  if ((was & 0xffffu) != chars) __atomic_store_n(&gCountryNow, ((((was >> 16) + 1) & 0xffffu) << 16) | chars, __ATOMIC_RELEASE);
++}
++
+ int level6(IOService *owner, PowerState &power, const Options &opt)
+ {
+   stage(600, "level 6: the copy engine, the host transport and the firmware's messages");
+@@ -2949,6 +3079,10 @@
+     for (unsigned i = 0; i < 6; ++i) options.ownMac[i] = en0[i];
+     options.ownMacSet = true;
+   }
++  // The radio's country before its channel list (none: the firmware's own domain stays)
++  for (unsigned i = 0; i < 3; ++i) options.country[i] = gCountryWanted[i];
++  if (!countryValid(options.country))
++    note("level 6: the country: no piano-wifi-country: the firmware's own regulatory domain stays");
+   note("level 6: before the virtual device (piano-wifi-l6pre=%#x): hardware mode %u, the radio's parameters %u, the channel "
+        "list %u (the regulatory event waited for %u, up to %u ms), a usable device address %u, paced %u ms, no scan %u",
+        gArgs.l6pre, (gArgs.l6pre & kPreHwMode) ? 1u : 0u, (gArgs.l6pre & kPrePdevParams) ? 1u : 0u,
+@@ -2963,7 +3097,7 @@
+   gLinkRunning = true;
+   // Six message steps, the four of the radio's set-up (P22) and the scan — or the hold instead of it.
+   // P23 adds the data interface's connection, two statistics waits, its version, the rings and a second scan.
+-  const uint64_t overall = started + uint64_t(gArgs.wmiTimeoutMs) * 12 + gArgs.l6regwait +
++  const uint64_t overall = started + uint64_t(gArgs.wmiTimeoutMs) * 12 + gArgs.l6regwait + options.countryWaitMs +
+                            ((gArgs.l6pre & kPreNoScan) ? gArgs.l6hold : gArgs.scanWaitMs) +
+                            ((gArgs.l6pre & kPreRxRings) ? gArgs.scanWaitMs + 4000u : 0u) +
+                            ((gArgs.l6pre & kPreDiag) ? 2000u : 0u);
+@@ -3047,24 +3181,20 @@
+          "5 GHz band",
+          gLink.chanList.count, gLink.chanList.passive, gLink.chanList.radar, gLink.chanList.left24, gLink.chanList.left5);
+   if (gLink.reg.seen)
+-    note("level 6: the regulatory domain: country \"%s\" (%#x), country number %u, domain %#x, radar region %u, status %u, "
+-         "radios %u, bandwidths 2.4 GHz %u-%u MHz 5 GHz %u-%u MHz, %u rule(s) (%u of the 2.4 GHz band, %u of the 5 GHz band; "
+-         "%u read, %u not read)%s",
+-         gLink.reg.alpha2, gLink.reg.country, gLink.reg.countryId, gLink.reg.domainCode, gLink.reg.dfsRegion,
+-         gLink.reg.status, gLink.reg.numPhy, gLink.reg.minBw24, gLink.reg.maxBw24, gLink.reg.minBw5, gLink.reg.maxBw5,
+-         gLink.reg.rules24 + gLink.reg.rules5, gLink.reg.rules24, gLink.reg.rules5, gLink.reg.ruleCount,
+-         gLink.reg.rulesDropped, gLink.reg.extended ? " (the extended event)" : "");
+-  if (gLink.reg.seen)
+-    owner->setProperty("piano-wifi-regulatory-country", gLink.reg.alpha2);
++    publishRegDomain(owner, 6);
+   else
+     note("level 6: the regulatory domain: the firmware sent no regulatory event%s",
+          (gArgs.l6pre & kPreChanList) ? " (the channel list is this driver's own)" : "");
+-  for (uint32_t i = 0; i < gLink.reg.ruleCount && i < 8; ++i)
+-    note("level 6: regulatory rule %u: %u-%u MHz, up to %u MHz wide, %d dBm, flags %#x%s%s%s", i, gLink.reg.rule[i].startKhz,
+-         gLink.reg.rule[i].endKhz, gLink.reg.rule[i].maxBwMhz, int(gLink.reg.rule[i].powerDbm), gLink.reg.rule[i].flags,
+-         (gLink.reg.rule[i].flags & kRegRuleFlagDisabled) ? " disabled" : "",
+-         (gLink.reg.rule[i].flags & kRegRuleFlagNoIr) ? " passive" : "",
+-         (gLink.reg.rule[i].flags & kRegRuleFlagRadar) ? " radar" : "");
++  if (countryValid(gLink.countryAsked)) {
++    const uint64_t took =
++        gLink.countrySentAt && gLink.countryDoneAt > gLink.countrySentAt ? gLink.countryDoneAt - gLink.countrySentAt : 0;
++    const bool kept = gLink.countryResult == kCountryRefused || gLink.countryResult == kCountryTimeout;
++    note("level 6: the country: %s asked (piano-wifi-country): %s%s (%llu ms, status %u; %u regulatory event(s), %u refusing); "
++         "the radio's domain is %s",
++         gLink.countryAsked, linkCountryResultName(gLink.countryResult), kept ? ": the firmware keeps its domain" : "",
++         (unsigned long long)took, gLink.countryStatus, gLink.regEvents, gLink.regRefused,
++         gLink.reg.seen ? gLink.reg.alpha2 : "none");
++  }
+   if (gLink.unknownEvents) {
+     char ids[120] = {};
+     uint32_t at = 0;
+@@ -3128,6 +3258,8 @@
         gLink.scanCompleted ? wmiScanReasonName(gLink.scanReason) : "it did not report an end",
         gLink.scanTimedOut ? " (after this driver stopped waiting for it)" : "");
    if (!gPass.fast) publishScan(owner, gLink.scan, gArgs.bssid != 0);   // a fast pass keeps the last scan's list
@@ -632,7 +848,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("level 6: %u commands, %u events (%u extended capability), %u management frames (%u refused by the firmware's own "
         "checks, %u unreadable), %u unexpected messages, %u messages dropped, %u credit waits; the copy engine: %u out "
         "(%u bytes), %u in (%u bytes), %u completions, %u refused claims, %u dropped",
-@@ -3663,7 +3744,7 @@
+@@ -3663,7 +3795,7 @@
      generationSeen = gProfileGeneration;
      if (handed) {
        gStaProfileGeneration = gProfileGeneration;
@@ -641,7 +857,163 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      }
    }
    IOLockUnlock(gProfileLock);
-@@ -5887,8 +5968,20 @@
+@@ -3921,8 +4053,9 @@
+   case kStaRepChosen: {
+     const StaChoice &c = gSta.choice;
+     note("level 7: the network: entry %u of the scan list (%u access point(s) carry the profile's name, %u tried in turn, %u "
+-         "on a radar channel left out, %u nameless entries in the list): %u MHz, channel %u (%s GHz%s%s), signal %d dBm",
+-         a, b, gSta.candCount, c.excludedRadar, gSta.hiddenSeen, c.freq, c.channel, c.band5 ? "5" : "2.4",
++         "on a radar channel and %u on a channel outside the regulatory domain left out, %u nameless entries in the list): %u "
++         "MHz, channel %u (%s GHz%s%s), signal %d dBm",
++         a, b, gSta.candCount, c.excludedRadar, c.excludedDomain, gSta.hiddenSeen, c.freq, c.channel, c.band5 ? "5" : "2.4",
+          c.passive ? ", passive" : "", c.radar ? ", radar" : "", int(c.rssi));
+     if (c.net.offChannel)
+       note("level 7: its frames were heard while the radio was on %u MHz: the channel the network names (%u) is the one joined",
+@@ -4128,6 +4261,45 @@
+   out->cipher = gSta.rsn ? (gSta.pairwise ? uint8_t(gSta.pairwise) : 4) : 0;
+   return 0;
+ }
++// The country of the domain the firmware set, and the generation of that country (it moves with every change of it).
++extern "C" int piano_wifi_country(char *alpha2, uint32_t *generation)
++{
++  const uint32_t now = __atomic_load_n(&gCountryNow, __ATOMIC_ACQUIRE);
++  if (!alpha2 || !(now & 0xffffu)) return ENOENT;   // no regulatory event yet
++  alpha2[0] = char(now >> 8);
++  alpha2[1] = char(now);
++  alpha2[2] = 0;
++  if (generation) *generation = now >> 16;
++  return 0;
++}
++
++// A SET 51 of the front end's, in its own thread. The radio's thread asks the firmware for the country and answers once
++// its regulatory event confirmed the domain and that domain's channel list went out (0), or the firmware refused (EINVAL), or
++// did not answer in time (ETIMEDOUT); ENXIO when the radio is not up, EBUSY while another change runs. A request the radio's
++// thread has not taken by the end of the wait is withdrawn; one it has taken still ends by the link's own deadline, and a
++// domain the firmware sets after that is published like any other (the front end follows piano_wifi_country's generation).
++extern "C" int piano_wifi_set_country(const char *alpha2)
++{
++  if (!countryValid(alpha2) || alpha2[2]) return EINVAL;
++  if (!piano_wifi_assoc_radio_usable()) return ENXIO;
++  uint32_t old = __atomic_load_n(&gCountryAsk, __ATOMIC_ACQUIRE), next = 0;
++  do {
++    uint32_t serial = ((old >> 16) + 1) & 0xffffu;
++    if (!serial) serial = 1;
++    next = serial << 16 | uint32_t(uint8_t(alpha2[0])) << 8 | uint8_t(alpha2[1]);
++  } while (!__atomic_compare_exchange_n(&gCountryAsk, &old, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
++  const uint32_t serial = next >> 16;
++  for (uint32_t waited = 0; waited < kCountryAskWaitMs; waited += 20) {
++    IOSleep(20);
++    const uint32_t answer = __atomic_load_n(&gCountryAnswer, __ATOMIC_ACQUIRE);
++    if ((answer >> 16) == serial) return int(answer & 0xffffu);
++    if ((__atomic_load_n(&gCountryAsk, __ATOMIC_ACQUIRE) >> 16) != serial) return ECANCELED;   // a newer request replaced it
++  }
++  uint32_t mine = next;
++  (void)__atomic_compare_exchange_n(&gCountryAsk, &mine, serial << 16, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++  return ETIMEDOUT;
++}
++
+ // Boot 10q: the station's power save (wanted: the boot argument, then the sysctl; applied: what the firmware was told for the
+ // association of `generation`), the firmware's device counters (the last answer) and the rates over a status interval.
+ volatile uint32_t gPsWanted;
+@@ -5501,7 +5673,9 @@
+ 
+ // The rejoin's back-off: the transport and the data path kept running (their turns) until it ends, a stop is asked for, the
+ // link stops or the chip dies. Not inlined into level7, whose frame stays small (the ladder's 16 KiB stack).
+-__attribute__((noinline)) const char *rejoinWait(uint32_t waitMs, bool &stoppedOnRequest)
++void countryTurn(IOService *owner, uint64_t now, bool joining);
++
++__attribute__((noinline)) const char *rejoinWait(IOService *owner, uint32_t waitMs, bool &stoppedOnRequest)
+ {
+   const uint64_t until = nowMs() + waitMs;
+   while (nowMs() < until) {
+@@ -5513,6 +5687,7 @@
+     if (!gUserControl.allowed(gUserControl.read())) return nullptr;
+     linkRun(gLink, now);
+     if (gLink.step == kLinkStopped) return linkErrorName(gLink.error);
++    countryTurn(owner, now, false);
+     if (gArgs.level >= 8) level8Turn(now);
+     if (mhiHealth(gMhiIo, gBoot.bhi).dead()) {
+       gChipDead = true;
+@@ -5551,6 +5726,51 @@
+   gBgScanNext = 0;
+ }
+ 
++// Each turn of level 7 after the link's (its hand-off turn sends a country asked and a new domain's channel list): a
++// domain whose list went out is published (the front end's word moves), and a station on a channel that domain does not allow
++// leaves it (our deauthentication; the rejoin chooses among the channels it allows); then a SET 51 of the front end's is taken
++// and, once the link has its result, answered. `joining`: the join loop, where a station may be up.
++__attribute__((noinline)) void countryTurn(IOService *owner, uint64_t now, bool joining)
++{
++  if (gLink.reg.seen && gLink.regApplied == gLink.regAccepted && gLink.regAccepted != gRegPublished) {
++    publishRegDomain(owner, 7);
++    note("level 7: the channel list of that domain went out: %u channel(s) (%u passive, %u radar); the scans visit them",
++         gLink.chanList.count, gLink.chanList.passive, gLink.chanList.radar);
++    RegChannel on;
++    if (joining && gSta.vdevUp && !gSta.disconnect && gSta.choice.freq &&
++        (!regChannel(gLink.reg, gSta.choice.freq, on) || !on.allowed)) {
++      note("level 7: the station's channel (%u MHz) is outside the domain of %s: it leaves (our deauthentication), the rejoin "
++           "chooses among the domain's channels", gSta.choice.freq, gLink.reg.alpha2);
++      staStop(gSta, now);
++    }
++  }
++  const uint32_t ask = __atomic_load_n(&gCountryAsk, __ATOMIC_ACQUIRE), serial = ask >> 16;
++  if (serial && serial != gCountryTaken && !gCountryServing) {
++    gCountryTaken = serial;
++    const char want[3] = {char(ask >> 8), char(ask), 0};
++    if (!countryValid(want)) return;   // withdrawn: its requester gave up before it was taken
++    if (!linkSetCountry(gLink, want, now)) {
++      countryAnswer(serial, EBUSY);
++      return;
++    }
++    gCountryServing = serial;
++    note("level 7: the country: %s asked (SET 51); the firmware's domain is %s", want,
++         gLink.reg.seen ? gLink.reg.alpha2 : "unknown");
++  }
++  if (!gCountryServing || gLink.countryState != kCountryIdle || gLink.countryResult == kCountryNone) return;
++  const int result = gLink.countryResult;
++  if (result == kCountrySet || result == kCountryAlready)
++    for (unsigned i = 0; i < 3; ++i) gCountryWanted[i] = gLink.countryAsked[i];   // a restart's pass asks for it again
++  const int error = result == kCountrySet || result == kCountryAlready ? 0 : result == kCountryRefused ? EINVAL : ETIMEDOUT;
++  const uint64_t took =
++      gLink.countrySentAt && gLink.countryDoneAt > gLink.countrySentAt ? gLink.countryDoneAt - gLink.countrySentAt : 0;
++  note("level 7: the country %s: %s%s (%llu ms, status %u); the radio's domain is %s -> %d", gLink.countryAsked,
++       linkCountryResultName(result), error ? ": the firmware keeps its domain" : "", (unsigned long long)took,
++       gLink.countryStatus, gLink.reg.seen ? gLink.reg.alpha2 : "unknown", error);
++  countryAnswer(gCountryServing, error);
++  gCountryServing = 0;
++}
++
+ int level7(IOService *owner)
+ {
+   using namespace stadetail;
+@@ -5620,6 +5840,10 @@
+   gSta.note = staNote;
+   gSta.report = staReport;
+   gSta.ctx = nullptr;
++  if (gCountryServing) {   // a SET 51 the last pass's link ended under: that link is gone
++    countryAnswer(gCountryServing, ECANCELED);
++    gCountryServing = 0;
++  }
+   const uint64_t started = nowMs();
+   if (gArgs.level >= 8) level8Begin(started);
+   // The rejoin (level 8, piano-wifi-rejoin): one join per pass of this loop; after an association ends, the next pass waits
+@@ -5667,6 +5891,7 @@
+     if (request.nativeOwner && !request.terminal && request.result(now) == 9)
+       recordAppleJoin(request.generation, 9, now);
+     linkRun(gLink, now);
++    countryTurn(owner, now, false);
+     if (gArgs.level >= 8) level8Turn(now);
+     if (request.nativeOwner && gArgs.bgScanS) {
+       if (gBgScan == kBgScanNone) gBgScan = kBgScanArmed;
+@@ -5805,6 +6030,7 @@
+       why = linkErrorName(gLink.error);
+       break;
+     }
++    countryTurn(owner, now, !stopping);
+     if (generation == request.generation && !stopping)
+       recordAppleJoin(generation, staAppleAssociateResult(gSta), nowMs());
+     if (gArgs.level >= 8) level8Turn(now);
+@@ -5887,8 +6113,20 @@
    }
    gLink.hook = nullptr;
    if (!why && !stoppedOnRequest && joinRequest().nativeOwner) {
@@ -664,7 +1036,16 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    }
    // ---- the rejoin's decision: only an association that ended or a join that failed, never a stop, a dead chip, a dead link
    // or a missing profile
-@@ -6040,6 +6133,10 @@
+@@ -5910,7 +6148,7 @@
+                                                     : wasUp ? "the station left (a stop or the 802.1X client's LEAVE)"
+                                                             : staErrorName(gSta.error),
+          waitMs / 1000);
+-    why = rejoinWait(waitMs, stoppedOnRequest);
++    why = rejoinWait(owner, waitMs, stoppedOnRequest);
+     if (!why && !stoppedOnRequest) continue;
+   }
+   break;
+@@ -6040,6 +6278,10 @@
  
  class PianoWifi : public IOService {
    OSDeclareDefaultStructors(PianoWifi)
@@ -675,7 +1056,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    void run();
    bool runSurvey();
    int runPass(uint32_t pass, PowerState &power, const Options &opt);
-@@ -6052,6 +6149,7 @@
+@@ -6052,6 +6294,7 @@
   public:
    IOService *probe(IOService *provider, SInt32 *score) override;
    bool start(IOService *provider) override;
@@ -683,7 +1064,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    IOReturn setPowerState(unsigned long state, IOService *device) override;
    void systemWillShutdown(IOOptionBits specifier) override;
  };
-@@ -6068,6 +6166,8 @@
+@@ -6068,6 +6311,8 @@
  bool PianoWifi::start(IOService *provider)
  {
    if (!IOService::start(provider)) return false;
@@ -692,7 +1073,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("start: piano-wifi=%u spmi=%u smmu=%u cmddb=%u hwcg=%u delay=%u repeat=%u samples=%u (WCN7860 %04x:%04x on PCIe0 %#llx)",
         gArgs.level, gArgs.spmi, gArgs.smmu, gArgs.cmddb, gArgs.hwcg, gArgs.delay, gArgs.repeat, gArgs.samples, kEndpointVendor,
         kEndpointDevice, (unsigned long long)kParf);
-@@ -6094,7 +6194,7 @@
+@@ -6094,7 +6339,7 @@
           "wake), deadline %u ms (each level's hard deadline)",
           gArgs.rddm, gArgs.defer, gArgs.wake, gArgs.deadlineMs);
    if (gArgs.level > 8) note("piano-wifi=%u: levels above 8 are not implemented; running up to level 8", gArgs.level);
@@ -701,7 +1082,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
                                                                                 : "");
    setProperty("piano-wifi", gArgs.level, 32);
    // Level 7's join profile has a way in from level 6 on (the scan's list is what a join picks from); nothing reads it below.
-@@ -6113,22 +6213,55 @@
+@@ -6113,22 +6358,55 @@
    // Registered so that a lookup by class finds it: PianoWifiEthernet copies the scan list and the virtual device's address from
    // this driver's properties (boot 10a: unregistered, it found nothing and kept its own default address).
    registerService();
@@ -764,7 +1145,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // The power contract: kOff stops the radio (below level 8, and with piano-wifi-sleepoff=1, nothing comes back on the wake,
-@@ -6138,6 +6271,7 @@
+@@ -6138,6 +6416,7 @@
  // (docs/power.md §4), and the waiting happens on a thread of its own.
  IOReturn PianoWifi::setPowerState(unsigned long state, IOService *)
  {
@@ -772,7 +1153,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    // piano-wifi-sleepoff=0 (boot 10k's way; its firmware died during a 60 s sleep): the radio stays on. Nothing is
    // stopped; the ladder's thread is frozen with every other while the system is suspended, and at the wake it finds the
    // association as the firmware kept it, or ended (then the rejoin takes it up again).
-@@ -6202,6 +6336,10 @@
+@@ -6202,6 +6481,10 @@
  
  void PianoWifi::systemWillShutdown(IOOptionBits specifier)
  {
@@ -783,7 +1164,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    uint32_t idle = 0;
    if (gArgs.haltWatch && (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) &&
        __atomic_compare_exchange_n(&sHaltWatching, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-@@ -6243,7 +6381,7 @@
+@@ -6243,7 +6526,7 @@
      stage(4, "SMMU streams 0x1400/0x1401 (read only)");
      reportSmmu();
    }
@@ -792,7 +1173,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (gArgs.cmddb || gArgs.level >= 2) {
      stage(5, "AOP command database: the supplies' RPMh resources (read only)");
      reportCmdDb();
-@@ -6252,8 +6390,10 @@
+@@ -6252,8 +6535,10 @@
      stage(6, "the supplies' PMIC regulators and the BT_EN / sleep clock pins over SPMI (observer reads)");
      // Under the PMU lock: PianoBluetooth reads the same peripherals through the same observer channel.
      const bool held = !piano_wcn_pmu_lock(&gWcn.rails, 1);
@@ -805,7 +1186,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    }
    char line[200];
    summary(s, line, sizeof line);
-@@ -6358,18 +6498,25 @@
+@@ -6358,18 +6643,25 @@
    if (stopAsked()) return 0;
    reportStack("level 2 begins");
    note("level 2: the six PMU rails, PERST# low, WLAN_EN; the PHY's two LDOs are read only (one is the UFS PHY's PLL)");
@@ -835,7 +1216,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
        rc = powerUp(power, gHw, opt);
        if (rc) wcnPut();
      }
-@@ -6379,7 +6526,8 @@
+@@ -6379,7 +6671,8 @@
      power.error = kErrRailVote;
      note("level 2: the PMU lock stayed held by %#x (PianoBluetooth): nothing written", piano_wcn_load(&piano_wcn_pmu_owner));
    }
@@ -845,7 +1226,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    reportSpmiLock("level 2");
    writeSummary("level 2");
    e.level = 2;
-@@ -6709,6 +6857,13 @@
+@@ -6709,6 +7002,13 @@
      ++gRestartsWake;
      gRestartRun = 0;   // a wake is a fresh start: the cap counts again from here
      gRestartWhy = userRestart ? "Wi-Fi user power on" : "the wake from a system sleep";
@@ -859,6 +1240,30 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (userRestart) {
        setProperty("piano-wifi-user-radio", "on: firmware restarting");
        note("PianoWifiPowerLifecycleV1 radio on: clean firmware restart");
+diff -ruN a/package/PianoWifi/tests/apple80211_host.cpp b/package/PianoWifi/tests/apple80211_host.cpp
+--- a/package/PianoWifi/tests/apple80211_host.cpp
++++ b/package/PianoWifi/tests/apple80211_host.cpp
+@@ -574,14 +574,17 @@
+     CHECK(r.associate().error == 0);
+     CHECK(r.ask(true, kCipherKey, 148).error == 0);
+     CHECK(r.ask(false, 9999, 16).error == kErrUnsupported);
+-    // Country SET has a version word; an unsupported change must not succeed.
++    // Country SET has a version word. The country already set is done; another is the firmware's to set: the kext is asked
++    // (kDoSetCountry) and the state keeps the old country until the firmware's domain changes.
+     std::memset(r.user.mem.data(), 0, 8);
+     r.put32(0, 1);
+     r.user.mem[4] = 'X'; r.user.mem[5] = 'X';
+-    CHECK(r.ask(true, kCountryCode, 8).error == 0);
++    Answer same = r.ask(true, kCountryCode, 8);
++    CHECK(same.error == 0 && !(same.effects & kDoSetCountry));
+     CHECK(r.ask(true, kCountryCode, 3).error == kErrInval);
+     r.user.mem[4] = 'U'; r.user.mem[5] = 'S';
+-    CHECK(r.ask(true, kCountryCode, 8).error == kErrUnsupported);
++    Answer change = r.ask(true, kCountryCode, 8);
++    CHECK(change.error == 0 && (change.effects & kDoSetCountry) && std::memcmp(change.country, "US", 3) == 0);
+     CHECK(r.st.country[0] == 'X' && r.st.country[1] == 'X');
+     r.user.mem[6] = 'A';
+     CHECK(r.ask(true, kCountryCode, 8).error == kErrInval);
 diff -ruN a/package/PianoWifi/tests/qmi_host.cpp b/package/PianoWifi/tests/qmi_host.cpp
 --- a/package/PianoWifi/tests/qmi_host.cpp
 +++ b/package/PianoWifi/tests/qmi_host.cpp
@@ -976,6 +1381,24 @@ diff -ruN a/package/PianoWifi/tests/qmi_host.cpp b/package/PianoWifi/tests/qmi_h
    }
  }
  
+diff -ruN a/package/PianoWifi/tests/sta_host.cpp b/package/PianoWifi/tests/sta_host.cpp
+--- a/package/PianoWifi/tests/sta_host.cpp
++++ b/package/PianoWifi/tests/sta_host.cpp
+@@ -409,6 +409,14 @@
+   Sta rOk = chooser(list, &reg);
+   c = stadetail::choose(rOk);
+   CHECK(c.found && c.index == 2 && c.radar && c.passive && c.powerDbm == 23);
++  // A domain without that channel at all: it is never chosen, whatever the signal (a country's law)
++  RegDomain only24;
++  only24.seen = true;
++  only24.ruleCount = 1;
++  only24.rule[0] = RegRule{2402, 2482, 40, 20, 0};
++  Sta dom = chooser(list, &only24);
++  c = stadetail::choose(dom);
++  CHECK(c.found && c.index == 1 && c.excludedDomain == 1 && c.candidates == 2);
+   // nothing of the name
+   ScanList empty;
+   Sta e = chooser(empty, nullptr);
 diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/tests/user_control_host.cpp
 --- a/package/PianoWifi/tests/user_control_host.cpp
 +++ b/package/PianoWifi/tests/user_control_host.cpp
@@ -1016,16 +1439,72 @@ diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/te
 diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_host.cpp
 --- a/package/PianoWifi/tests/wmi_host.cpp
 +++ b/package/PianoWifi/tests/wmi_host.cpp
-@@ -182,7 +182,7 @@
+@@ -182,7 +182,13 @@
    bool readySent = false, connectSeen = false, setupSeen = false, initSeen = false, vdevSeen = false, scanSeen = false,
         stopSeen = false, deleteSeen = false;
    // the radio's set-up (P22): the hardware mode, the parameters and the channel list
 -  bool hwModeSeen = false, chanListSeen = false, answerHwMode = true, sendReg = true, regExtended = false;
 +  bool hwModeSeen = false, chanListSeen = false, answerHwMode = true, sendReg = true, regExtended = false, macConfigSeen = false;
++  // The domain it is in, and what it does with a country asked for: an event of that country's domain, a refusal with
++  // refuseCountry's status (its domain kept), or nothing at all; every country asked, in order
++  char regCountry[3] = {'C', 'N', 0};
++  bool answerCountry = true;
++  uint32_t refuseCountry = 0, chanLists = 0;
++  std::vector<std::string> countriesAsked;
    uint32_t hwModeIndex = 0, hwModePdev = 0, hwModeBands = 0, hwModeStatus = 0;
    uint32_t paramsSeen = 0, chanListCount = 0, chanListFlags = 0, chanListPdev = 0;
    std::vector<std::pair<uint32_t, uint32_t>> params;     // (parameter, value) in the order they arrived
-@@ -550,6 +550,13 @@
+@@ -393,14 +399,18 @@
+ 
+   // The firmware's regulatory domain, which it sends by itself after the initialisation: fourteen words and then its rules,
+   // each an own-header structure of three words (four in the extended form).
+-  void sendRegEvent()
++  void sendRegEvent(uint32_t status = 0)
+   {
+     uint8_t buffer[512] = {};
+     const uint32_t words = regExtended ? kRegExtEventWords : kRegEventWords;
+     const uint32_t ruleWords = regExtended ? kRegRuleExtWords : kRegRuleWords;
+     const uint32_t tag = regExtended ? uint32_t(kWmiTagRegChanListCcExtEvent) : uint32_t(kWmiTagRegChanListCcEvent);
++    // the domain: "CN" (and every other) has the three rules below; "US" a fourth, 5490-5730 MHz with radar detection
++    const bool us = regCountry[0] == 'U' && regCountry[1] == 'S';
++    const uint32_t ruleCount = us ? 4 : 3;
+     put32(buffer, (words * 4) | tag << kWmiTlvTagShift);
+-    put32(buffer + 4 + 4 * 2, uint32_t('C') | uint32_t('N') << 8);   // the country, two characters
++    put32(buffer + 4, status);                                       // 0: the domain is set
++    put32(buffer + 4 + 4 * 2, uint32_t(uint8_t(regCountry[0])) | uint32_t(uint8_t(regCountry[1])) << 8);   // the country
+     put32(buffer + 4 + 4 * 3, 1);                                    // one radio
+     put32(buffer + 4 + 4 * 6, 2);                                    // its radar region
+     put32(buffer + 4 + 4 * 8, 20);
+@@ -408,22 +418,23 @@
+     put32(buffer + 4 + 4 * 10, 20);
+     put32(buffer + 4 + 4 * 11, 80);
+     put32(buffer + 4 + 4 * 12, 1);                                   // one rule of the 2.4 GHz band
+-    put32(buffer + 4 + 4 * 13, 2);                                   // two of the 5 GHz band
++    put32(buffer + 4 + 4 * 13, ruleCount - 1);                       // the others of the 5 GHz band
+     uint32_t length = 4 + words * 4;
+     const uint32_t stride = 4 + ruleWords * 4;
+-    put32(buffer + length, (3 * stride) | uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift);
++    put32(buffer + length, (ruleCount * stride) | uint32_t(kWmiTagArrayStruct) << kWmiTlvTagShift);
+     length += 4;
+     struct Rule { uint32_t start, end, bw, power, flags; };
+     // 2412-2472 the whole lower band; 5170-5250 of the upper one; 5250-5330 with radar detection (passive).
+-    const Rule rules[3] = {{2402, 2482, 40, 20, 0}, {5170, 5250, 80, 23, 0}, {5250, 5330, 80, 23, kRegRuleFlagRadar}};
+-    for (unsigned i = 0; i < 3; ++i) {
++    const Rule rules[4] = {{2402, 2482, 40, 20, 0}, {5170, 5250, 80, 23, 0}, {5250, 5330, 80, 23, kRegRuleFlagRadar},
++                           {5490, 5730, 160, 27, kRegRuleFlagRadar}};
++    for (unsigned i = 0; i < ruleCount; ++i) {
+       uint8_t *at = buffer + length + i * stride;
+       put32(at, (ruleWords * 4) | uint32_t(regExtended ? kWmiTagRegRuleExt : kWmiTagRegRule) << kWmiTlvTagShift);
+       put32(at + 4, rules[i].start | rules[i].end << 16);
+       put32(at + 8, rules[i].bw | rules[i].power << 16);
+       put32(at + 12, rules[i].flags);
+     }
+-    length += 3 * stride;
++    length += ruleCount * stride;
+     event(regExtended ? kWmiEvtRegChanListCcExt : kWmiEvtRegChanListCc, buffer, length);
+   }
+ 
+@@ -550,6 +561,31 @@
        event(kWmiEvtPdevSetHwModeResp, buffer, 4 + 6 * 4);
        return;
      }
@@ -1036,10 +1515,36 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
 +      CHECK(cmd && size == 3 * 4);
 +      return;
 +    }
++    case kWmiCmdSetCurrentCountry: {   // The radio and the two characters; answered by a regulatory event
++      uint32_t size = 0;
++      const uint8_t *cmd = wmiFind(tlvs, left, kWmiTagSetCurrentCountryCmd, &size);
++      CHECK(cmd && size == 2 * 4);
++      if (!cmd) return;
++      CHECK(wmiGet(cmd, 0) == kWmiPdevIdSoc && (wmiGet(cmd, 1) >> 16) == 0);
++      const char asked[3] = {char(wmiGet(cmd, 1) & 0xff), char((wmiGet(cmd, 1) >> 8) & 0xff), 0};
++      countriesAsked.push_back(asked);
++      if (!answerCountry) return;
++      if (refuseCountry) {
++        sendRegEvent(refuseCountry);
++        return;
++      }
++      regCountry[0] = asked[0];
++      regCountry[1] = asked[1];
++      sendRegEvent();
++      return;
++    }
      case kWmiCmdPdevSetParam: {
        uint32_t size = 0;
        const uint8_t *cmd = wmiFind(tlvs, left, kWmiTagPdevSetParamCmd, &size);
-@@ -1050,13 +1057,15 @@
+@@ -589,6 +625,7 @@
+     }
+     case kWmiCmdScanChanList: {
+       chanListSeen = true;
++      ++chanLists;
+       uint32_t size = 0;
+       const uint8_t *cmd = wmiFind(tlvs, left, kWmiTagScanChanListCmd, &size);
+       CHECK(cmd && size == 3 * 4);
+@@ -1050,13 +1087,15 @@
      CHECK(found5180 && found5260Passive && !found5500);
      // The order the commands went out in: the mode, the parameters, the list, the device, the scan.
      const std::vector<uint32_t> &order = h.firmware.commandOrder;
@@ -1060,7 +1565,7 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
      CHECK(h.link.scan.count == 3 && h.link.unexpected == 0 && h.link.unknownEvents == 0);
    }
    {   // the extended regulatory event: the same rules, read through the longer header and the wider rule
-@@ -1121,7 +1130,9 @@
+@@ -1121,7 +1160,9 @@
      h.firmware.sendReady();
      CHECK(h.run(800) == kLinkDone);
      CHECK(!h.firmware.hwModeSeen && h.firmware.paramsSeen == 0 && !h.firmware.chanListSeen);
@@ -1071,6 +1576,234 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
    }
    {   // bit 6: no scan at all — the device is created, the level holds, then the teardown deletes it
      Host h;
+@@ -1375,6 +1416,124 @@
+   CHECK(plain.run() == kLinkDone && plain.firmware.deleteSeen);
+ }
+ 
++
++// The country of piano-wifi-country before the channel list (the firmware's domain is "CN" until asked), and level 7's
++// change on the hand-off. The channel list always follows the domain the firmware confirmed; a refusal or silence leaves it.
++static bool chanListHas(const Firmware &f, uint32_t freq)
++{
++  for (const auto &entry : f.chanEntries)
++    if (entry.first == freq) return true;
++  return false;
++}
++
++static void testCountry()
++{
++  {   // asked and confirmed: the command after the regulatory wait, the list built from the new domain
++    Host h;
++    CHECK(h.start());
++    LinkOptions options;
++    std::memcpy(options.country, "US", 3);
++    h.begin(options);
++    h.firmware.sendReady();
++    CHECK(h.run(800) == kLinkDone);
++    CHECK(h.link.countryResult == kCountrySet && std::string(h.link.countryAsked) == "US");
++    CHECK(h.firmware.countriesAsked.size() == 1 && h.firmware.countriesAsked[0] == "US");
++    CHECK(std::string(h.link.reg.alpha2) == "US" && h.link.regAccepted == 2 && h.link.regApplied == 2);
++    CHECK(chanListHas(h.firmware, 5500) && chanListHas(h.firmware, 5720) && h.firmware.chanLists == 1);
++    const std::vector<uint32_t> &order = h.firmware.commandOrder;
++    size_t country = 0, list = 0;
++    for (size_t i = 0; i < order.size(); ++i) {
++      if (order[i] == kWmiCmdSetCurrentCountry) country = i;
++      if (order[i] == uint32_t(kWmiCmdScanChanList)) list = i;
++    }
++    CHECK(country && list == country + 1);
++    bool scansUs = false;   // the scan visits the new domain's channels
++    for (uint32_t freq : h.firmware.channelList) scansUs = scansUs || freq == 5500;
++    CHECK(scansUs);
++  }
++  {   // refused: the firmware keeps "CN", and so do the list and Link::reg
++    Host h;
++    CHECK(h.start());
++    LinkOptions options;
++    std::memcpy(options.country, "US", 3);
++    h.firmware.refuseCountry = 1;
++    h.begin(options);
++    h.firmware.sendReady();
++    CHECK(h.run(800) == kLinkDone);
++    CHECK(h.link.countryResult == kCountryRefused && h.link.countryStatus == 1 && h.link.regRefused == 1);
++    CHECK(std::string(h.link.reg.alpha2) == "CN" && std::string(h.link.regEvent.alpha2) == "CN" && h.link.regEvent.status == 1);
++    CHECK(h.firmware.chanListSeen && !chanListHas(h.firmware, 5500) && chanListHas(h.firmware, 5180));
++  }
++  {   // no answer: the wait runs out and the list is "CN"'s
++    Host h;
++    CHECK(h.start());
++    LinkOptions options;
++    std::memcpy(options.country, "US", 3);
++    options.countryWaitMs = 200;
++    h.firmware.answerCountry = false;
++    h.begin(options);
++    h.firmware.sendReady();
++    CHECK(h.run(800) == kLinkDone);
++    CHECK(h.link.countryResult == kCountryTimeout && std::string(h.link.reg.alpha2) == "CN");
++    CHECK(h.firmware.chanListSeen && !chanListHas(h.firmware, 5500));
++  }
++  {   // already the firmware's domain, or none asked: no command
++    Host h;
++    CHECK(h.start());
++    LinkOptions options;
++    std::memcpy(options.country, "CN", 3);
++    h.begin(options);
++    h.firmware.sendReady();
++    CHECK(h.run(800) == kLinkDone);
++    CHECK(h.link.countryResult == kCountryAlready && h.firmware.countriesAsked.empty());
++    Host none;
++    CHECK(none.start());
++    none.begin(LinkOptions{});
++    none.firmware.sendReady();
++    CHECK(none.run(800) == kLinkDone);
++    CHECK(none.link.countryResult == kCountryNone && none.firmware.countriesAsked.empty());
++  }
++  {   // level 7: a change on the hand-off; done only once the new domain's list went out
++    Host h;
++    CHECK(h.start());
++    LinkOptions options;
++    options.handOff = true;
++    h.begin(options);
++    h.firmware.sendReady();
++    CHECK(h.run() == kLinkHandOff && h.firmware.chanLists == 1);
++    CHECK(!linkSetCountry(h.link, "us", h.now));   // not a country
++    CHECK(linkSetCountry(h.link, "US", h.now) && h.link.countryState == kCountrySend);
++    CHECK(!linkSetCountry(h.link, "DE", h.now));   // one change at a time
++    for (unsigned i = 0; i < 20 && h.link.countryResult == kCountryNone; ++i) h.turn();
++    h.settle();
++    CHECK(h.link.countryResult == kCountrySet && h.link.countryState == kCountryIdle);
++    CHECK(std::string(h.link.reg.alpha2) == "US" && h.firmware.chanLists == 2 && chanListHas(h.firmware, 5500));
++    bool scansUs = false;   // a later scan of level 7 takes the request's channels
++    for (uint32_t i = 0; i < h.link.request.channelCount; ++i) scansUs = scansUs || h.link.request.channels[i] == 5500;
++    CHECK(scansUs && h.link.regApplied == h.link.regAccepted);
++    CHECK(linkSetCountry(h.link, "US", h.now) && h.link.countryResult == kCountryAlready);
++    // refused at level 7: "US" stays, no list
++    h.firmware.refuseCountry = 3;
++    CHECK(linkSetCountry(h.link, "CN", h.now));
++    for (unsigned i = 0; i < 20 && h.link.countryResult == kCountryNone; ++i) h.turn();
++    CHECK(h.link.countryResult == kCountryRefused && h.link.countryStatus == 3 && std::string(h.link.reg.alpha2) == "US");
++    CHECK(h.firmware.chanLists == 2);
++    // silent at level 7: the wait runs out; an answer after it still moves the radio (the list follows any domain set)
++    h.firmware.refuseCountry = 0;
++    h.firmware.answerCountry = false;
++    CHECK(linkSetCountry(h.link, "CN", h.now));
++    for (unsigned i = 0; i < 1000 && h.link.countryResult == kCountryNone; ++i) h.turn();
++    CHECK(h.link.countryResult == kCountryTimeout && std::string(h.link.reg.alpha2) == "US");
++    h.firmware.regCountry[0] = 'C';
++    h.firmware.regCountry[1] = 'N';
++    h.firmware.sendRegEvent();
++    for (unsigned i = 0; i < 6; ++i) h.turn();
++    h.settle();
++    CHECK(std::string(h.link.reg.alpha2) == "CN" && h.firmware.chanLists == 3 && !chanListHas(h.firmware, 5500));
++    CHECK(h.link.step == kLinkHandOff && h.link.error == kLinkErrNone);
++  }
++}
++
+ static void testFaults()
+ {
+   {   // the firmware refuses the service
+@@ -1821,6 +1980,7 @@
+   testFaults();
+   testExpire();
+   testOffice();
++  testCountry();
+   std::printf(failures ? "wmi_host: %d check(s) failed\n" : "wmi_host: all passed\n", failures);
+   return failures ? 1 : 0;
+ }
+diff -ruN a/package/PianoWifi/WifiApple80211.h b/package/PianoWifi/WifiApple80211.h
+--- a/package/PianoWifi/WifiApple80211.h
++++ b/package/PianoWifi/WifiApple80211.h
+@@ -117,6 +117,7 @@
+   kEvLinkChanged = 4,
+   kEvAssocDone = 9,
+   kEvScanDone = 10,
++  kEvCountryCodeChanged = 11,
+   kEvScanCacheUpdated = 15,
+   kEvDriverAvailable = 55,
+ };
+@@ -676,6 +677,7 @@
+   kDoScanStarted = 0x2,    // arm the scan's completion (kEvScanDone after the time a short scan takes)
+   kDoDisassociate = 0x8,   // ask the radio worker to tear down and suppress retry
+   kDoRefreshScan = 0x4,    // (asked before the handler runs for SCAN_REQ: the kext refreshes the snapshot first)
++  kDoSetCountry = 0x10,    // SET 51 for another country: the kext has the firmware set Answer::country (its answer is the error)
+ };
+ 
+ struct Answer {
+@@ -695,6 +697,7 @@
+   uint32_t associationCredentialCipher = 0;
+   bool associationHeaderValid = false;
+   piano_wifi_profile associationProfileData = {};
++  char country[3] = {};            // kDoSetCountry: the country asked for
+ };
+ 
+ // The user-space copies (copyin/copyout in the kext, memcpy in the host test); each returns 0 or an errno.
+@@ -976,7 +979,13 @@
+         a.error = kErrInval;
+         return a;
+       }
+-      if (country[4] != uint8_t(s.country[0]) || country[5] != uint8_t(s.country[1])) a.error = kErrUnsupported;
++      if (country[4] == uint8_t(s.country[0]) && country[5] == uint8_t(s.country[1])) return a;   // already the domain
++      // Another country is the firmware's to set. The kext asks for it (kDoSetCountry) and its answer is this request's
++      // error; s.country follows the domain the firmware confirms, never the request.
++      a.effects |= kDoSetCountry;
++      a.country[0] = char(country[4]);
++      a.country[1] = char(country[5]);
++      a.country[2] = 0;
+       return a;
+     }
+     case kLocale:
+diff -ruN a/package/PianoWifi/WifiAssoc.h b/package/PianoWifi/WifiAssoc.h
+--- a/package/PianoWifi/WifiAssoc.h
++++ b/package/PianoWifi/WifiAssoc.h
+@@ -106,6 +106,31 @@
+   return true;
+ }
+ 
++// A country as the firmware's database names it: two capital letters (ISO 3166-1 alpha-2).
++inline bool countryValid(const char *alpha2)
++{
++  return alpha2 && alpha2[0] >= 'A' && alpha2[0] <= 'Z' && alpha2[1] >= 'A' && alpha2[1] <= 'Z';
++}
++
++// The domain the event describes is that country's.
++inline bool regIsCountry(const RegDomain &reg, const char *alpha2)
++{
++  return reg.seen && countryValid(alpha2) && reg.alpha2[0] == alpha2[0] && reg.alpha2[1] == alpha2[1];
++}
++
++// WMI_SET_CURRENT_COUNTRY: the radio and the two characters, the first in the lowest byte of the word.
++inline uint32_t assocBuildSetCountry(WmiWriter &w, uint8_t *buffer, uint32_t capacity, const char *alpha2)
++{
++  if (!countryValid(alpha2)) return 0;
++  wmiBegin(w, buffer, capacity, kWmiCmdSetCurrentCountry);
++  uint8_t *cmd = wmiStruct(w, kWmiTagSetCurrentCountryCmd, 2);
++  if (cmd) {
++    wmiPut(cmd, 0, kWmiPdevIdSoc);
++    wmiPut(cmd, 1, uint32_t(uint8_t(alpha2[0])) | uint32_t(uint8_t(alpha2[1])) << 8);
++  }
++  return wmiEnd(w);
++}
++
+ // A channel the regulatory event allows, and how: the rule that covers it (its whole 20 MHz, start to end) decides. Returns
+ // false when no rule covers it, which is how a channel is left out of the list.
+ struct RegChannel {
+diff -ruN a/package/PianoWifi/WifiAssocSnapshot.h b/package/PianoWifi/WifiAssocSnapshot.h
+--- a/package/PianoWifi/WifiAssocSnapshot.h
++++ b/package/PianoWifi/WifiAssocSnapshot.h
+@@ -48,6 +48,14 @@
+ // from the radio worker, which owns WMI, DMA and physical power.
+ int piano_wifi_user_control(uint32_t operation);
+ 
++// The regulatory country. piano_wifi_country: the country of the domain the firmware set (two capital letters and a
++// NUL in alpha2[3]) and a generation that moves with every change of it; ENOENT before the firmware's first regulatory event.
++// piano_wifi_set_country: asks the firmware for another country and returns 0 only once the firmware's regulatory event
++// confirmed it and that domain's channel list went out; EINVAL when refused, ETIMEDOUT without an answer in time (the radio
++// then keeps the domain piano_wifi_country names), ENXIO while the radio is not up, EBUSY while another change runs.
++int piano_wifi_country(char *alpha2, uint32_t *generation);
++int piano_wifi_set_country(const char *alpha2);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff -ruN a/package/PianoWifi/WifiBringup.h b/package/PianoWifi/WifiBringup.h
 --- a/package/PianoWifi/WifiBringup.h
 +++ b/package/PianoWifi/WifiBringup.h
@@ -1239,19 +1972,89 @@ diff -ruN a/package/PianoWifi/WifiHw.h b/package/PianoWifi/WifiHw.h
  constexpr const char *kM3Name = "phy_ucode20.elf";        // the PHY microcode, handed over by address
  constexpr const char *kAuxUcName = "aux_ucode20.elf";     // the auxiliary microcode, handed over by address
  constexpr const char *kQdssName = "qdss_trace_config_v2.cfg";   // the trace configuration, downloaded in segments
+@@ -817,6 +804,16 @@
+ constexpr uint32_t kRegRuleFlagDisabled = 1u << 0, kRegRuleFlagNoIr = 1u << 1, kRegRuleFlagRadar = 1u << 3,
+                    kRegRuleFlagNoOfdm = 1u << 6, kRegRuleFlagIndoorOnly = 1u << 9;
+ constexpr unsigned kRegRulesMax = 16;             // per band; a country has a handful
++// The event's status word: 0 the country asked for is set; 1 that country is not in the firmware's database, 2 neither is its
++// initial one, 3 a change is not allowed, 4 no memory, 5 another failure. Whatever the status, a refused change leaves the
++// firmware in the domain it had, and the event answering it is not that domain's description.
++constexpr uint32_t kRegStatusPass = 0;
++// The current country (WMI_SET_CURRENT_COUNTRY, the regulatory group's first command; the WCN7860 entry of the Ubuntu tree's
++// hardware table takes this one, not the initial-country command): one structure of two words, the radio and the country's
++// two characters in the low half of the second. The firmware answers with a regulatory event of the new domain.
++constexpr uint32_t kWmiCmdSetCurrentCountry = 0x3a001;
++constexpr uint32_t kWmiTagSetCurrentCountryCmd = 0x25f;
++constexpr uint32_t kCountryWaitMsDefault = 3000;  // for that event (the Ubuntu tree's own wait for a domain update)
+ // The channel list (WMI_SCAN_CHAN_LIST): the fixed structure (channel count, flags, radio), then an array of channel
+ // structures, each its header and six words: frequency, the two centre frequencies, the information word, and two of
+ // regulatory power. The information word: the radio mode (5:0), passive (7), radar (10), HT (11), VHT (12), HE (17). The first
 diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
 --- a/package/PianoWifi/WifiLink.h
 +++ b/package/PianoWifi/WifiLink.h
-@@ -54,7 +54,7 @@
+@@ -45,6 +45,9 @@
+   // Level 7 (WifiSta.h): the scan is done and the virtual device is kept; the transport keeps running and every event goes to
+   // the owner's hook first. The level's teardown is then the owner's, after its join.
+   kLinkHandOff = 629,
++  // The country of piano-wifi-country: after the regulatory wait and before the channel list, which is then built from the
++  // domain the firmware confirmed (its number is above the ladder's; afterPre places it).
++  kLinkCountry = 630,
+ };
+ 
+ enum LinkError : int {
+@@ -54,11 +57,30 @@
  
  // What the machine still has to send. One at a time: the firmware answers each before the next is due.
  enum LinkPending : uint32_t {
 -  kLinkSendNothing = 0, kLinkSendConnect, kLinkSendSetup, kLinkSendInit, kLinkSendVdev, kLinkSendScan, kLinkSendStopScan,
 +  kLinkSendNothing = 0, kLinkSendMacConfig, kLinkSendConnect, kLinkSendSetup, kLinkSendInit, kLinkSendVdev, kLinkSendScan, kLinkSendStopScan,
    kLinkSendDeleteVdev, kLinkSendHwMode, kLinkSendPdevParam, kLinkSendChanList, kLinkSendConnectHtt, kLinkSendStats,
-   kLinkSendHttVersion, kLinkSendSrng,
+-  kLinkSendHttVersion, kLinkSendSrng,
++  kLinkSendHttVersion, kLinkSendSrng, kLinkSendCountry,
  };
-@@ -175,6 +175,8 @@
+ 
++// The country: where a change stands, and how it ended. A change is done only when the firmware's regulatory event says
++// the domain is that country's and the channel list of that domain went out; a refusal, or no answer, leaves the radio in the
++// domain the firmware last confirmed (Link::reg), whose channel list is the one the firmware has.
++enum LinkCountryState : uint32_t { kCountryIdle = 0, kCountrySend, kCountryWait, kCountryList };
++enum LinkCountryResult : int {
++  kCountryNone = 0, kCountrySet = 1, kCountryAlready = 2, kCountryRefused = -1, kCountryTimeout = -2,
++};
++
++inline const char *linkCountryResultName(int result)
++{
++  switch (result) {
++  case kCountrySet: return "confirmed by the firmware's regulatory event";
++  case kCountryAlready: return "already the firmware's domain";
++  case kCountryRefused: return "refused by the firmware";
++  case kCountryTimeout: return "not answered in time";
++  default: return "not asked";
++  }
++}
++
+ inline const char *linkStepName(int step)
+ {
+   switch (step) {
+@@ -84,6 +106,7 @@
+   case kLinkHttVersion: return "the data interface's version";
+   case kLinkRxRings: return "the receive rings";
+   case kLinkHandOff: return "the scan is done: the virtual device stays for level 7";
++  case kLinkCountry: return "setting the country (piano-wifi-country)";
+   default: return "stopped";
+   }
+ }
+@@ -132,6 +155,10 @@
+   // other source, and en1 takes the same.
+   bool ownMacSet = false;
+   uint8_t ownMac[6] = {};
++  // The country the radio is put in before its channel list (two capital letters; none keeps the firmware's own domain),
++  // and how long the firmware's answer is waited for (here and for level 7's changes).
++  char country[3] = {};
++  uint32_t countryWaitMs = kCountryWaitMsDefault;
+ };
+ 
+ // One channel visit as the firmware's channel-information event ends it.
+@@ -175,11 +202,20 @@
    int endpoint = -1;                               // the endpoint the firmware's message interface got
    uint32_t pending = kLinkSendNothing;
    uint64_t deadline = 0, settle = 0, extSettle = 0, began = 0;
@@ -1260,7 +2063,99 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    bool ext2Seen = false;          // the second extended capability event: the last the firmware sends before it waits
    bool scanStarted = false, scanCompleted = false, scanTimedOut = false, stopped = false, deleted = false;
    uint32_t scanReason = 0, scanChannels = 0, scanEventsSeen = 0;
-@@ -345,6 +347,24 @@
+-  // the radio's set-up (P22, §10.27)
+-  RegDomain reg;
++  // the radio's set-up (P22, §10.27). reg: the last regulatory event whose status says the domain is set (the firmware's domain
++  // now); regEvent: the last one as it came, a refusal included. regApplied: the accepted events the channel list sent covers.
++  RegDomain reg, regEvent;
++  uint32_t regEvents = 0, regAccepted = 0, regRefused = 0, regApplied = 0, chanListsSent = 0;
++  // The country asked for (piano-wifi-country at step 630, or level 7's linkSetCountry), the firmware's status of a refusal
++  char countryAsked[3] = {};
++  uint32_t countryState = kCountryIdle, countryStatus = 0, countryMark = 0;
++  int countryResult = kCountryNone;
++  uint64_t countryDeadline = 0, countrySentAt = 0, countryDoneAt = 0;
+   ChanList chanList;
+   uint32_t paramsSent = 0, hwModeStatus = 0, chanListChannels = 0;
+   bool hwModeSent = false, hwModeAnswered = false, chanListSent = false, chanListFromEvent = false;
+@@ -238,6 +274,7 @@
+   link.step = step;
+   link.deadline = nowMs + (step == kLinkScanning ? link.options.scanWaitMs
+                            : step == kLinkRegWait ? link.options.regWaitMs + link.options.timeoutMs
++                           : step == kLinkCountry ? link.options.countryWaitMs + link.options.timeoutMs
+                            : step == kLinkHold    ? link.options.holdMs + link.options.timeoutMs
+                                                   : link.options.timeoutMs);
+   if (link.note) link.note(link.noteCtx, step, linkStepName(step));
+@@ -327,6 +364,69 @@
+   return 1;
+ }
+ 
++// WMI_SET_CURRENT_COUNTRY for the country asked; once it is out, the firmware's next regulatory events are what answers it.
++inline int sendCountry(Link &link, uint64_t nowMs)
++{
++  const char *alpha2 = link.countryAsked;
++  const int rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
++    WmiWriter w;
++    return assocBuildSetCountry(w, at, capacity, alpha2);
++  });
++  if (rc == 1) {
++    link.countryState = kCountryWait;
++    link.countryMark = link.regEvents;
++    link.countrySentAt = nowMs;
++    link.countryDeadline = nowMs + link.options.countryWaitMs;
++  }
++  return rc;
++}
++
++// The answer to a country sent: a refusal ends the change (the firmware keeps its domain, Link::reg); an accepted event of the
++// country asked confirms it (kCountryList: its channel list goes out next); an accepted event of another country (an earlier
++// domain's, arriving late) is not the answer, and the wait goes on until its deadline.
++inline void countryCheck(Link &link, uint64_t nowMs)
++{
++  if (link.countryState != kCountryWait) return;
++  if (link.regEvents != link.countryMark) {
++    link.countryMark = link.regEvents;
++    if (link.regEvent.status != kRegStatusPass) {
++      link.countryStatus = link.regEvent.status;
++      link.countryResult = kCountryRefused;
++      link.countryState = kCountryIdle;
++      link.countryDoneAt = nowMs;
++      return;
++    }
++    if (regIsCountry(link.reg, link.countryAsked)) {
++      link.countryState = kCountryList;
++      return;
++    }
++  }
++  if (nowMs >= link.countryDeadline) {
++    link.countryResult = kCountryTimeout;
++    link.countryState = kCountryIdle;
++    link.countryDoneAt = nowMs;
++  }
++}
++
++// The channel list of the firmware's domain (Link::reg), or this driver's static one when the firmware has said none; with the
++// domain's own list the scans visit every channel it allows (P23b).
++inline void chanListFromReg(Link &link)
++{
++  link.chanListFromEvent = false;
++  if (link.reg.seen) chanListBuild(link.chanList, link.reg, link.options.with5GHz);
++  if (link.reg.seen && link.chanList.count) link.chanListFromEvent = true;
++  else chanListFallback(link.chanList, link.options.with5GHz);
++  link.chanListChannels = link.chanList.count;
++  // P23b: the scan visits every channel the firmware's own domain allows — its radar channels too, which a passive scan may
++  // listen on (the 10:40 boot missed a network the static 22 left out) — instead of the static table. Only a list that came
++  // from the regulatory event is used this way: the fallback names channels the domain may not allow.
++  if (link.chanListFromEvent && link.chanList.count) {
++    link.request.channelCount = 0;
++    for (uint32_t i = 0; i < link.chanList.count && i < sizeof link.request.channels / sizeof link.request.channels[0]; ++i)
++      link.request.channels[link.request.channelCount++] = link.chanList.entry[i].freq;
++  }
++}
++
+ // The one command outstanding, if the turn can send it. Returns true when it went out.
+ inline bool sendPending(Link &link, uint64_t nowMs)
+ {
+@@ -345,6 +445,24 @@
      rc = send(link, 0, [](uint8_t *at, uint32_t capacity) { return htcBuildSetupComplete(at, capacity); });
      if (rc == 1) enter(link, kLinkCapability, nowMs);
      break;
@@ -1285,10 +2180,32 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    case kLinkSendInit: {
      const uint32_t chains = chainMaskOf(link.caps.rfChains);
      rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
-@@ -497,6 +517,11 @@
+@@ -456,6 +574,7 @@
+     });
+     if (rc == 1) {
+       link.chanListSent = true;
++      ++link.chanListsSent;
+       link.pace = nowMs + link.options.paceMs;
+     }
+     break;
+@@ -467,6 +586,9 @@
+     });
+     if (rc == 1) enter(link, kLinkScanning, nowMs);
+     break;
++  case kLinkSendCountry:
++    rc = sendCountry(link, nowMs);
++    break;
+   case kLinkSendStopScan:
+     rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
+       WmiWriter w;
+@@ -497,6 +619,15 @@
  {
    const uint32_t pre = link.options.pre;
    link.pace = 0;
++  // The country (630) runs between the regulatory wait (622) and the channel list (623): after it the ladder goes on as after
++  // the wait, the country left out.
++  const bool pastCountry = from == kLinkCountry;
++  if (pastCountry) from = kLinkRegWait;
 +  // ath12k configures DBS first, then applies the firmware's MAC policy.
 +  if (from == kLinkHwMode && link.macConfigSeen && !link.macConfigSent) {
 +    link.pending = kLinkSendMacConfig;
@@ -1297,7 +2214,45 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    if (from < kLinkPdevParams && (pre & kPrePdevParams)) {
      enter(link, kLinkPdevParams, nowMs);
      link.pending = kLinkSendPdevParam;
-@@ -819,7 +844,16 @@
+@@ -507,20 +638,25 @@
+     link.regDeadline = nowMs + link.options.regWaitMs;
+     return;
+   }
++  // The country of piano-wifi-country, unless the firmware's domain already is that country's. Whatever its answer, the
++  // channel list below is built from the domain the firmware last confirmed.
++  if (!pastCountry && from < kLinkChanList && (pre & kPreChanList) && countryValid(link.options.country)) {
++    link.countryAsked[0] = link.options.country[0];
++    link.countryAsked[1] = link.options.country[1];
++    link.countryAsked[2] = 0;
++    if (regIsCountry(link.reg, link.countryAsked)) {
++      link.countryResult = kCountryAlready;
++    } else {
++      enter(link, kLinkCountry, nowMs);
++      link.countryState = kCountrySend;
++      link.pending = kLinkSendCountry;
++      return;
++    }
++  }
+   if (from < kLinkChanList && (pre & kPreChanList)) {
+     // The firmware's own domain when its event arrived, and the static list of WifiHw.h when it did not.
+-    if (link.reg.seen) chanListBuild(link.chanList, link.reg, link.options.with5GHz);
+-    if (link.reg.seen && link.chanList.count) link.chanListFromEvent = true;
+-    else chanListFallback(link.chanList, link.options.with5GHz);
+-    link.chanListChannels = link.chanList.count;
+-    // P23b: the scan visits every channel the firmware's own domain allows — its radar channels too, which a passive scan may
+-    // listen on (the 10:40 boot missed a network the static 22 left out) — instead of the static table. Only a list that came
+-    // from the regulatory event is used this way: the fallback names channels the domain may not allow.
+-    if (link.chanListFromEvent && link.chanList.count) {
+-      link.request.channelCount = 0;
+-      for (uint32_t i = 0; i < link.chanList.count && i < sizeof link.request.channels / sizeof link.request.channels[0]; ++i)
+-        link.request.channels[link.request.channelCount++] = link.chanList.entry[i].freq;
+-    }
++    chanListFromReg(link);
++    link.regApplied = link.regAccepted;
+     enter(link, kLinkChanList, nowMs);
+     link.pending = kLinkSendChanList;
+     return;
+@@ -819,7 +955,16 @@
      (void)scanAdd(link.scan, rx);
      return;
    }
@@ -1315,10 +2270,192 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    case kWmiEvtServiceReadyExt2:
      ++link.extEvents;
      if (id == uint32_t(kWmiEvtServiceReadyExt2)) link.ext2Seen = true;
+@@ -827,8 +972,19 @@
+   case kWmiEvtRegChanListCc:
+   case kWmiEvtRegChanListCcExt:
+     // The firmware sends its regulatory domain by itself after the initialisation: it is what the channel list is built from
+-    // (P22, §10.27). A second one replaces the first, as a domain change would.
+-    if (!regParse(link.reg, payload, payloadLength, id == uint32_t(kWmiEvtRegChanListCcExt))) ++link.badMessages;
++    // (P22, §10.27). A later one replaces it when its status says the domain is set (a country change, ours or the firmware's);
++    // one that refuses a change describes no domain the firmware is in, and only answers that change (countryCheck).
++    if (!regParse(link.regEvent, payload, payloadLength, id == uint32_t(kWmiEvtRegChanListCcExt))) {
++      ++link.badMessages;
++      return;
++    }
++    ++link.regEvents;
++    if (link.regEvent.status == kRegStatusPass) {
++      link.reg = link.regEvent;
++      ++link.regAccepted;
++    } else {
++      ++link.regRefused;
++    }
+     return;
+   case kWmiEvtPdevSetHwModeResp: {
+     link.hwModeAnswered = true;
+@@ -952,6 +1108,58 @@
+   return rc;
+ }
+ 
++// Level 7's share of the ladder, each hand-off turn: a country asked (linkSetCountry) goes out and its answer is read;
++// and whenever the firmware has set a domain whose channel list it does not have yet — the country asked, or one it changed
++// to by itself, or an answer that came after its wait — that list goes out, and the scans' channels follow it. A change is
++// confirmed (kCountrySet) only once its list is out.
++inline void handOffTurn(Link &link, uint64_t nowMs)
++{
++  using namespace linkdetail;
++  if (link.countryState == kCountrySend && sendCountry(link, nowMs) < 0) return;   // a refused send stopped the link
++  countryCheck(link, nowMs);
++  const bool lists = (link.options.pre & kPreChanList) != 0;
++  if (lists && link.regAccepted != link.regApplied) {
++    const uint32_t accepted = link.regAccepted;
++    chanListFromReg(link);
++    const ChanList *list = &link.chanList;
++    const int rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
++      WmiWriter w;
++      return assocBuildChanList(w, at, capacity, *list, false);
++    });
++    if (rc < 0) return;
++    if (rc == 1) {
++      link.regApplied = accepted;
++      link.chanListSent = true;
++      ++link.chanListsSent;
++    }
++  }
++  if (link.countryState == kCountryList && (!lists || link.regApplied == link.regAccepted)) {
++    link.countryResult = kCountrySet;
++    link.countryState = kCountryIdle;
++    link.countryDoneAt = nowMs;
++  }
++}
++
++// A country change at level 7: taken only on the hand-off and when no other change runs. Returns false when not taken;
++// a country that already is the firmware's domain is done at once (kCountryAlready). The result is Link::countryResult.
++inline bool linkSetCountry(Link &link, const char *alpha2, uint64_t nowMs)
++{
++  if (link.step != kLinkHandOff || !countryValid(alpha2) || link.countryState != kCountryIdle) return false;
++  link.countryAsked[0] = alpha2[0];
++  link.countryAsked[1] = alpha2[1];
++  link.countryAsked[2] = 0;
++  link.countryResult = kCountryNone;
++  link.countryStatus = 0;
++  link.countrySentAt = link.countryDoneAt = 0;
++  if (regIsCountry(link.reg, alpha2)) {
++    link.countryResult = kCountryAlready;
++    link.countryDoneAt = nowMs;
++    return true;
++  }
++  link.countryState = kCountrySend;   // the next hand-off turn sends it
++  return true;
++}
++
+ // One turn of the ladder: the copy engine's events, the buffers given back, the one command outstanding if it can go out, the
+ // steps that move by themselves (the scan after its settle time, the teardown), then the step's deadline. Returns the step.
+ inline int linkRun(Link &link, uint64_t nowMs)
+@@ -959,7 +1167,10 @@
+   using namespace linkdetail;
+   if (!link.ce || link.step == kLinkDone || link.step == kLinkStopped) return link.step;
+   linkPump(link, nowMs);
+-  if (link.step == kLinkHandOff) return link.step;   // level 7's: the transport only
++  if (link.step == kLinkHandOff) {   // level 7's: the transport, and a country change or a new domain's channel list
++    handOffTurn(link, nowMs);
++    return link.step;
++  }
+   if (link.step == kLinkDone || link.step == kLinkStopped) return link.step;
+   if (link.pending != kLinkSendNothing) {
+     sendPending(link, nowMs);
+@@ -1020,6 +1231,18 @@
+     sendPending(link, nowMs);
+     return link.step;
+   }
++  // The firmware's answer to the country, or its wait running out; the channel list follows either way.
++  if (link.step == kLinkCountry && link.pending == kLinkSendNothing) {
++    countryCheck(link, nowMs);
++    if (link.countryState == kCountryList) link.countryResult = kCountrySet;   // the list is the next step
++    if (link.countryResult != kCountryNone) {
++      link.countryState = kCountryIdle;
++      if (!link.countryDoneAt) link.countryDoneAt = nowMs;
++      afterPre(link, kLinkCountry, nowMs);
++      sendPending(link, nowMs);
++    }
++    return link.step;
++  }
+   // The scan follows the virtual device once the settle time has passed — or, with piano-wifi-l6pre bit 6, the level holds
+   // there instead, so that a firmware death after the virtual device cannot be blamed on the scan.
+   if (link.step == kLinkVdev && link.pending == kLinkSendNothing && link.settle && nowMs >= link.settle) {
 diff -ruN a/package/PianoWifi/WifiSta.h b/package/PianoWifi/WifiSta.h
 --- a/package/PianoWifi/WifiSta.h
 +++ b/package/PianoWifi/WifiSta.h
-@@ -939,6 +939,13 @@
+@@ -211,7 +211,7 @@
+ 
+ struct StaChoice {
+   bool found = false;
+-  uint32_t index = 0, candidates = 0, excludedRadar = 0;
++  uint32_t index = 0, candidates = 0, excludedRadar = 0, excludedDomain = 0;
+   uint32_t freq = 0, channel = 0;
+   int32_t rssi = 0;
+   bool band5 = false, passive = false, radar = false;
+@@ -334,7 +334,8 @@
+ }
+ 
+ // The band, the channel and its regulatory facts of a frequency.
+-inline void channelFacts(const Sta &s, StaChoice &c)
++// Returns false for a channel the firmware's domain does not allow (a country's law, never transmitted on).
++inline bool channelFacts(const Sta &s, StaChoice &c)
+ {
+   c.band5 = c.freq >= 4900;
+   c.channel = c.band5 ? (c.freq - 5000) / 5 : (c.freq == 2484 ? 14u : (c.freq - 2407) / 5);
+@@ -343,16 +344,16 @@
+   c.powerDbm = 20;
+   if (s.env.reg && s.env.reg->seen) {
+     RegChannel rc;
+-    if (regChannel(*s.env.reg, c.freq, rc) && rc.allowed) {
+-      c.passive = rc.passive;
+-      c.radar = rc.radar;
+-      c.powerDbm = rc.powerDbm > 0 ? rc.powerDbm : 20;
+-      return;
+-    }
++    if (!regChannel(*s.env.reg, c.freq, rc) || !rc.allowed) return false;
++    c.passive = rc.passive;
++    c.radar = rc.radar;
++    c.powerDbm = rc.powerDbm > 0 ? rc.powerDbm : 20;
++    return true;
+   }
+   // no regulatory word on it: the 5 GHz radar range is treated as a radar channel, as the fallback channel list does
+   c.radar = c.band5 && c.freq >= 5260 && c.freq <= 5700;
+   c.passive = c.radar;
++  return true;
+ }
+ 
+ // The class a candidate is tried in (StaClass): a 5 GHz one weaker than minRssi5 goes after the 2.4 GHz ones.
+@@ -371,6 +372,7 @@
+ inline uint32_t chooseAll(const Sta &s, StaChoice *out, uint32_t capacity, uint32_t &total, uint32_t &radar, uint32_t &hidden)
+ {
+   total = radar = hidden = 0;
++  uint32_t outside = 0;
+   if (!s.env.scan || !out || !capacity) return 0;
+   const ScanList &list = *s.env.scan;
+   uint32_t kept = 0;
+@@ -392,7 +394,10 @@
+     c.freq = e.freq;
+     c.rssi = e.rssi;
+     c.net = e;
+-    channelFacts(s, c);
++    if (!channelFacts(s, c)) {
++      ++outside;
++      continue;
++    }
+     if (c.radar && !(s.options.flags & kStaFlagRadarOk)) {
+       ++radar;
+       continue;
+@@ -416,6 +421,7 @@
+   for (uint32_t i = 0; i < kept; ++i) {
+     out[i].candidates = total;
+     out[i].excludedRadar = radar;
++    out[i].excludedDomain = outside;
+   }
+   return kept;
+ }
+@@ -939,6 +945,13 @@
      }
      if ((a.kind == kDot11AnsDeauth || a.kind == kDot11AnsDisassoc) && (a.toUs || a.broadcast)) {
        ++s.mgmtOurs;
