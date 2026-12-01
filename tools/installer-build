@@ -163,7 +163,7 @@ def main():
     for pin in [*lock['deb'], build['PIN']['linux_boot']]:
         build['stage_file'](pin, args.inputs.resolve(), work / 'inputs' / pin['filename'])
     shutil.copyfile(args.linux_image, work / 'Image')
-    runpy.run_path(str(REPO / 'tools/boot-seal-coexist.py'))['avb_tool'](args.inputs.resolve(), work, build['stage_file'])
+    runpy.run_path(str(REPO / 'tools/boot-seal-coexist.py'))['avb_tool'](work)
     (work / 'options.json').write_text(json.dumps({'session_seconds': args.session_seconds}))
     linux = runpy.run_path(str(REPO / 'tools/boot-build-linux.py'))
     image = linux['toolchain'](args.inputs.resolve(), work)

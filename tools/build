@@ -587,13 +587,10 @@ def update_kernel(output, inputs):
 
 
 def container_image(inputs, directory):
-    pin = PIN['container']
-    tag = pin['image']
+    tag = PIN['container']['image']
     if subprocess.run(['docker', 'image', 'inspect', tag], stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
-        recipe = directory / 'Dockerfile'
-        stage_file(pin, inputs, recipe)
-        with recipe.open('rb') as stream:
+        with (REPO / 'tools/build-support/Dockerfile').open('rb') as stream:
             run('docker', 'build', '--platform', 'linux/amd64', '-t', tag, '-', stdin=stream)
     return tag
 
@@ -1264,7 +1261,7 @@ def main():
 
     downloads = output / 'downloads'
     downloads.mkdir()
-    for name in ('cltools', 'kdk', 'kdk_headers', 'parser'):
+    for name in ('cltools', 'kdk'):
         pin = PIN[name]
         stage_file(pin, inputs, downloads / pin['filename'])
 

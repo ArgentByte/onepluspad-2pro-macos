@@ -3,10 +3,9 @@
 url = "https://github.com/Droid-VM/macOS-DroidVM.git"
 commit = "854aac22da246ae8ddacf253e19ad9b04c37d2dd"
 
+# The local tag of tools/build-support/Dockerfile: its suffix is the first 16 hex digits
+# of the file's SHA-256, so a changed recipe builds a new image. Change both together.
 [container]
-url = "https://raw.githubusercontent.com/yzddMr6/GunyahVM/a90a5b4c23aebd424a610b21885f22680b2b2695/third_party/macos/kit/Dockerfile"
-sha256 = "3c36c87a07262734e989879417321c0faf7736f8a1ae34fc5ee3ac20428fc0fd"
-filename = "Dockerfile"
 image = "gunyahvm-macos-kit-build:3c36c87a07262734"
 
 [cltools]
@@ -20,16 +19,6 @@ runtime_sha256 = "1260c6dccc23da20a68fcd3991f74e968e00063837900b1b5bb30a0092ad14
 url = "https://download.developer.apple.com/Developer_Tools/Kernel_Debug_Kit_26.5.2_build_25F84/Kernel_Debug_Kit_26.5.2_build_25F84.dmg"
 filename = "Kernel_Debug_Kit_26.5.2_build_25F84.dmg"
 sha256 = "faef4393becf65c88a2791770904909babf1826d23d2ea478bf878a6417851ab"
-
-[kdk_headers]
-url = "https://raw.githubusercontent.com/none24smu/UniXNU/42adb3b4a15b494cad71908c6a91b6347afebf37/scripts/kdk-headers.py"
-filename = "kdk-headers.py"
-sha256 = "8103a6210ccdc2bda4e7144766be77c78ae68dd389074dab559583e8c60fafe8"
-
-[parser]
-url = "https://files.pythonhosted.org/packages/b5/29/c8212e5b3f7e0f164b425e19f0b58780751d744773805dc35c5b16487a30/openstep_parser-2.0.3-py3-none-any.whl"
-filename = "openstep_parser-2.0.3-py3-none-any.whl"
-sha256 = "f219954501e92ced2d3589781201786a930e9a8738128f193b4a425bbee517be"
 
 [sdk]
 url = "https://developer.apple.com/download/all/?q=Xcode%2026.5"

@@ -125,10 +125,11 @@ Native build inputs
   and invokes its Linux XNU build tools, platform patches and fileset linker
   in the external build directory. That revision has no top-level licence
   file; its files are used in the external build directory and are not
-  redistributed. The GunyahVM
-  container recipe (GPL-2.0-only) is fetched by digest, from
-  a90a5b4c23aebd424a610b21885f22680b2b2695.
-  These upstream trees and container images are external inputs.
+  redistributed. tools/build-support/Dockerfile, the compiler container
+  recipe (GPL-2.0-only, yzddMr6), is third_party/macos/kit/Dockerfile of
+  yzddMr6/GunyahVM a90a5b4c23aebd424a610b21885f22680b2b2695, unchanged.
+  The upstream trees and the container images built from them are external
+  inputs.
 
   boot/darwin/DarwinBoot holds Entry.S, BootArgs.h, WindowSize.h and
   DarwinBoot.c of DarwinBootPkg/Driver at UniXNU/DarwinBoot
@@ -136,14 +137,17 @@ Native build inputs
   Copyright (c) 2026, DarwinBoot contributors). tools/boot-stage-darwin.py
   stages the first three and the MH_FILESET readers of DarwinBoot.c into the
   board's DarwinRam driver.
-  scripts/kdk-headers.py from UniXNU (none24smu),
-  42adb3b4a15b494cad71908c6a91b6347afebf37 (BSD-2-Clause-Patent, the
-  repository licence), extracts the headers XNU needs from the Kernel Debug
-  Kit. The builder's Linux toolchain setup uses the pinned openstep_parser
-  2.0.3 wheel (MIT, Ignacio Calderon). Ubuntu device-tree-compiler and
-  libfdt1 1.7.0-2build1 (GPL-2.0-or-later; libfdt GPL-2.0-or-later OR
-  BSD-2-Clause) supply the device tree tools for the boot image.
-  pins/kernel-build.lock.toml records these inputs.
+  tools/build-support/kdk-headers.py is scripts/kdk-headers.py of
+  none24smu/UniXNU 42adb3b4a15b494cad71908c6a91b6347afebf37, unchanged
+  (BSD-2-Clause-Patent, the repository licence; Copyright (c) 2026, UniXNU
+  contributors). It extracts the headers XNU needs from the Kernel Debug
+  Kit. The builder's Linux toolchain setup installs
+  tools/build-support/openstep_parser-2.0.3-py3-none-any.whl, the PyPI
+  release of openstep_parser 2.0.3 by Ignacio Calderon, unchanged; its
+  metadata declares MIT and the LICENSE it carries is BSD-2-Clause.
+  Ubuntu device-tree-compiler and libfdt1 1.7.0-2build1 (GPL-2.0-or-later;
+  libfdt GPL-2.0-or-later OR BSD-2-Clause) supply the device tree tools for
+  the boot image; pins/kernel-build.lock.toml records them.
 
   UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
   drivers/soc/usb/patches/erhai-usb.patch (BSD-2-Clause-Patent) adapts the
@@ -523,14 +527,14 @@ Disk image tools
   throwaway KVM guest that boots the pinned Ubuntu
   linux-image-6.14.0-29-generic and its headers packages; the packages keep
   their copyright files. tools/boot-seal-coexist.py uses
-  avbtool.py from AOSP platform/external/avb
-  c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb (MIT, The Android Open Source
-  Project), pinned in pins/boot-select.lock.toml. The boot selector
+  tools/build-support/avbtool.py, avbtool.py of AOSP platform/external/avb
+  c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb, unchanged (MIT, The Android
+  Open Source Project). The boot selector
   interoperates with erhai-switch from yzddmr6/onepluspad-2pro-mainline
   7b862f9066dbc53f8646e7513188c7adb4400280 (switch/erhai-switch and
   switch/erhai-switch-install-ubuntu-images GPL-2.0-only,
-  switch/switch-common.sh MIT), which runs on Ubuntu. None of these tools is
-  included in this repository.
+  switch/switch-common.sh MIT), which runs on Ubuntu. Apart from avbtool.py,
+  none of these tools is included in this repository.
 
 Apple inputs (never included)
   The build reads Apple files that each user obtains from Apple under
