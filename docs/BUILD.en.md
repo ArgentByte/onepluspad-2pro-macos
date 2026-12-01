@@ -211,7 +211,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ### Internal speaker and ADSP firmware
 
-`ErhaiAdsp` loads the split ADSP and DTB images read-only from the tablet's own stock `modem_a` partition at boot through `NativeUfs` (falling back to `modem_b`), so the build packages no ADSP firmware. The amplifier profile is compiled into the audio driver; nothing else is installed. The WCD9390 microphones expose 48 kHz stereo input through the standard system audio interface, with board routing from `board.toml` and no additional firmware extraction. [Audio input manifest](../pins/audio.lock.toml), [microphone source manifest](../pins/audio-input.lock.toml)
+`ErhaiAdsp` loads the split ADSP and DTB images read-only from the tablet's own stock `modem_a` partition at boot through `NativeUfs` (falling back to `modem_b`), so the build packages no ADSP firmware. The amplifier profile is compiled into the audio driver; nothing else is installed. The WCD9390 microphones expose 48 kHz stereo input through the standard system audio interface, with board routing from `board.toml` and no additional firmware extraction. [Audio input manifest](../pins/audio.lock.toml); the microphone sources are listed in [NOTICE](../NOTICE)
 
 ## Bluetooth and suspend-to-idle (WCN7860 / `s2idle`)
 
@@ -235,7 +235,7 @@ Desktop builds enable four additional native subsystems by default (when `boot-a
 
 ## Backlight calibration
 
-The paired Erhai KTZ8868 controllers use the bundled C.34 model luminance table and matching factory register map. The build generates their mapping and enables system brightness and display power control without extracting files from the user's device. Nits are factory calibration values across all 2048 levels; absolute luminance varies between panels. Sources and digests are in `pins/backlight.lock.toml`.
+The paired Erhai KTZ8868 controllers use the bundled C.34 model luminance table and matching factory register map. The build generates their mapping and enables system brightness and display power control without extracting files from the user's device. Nits are factory calibration values across all 2048 levels; absolute luminance varies between panels. The sources are in the `.license` files under `drivers/board/erhai/backlight/vendor/` and in [NOTICE](../NOTICE).
 
 ## Keyboard cover
 

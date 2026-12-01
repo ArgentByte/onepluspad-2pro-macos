@@ -232,6 +232,9 @@ Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
 BSD-2-Clause-Patent
   boot/select/Entry.S and Selector.ld adapt uefi/handoff/bootselect/Entry.S
   and BootSelect.ld for a retained pmsg request and direct Linux/UEFI branches.
+  The request follows fs/pstore/pmsg.c, ram.c and ram_core.c and the
+  ramoops node of arch/arm64/boot/dts/qcom/sm8750-erhai.dts in
+  yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
   firmware/ufs-loader fetches the pinned PianoUfsDmaLayout and PianoGpt
   source files into the external firmware build directory. The local reader
   supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.
@@ -276,7 +279,9 @@ OnePlus stock firmware and configuration
   LicenseRef-OnePlus-C34-Stock. The byte-identical linux-firmware GMU image
   is also distributed under LICENSE.qcom, accompanied by NOTICE.qcom.
   Both upstream texts are included in firmware/vendor/erhai/, from
-  kernel-firmware/linux-firmware 16a7a3f83c2f83239b0395faac8da4acbbbb0ffe.
+  LICENSES/ of kernel-firmware/linux-firmware
+  16a7a3f83c2f83239b0395faac8da4acbbbb0ffe, which carries the GMU image as
+  qcom/gen80000_gmu.bin.
   The update package OPD2413_11.C.34_1340_202607031844 is pinned as [stock]
   in pins/firmware.lock.toml. LICENSES/LicenseRef-OnePlus-C34-Stock.txt
   states the source partitions, the redistribution status and how a rights
@@ -287,9 +292,12 @@ Discontiguous physical memory
   UniXNU/UniXNU, 8542980d02b4d2cc5c32ee3542de1760b2562aac, contributed
   by rponeawa under BSD-2-Clause-Patent, with XNU sources under APSL-2.0.
   The kernel series rebases window-memory-excluded-ranges,
-  memwired-booter-size-accounting and window-outside-memory-adoption;
-  the following two imports preserve upstream per-page refusal and range
-  capacity fixes. pins/memory.lock.toml records the originals. Local
+  memwired-booter-size-accounting and window-outside-memory-adoption from
+  profiles/os/macos-27.3-26C5035r/patches/xnu-12377/ at that revision;
+  the following two imports preserve the upstream per-page refusal and range
+  capacity fixes of UniXNU/UniXNU commits
+  0a78e874bd41308621b15c78d1adb6ba9c0213bd and
+  0282fdd9322527e8ceb39e68151504b3a59a8e47. Local
   changes implement DDR-bank classification, aperture bounds, exact
   fault recovery and a VM allocation write/read diagnostic. The staged
   ADT generator accepts multiple physical DDR banks.
@@ -301,12 +309,13 @@ UniXNU-xiaomipad8pro (Leo Zhang), revision 3365412ecd7bfe63fd7a7c83e309a25c8bec6
   local register configuration and an audio-specific runtime IOVA mapping.
   The six-amp graph follows packaging/audio/OnePlus-Pad-2-Pro.m4 from
   yzddmr6/onepluspad-2pro-mainline 7b862f9066dbc53f8646e7513188c7adb4400280
-  (BSD-3-Clause), recorded in pins/audio.lock.toml.
+  (BSD-3-Clause).
 
 Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   drivers/soc/audio/AwRegisters.h retains Awinic's register definitions
-  from sound/soc/codecs/aw88261.h. Aw88261.cpp adapts its calibration
-  and amplifier power sequencing to the board's stock ACF profiles.
+  from sound/soc/codecs/aw88261.h. Aw88261.cpp adapts the calibration and
+  amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
+  stock ACF profiles.
   Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
 
 OnePlus Pad 2 Pro stock C.34 model audio firmware
@@ -321,14 +330,21 @@ Native battery and USB-C contract reporting
   lenzhang/UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent,
   3365412ecd7bfe63fd7a7c83e309a25c8bec6119, provides the IOPMPowerSource
   publication pattern (PianoBattery.cpp) and the ChargeContract.h UCSI codec.
-  pins/power.lock.toml records the upstream sources and file digests.
+  pins/power.lock.toml records the digests of the two publisher files the
+  build stages from that revision.
 
 Erhai panel backlight
   The software I2C transport, the NativeGopDisplay brightness notification and
   the CoreBrightness property schema are adapted from Leo Zhang's PianoBacklight
-  and NativeGopDisplay (BSD-2-Clause-Patent). pins/backlight.lock.toml records
-  the revisions. The KTZ8868 register protocol follows linux-sm8750 and the
-  OnePlus driver for this panel. The bundled C.34 panel brightness calibration
+  and NativeGopDisplay (BSD-2-Clause-Patent): package/PianoBacklight
+  (PianoBacklight.cpp, NativeBrightness.h, BitI2c.h) and
+  package/NativeGopDisplay/NativeGopDisplay.cpp of lenzhang/UniXNU-xiaomipad8pro
+  3365412ecd7bfe63fd7a7c83e309a25c8bec6119, on the GOP display of
+  2438556c77c90c22c7b76e57eb8b40c44b35f1af. The KTZ8868 register protocol
+  follows drivers/video/backlight/ktz8866.c and the backlight nodes of
+  sm8750-erhai.dts and sm8750.dtsi in yzddmr6/linux-sm8750
+  658c139dd9f3f51acd019545febb65f7a7956be2, and the OnePlus driver for this
+  panel. The bundled C.34 panel brightness calibration
   retains its original vendor terms. The OnePlus register table comes from the
   corresponding GPL-2.0-only display driver. Its source and the unmodified
   factory XML have per-file license and provenance records.
@@ -338,19 +354,28 @@ USB Ethernet transmit flow control
   UniXNU-xiaomipad8pro (Leo Zhang), revision 9ee6020c9d1b36b39664c0a4ed61d5bb787f5a3a,
   BSD-2-Clause-Patent. drivers/soc/usb/patches/usb-output-queue.patch imports the
   transmit queue, link lifecycle and host model from package/PianoDwc3 at this
-  revision onto the existing USB driver. See pins/usb-network.lock.toml.
+  revision onto the existing USB driver: Ncm.h, PianoDwc3.cpp,
+  PianoUsbNet.cpp, UsbNet.h and tests/ncm_host.cpp, as that commit changes
+  them on 2438556c77c90c22c7b76e57eb8b40c44b35f1af.
 
 Erhai keyboard cover
   The frame codec, GPIO power and half-duplex direction, attach and heartbeat
   handling, key mappings and touch contact formats follow the GPL-2.0-only
-  oneplus-pogo-keyboard.c in linux-sm8750. The GENI SE-DMA UART follows qcom_geni_serial.c and
-  qcom-geni-se.c in the same Linux tree. The clock/line setup, stage-1 context
-  programmer and HID interface reuse Leo Zhang's PianoBluetooth, PianoWifi and
-  PianoKeyboard (BSD-2-Clause-Patent). The touchpad switch (the sync and
-  heartbeat state byte, general report 0x0c, command 0x11) follows the vendor
-  pogo_keyboard driver in OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8750
-  cc463675855afb8702a263f415330a240f5cd919 (GPL). pins/keyboard.lock.toml lists all source
-  revisions, original paths and digests.
+  drivers/input/keyboard/oneplus-pogo-keyboard.c in yzddmr6/linux-sm8750
+  658c139dd9f3f51acd019545febb65f7a7956be2, with drivers/clk/qcom/gcc-sm8750.c
+  and the board nodes of sm8750-erhai.dts and sm8750.dtsi. The GENI SE-DMA UART
+  follows drivers/tty/serial/qcom_geni_serial.c, drivers/soc/qcom/qcom-geni-se.c
+  and include/linux/soc/qcom/geni-se.h in the same Linux tree. The clock/line
+  setup, stage-1 context programmer and HID interface reuse Leo Zhang's
+  PianoBluetooth (GeniUart.h, BtBringup.h) and PianoKeyboard (HidDescriptors.h,
+  PianoKeyboard.cpp) at UniXNU-xiaomipad8pro
+  3365412ecd7bfe63fd7a7c83e309a25c8bec6119 (BSD-2-Clause-Patent); the build
+  reads PianoWifi's WifiSmmuWindow.h and WifiHw.h from the native driver
+  revision, with their digests in pins/keyboard.lock.toml. The touchpad switch
+  (the sync and heartbeat state byte, general report 0x0c, command 0x11)
+  follows vendor/oplus/kernel/device_info/pogo_keyboard/pogo_keyboard_core.c
+  and owb.h in OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8750
+  cc463675855afb8702a263f415330a240f5cd919 (GPL).
 
 Erhai built-in microphone
   The Qualcomm SoundWire command packing, readback and enumeration in
@@ -358,9 +383,16 @@ Erhai built-in microphone
   revision c8f92b208068eeaa4cd2b0f592671f04ee70076e. Wcd9390.cpp adapts the
   analog capture events of Linux sound/soc/codecs/wcd939x.c and wcd939x.h
   (The Linux Foundation, Qualcomm Innovation Center and Linaro), GPL-2.0-only.
-  The board routes and gains follow the OnePlus Pad 2 Pro Linux topology and
-  UCM files, BSD-3-Clause. Register and routing source revisions and hashes
-  are recorded in pins/audio-input.lock.toml. The native AudioReach transport
+  The SoundWire sources are package/AudioProbe.cpp and
+  package/ShengAudioReach.c. The Linux references are drivers/soundwire/qcom.c
+  and stream.c, sound/soc/codecs/wcd939x.c, wcd939x.h, wcd939x-sdw.c,
+  wcd-common.c and lpass-{tx,rx,va}-macro.c,
+  drivers/pinctrl/qcom/pinctrl-sm8650-lpass-lpi.c, sm8750-erhai.dts and
+  sm8750.dtsi in yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
+  The board routes and gains follow packaging/audio/OnePlus-Pad-2-Pro.m4 and
+  packaging/erhai-audio/tree/usr/share/alsa/ucm2/Qualcomm/sm8750/OnePlus-Pad-2-Pro/HiFi.conf
+  in yzddmr6/onepluspad-2pro-mainline
+  7b862f9066dbc53f8646e7513188c7adb4400280, BSD-3-Clause. The native AudioReach transport
   and input frontend come from the audio source named in pins/audio.lock.toml.
 
 Erhai physical buttons (PianoInput)
@@ -413,7 +445,11 @@ Native peripheral and display integration:
 - https://github.com/yzddmr6/linux-sm8750,
   658c139dd9f3f51acd019545febb65f7a7956be2 and
   91cf63eb6f80c6dec942f7bdc95cb6b031677387, GPL-2.0-only:
-  drivers/soc/dp/Wcd9390.h and qmp-sm8750-dp.tbl;
+  drivers/soc/dp/Wcd9390.h and qmp-sm8750-dp.tbl (from
+  drivers/phy/qualcomm/phy-qcom-qmp-combo.c, phy-qcom-qmp-dp-phy.h,
+  phy-qcom-qmp-dp-phy-v6.h, phy-qcom-qmp-qserdes-com-v6.h,
+  phy-qcom-qmp-qserdes-txrx-v6.h and phy-qcom-qmp-qserdes-txrx-v8.h, and the
+  DisplayPort nodes of sm8750-erhai.dts and sm8750.dtsi);
   drivers/soc/camera/SmartSens.h and SmartSensTables.h,
   adapted sc1300cs.c/sc820cs.c register sequences with the original
   MediaTek gain encoding attribution retained in the source files. The gain
@@ -453,9 +489,10 @@ Standalone host installer and RAM environment
   workflow in tools/installer/main.py follows tools/install.py; boot/installer/init
   adapts initramfs/init and initramfs/usb-acm. These adaptations are GPL-2.0-only;
   the standalone transport, sparse encoder and packaging helpers are original
-  BSD-2-Clause-Patent code. See pins/installer.lock.toml for exact source files.
+  BSD-2-Clause-Patent code.
   The generated RAM image includes unmodified Ubuntu arm64 BusyBox, GPT fdisk
-  and their runtime libraries, downloaded from the URLs and hashes in that lock.
+  and their runtime libraries, downloaded from the URLs and hashes in
+  pins/installer.lock.toml.
   It preserves each distribution package's copyright/license notices under
   usr/share/doc. Binaries are generated build outputs, not source-tree files.
   It also carries the unmodified socinfo.ko (GPL-2.0-only) of the pinned Linux
@@ -483,7 +520,8 @@ Disk image and OTA tools
   c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb (MIT, The Android Open Source
   Project), pinned in pins/boot-select.lock.toml. The boot selector
   interoperates with erhai-switch from yzddmr6/onepluspad-2pro-mainline
-  7b862f9066dbc53f8646e7513188c7adb4400280 (switch/erhai-switch GPL-2.0-only,
+  7b862f9066dbc53f8646e7513188c7adb4400280 (switch/erhai-switch and
+  switch/erhai-switch-install-ubuntu-images GPL-2.0-only,
   switch/switch-common.sh MIT), which runs on Ubuntu. None of these tools is
   included in this repository.
 

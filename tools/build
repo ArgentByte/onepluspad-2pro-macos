@@ -161,8 +161,7 @@ def usb_version():
         if path.suffix in ('.patch', '.json', '.py'):
             state.update(path.name.encode() + path.read_bytes())
     state.update(audio_tools()['compiler_inputs']())
-    for relative in ('drivers/soc/usb/patches/erhai-usb.patch', 'drivers/soc/usb/patches/usb-output-queue.patch',
-                     'pins/usb-network.lock.toml'):
+    for relative in ('drivers/soc/usb/patches/erhai-usb.patch', 'drivers/soc/usb/patches/usb-output-queue.patch'):
         state.update((REPO / relative).read_bytes())
     return state.hexdigest()
 
@@ -201,7 +200,7 @@ def backlight_version():
     adapter = REPO / 'drivers/soc/display/dpu'
     files += [adapter / n for n in ('board-header.py', 'PianoDpu.json', 'erhai-dpu.patch')]
     files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml', REPO / 'pins/kernel.lock.toml']
-    for path in [REPO / 'pins/backlight.lock.toml', REPO / 'drivers/soc/display/gop-brightness.patch',
+    for path in [REPO / 'drivers/soc/display/gop-brightness.patch',
                  REPO / 'drivers/soc/display/display-smoothness.patch',
                  REPO / 'tools/build-support/drivers.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')

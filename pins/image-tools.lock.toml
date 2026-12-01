@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 
-[unixnu-data-seed]
-git = "https://github.com/UniXNU/UniXNU.git"
-commit = "8542980d02b4d2cc5c32ee3542de1760b2562aac"
-
 [native-desktop-recipe]
 git = "https://github.com/lenzhang/UniXNU-xiaomipad8pro.git"
 commit = "2438556c77c90c22c7b76e57eb8b40c44b35f1af"
