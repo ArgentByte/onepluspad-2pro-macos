@@ -919,7 +919,39 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
           c.passive ? ", passive" : "", c.radar ? ", radar" : "", int(c.rssi));
      if (c.net.offChannel)
        note("level 7: its frames were heard while the radio was on %u MHz: the channel the network names (%u) is the one joined",
-@@ -4128,6 +4287,45 @@
+@@ -4026,6 +4185,31 @@
+ bool gNetAttached, gNetToldUp, gNetToldAny;
+ NetQueue gTxQueue;       // frames of en0 and EAPOL frames of the port, for the ladder's thread to send
+ uint32_t gNetSendDown, gNetSendFull, gNetSendSize, gNetSendOk;   // piano_wifi_net_send's answers (atomics)
++
++// The two large lists live in allocations of their own, made once at the start and kept for the kext's life: the scan list's
++// entries (WifiWmi.h ScanList) and the transmit queue's slots (WifiNet.h NetQueue). In the static data they were most of this
++// kext's, and a native kext's static data has to fit into the gaps the kernel collection's own __DATA leaves, which every
++// native kext shares. A refused allocation is tried again at half the size; the sizes taken are logged.
++template <class T>
++T *allocateHalving(uint32_t want, uint32_t &got)
++{
++  for (got = want; got; got /= 2) {
++    T *items = static_cast<T *>(IOMallocZeroData(sizeof(T) * size_t(got)));
++    if (!items) continue;
++    for (uint32_t i = 0; i < got; ++i) ::new (static_cast<void *>(items + i)) T();
++    return items;
++  }
++  return nullptr;
++}
++
++void allocateLists()
++{
++  if (!gLink.scan.entries) gLink.scan.entries = allocateHalving<ScanEntry>(kScanEntriesMax, gLink.scan.capacity);
++  if (!gTxQueue.slot) gTxQueue.slot = allocateHalving<NetFrame>(kNetQueueSlots, gTxQueue.slots);
++  note("start: the scan list keeps up to %u network(s) (of %u), the transmit queue %u frame(s) (of %u)%s", gLink.scan.capacity,
++       kScanEntriesMax, gTxQueue.slots, kNetQueueSlots,
++       gLink.scan.capacity < kScanEntriesMax || gTxQueue.slots < kNetQueueSlots ? ": an allocation was refused" : "");
++}
+ // The association as the other threads may read it (under gNetLock): what EAPOL_TX's frame needs and what a request must name.
+ struct NetLink {
+   uint32_t state = PIANO_WIFI_8021X_STATE_IDLE, generation = 0;
+@@ -4128,6 +4312,45 @@
    out->cipher = gSta.rsn ? (gSta.pairwise ? uint8_t(gSta.pairwise) : 4) : 0;
    return 0;
  }
@@ -965,7 +997,25 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  // Boot 10q: the station's power save (wanted: the boot argument, then the sysctl; applied: what the firmware was told for the
  // association of `generation`), the firmware's device counters (the last answer) and the rates over a status interval.
  volatile uint32_t gPsWanted;
-@@ -5501,7 +5699,9 @@
+@@ -5437,7 +5660,7 @@
+   if (gWin[kWinTlmm].va) safeOff(gHw, power, opt);
+   const bool held = gChipHeld;
+   if (held) chipPut();
+-  renew(gLink);
++  linkReset(gLink);
+   gLinkRunning = false;
+   note("restart: the radio is powered down (WLAN_EN low, PERST# asserted%s)",
+        held ? "; the PCIe NoC's vote and the rails' owner bit given back" : "");
+@@ -5475,7 +5698,7 @@
+   gHttPlanned = false;
+   renew(gDp);
+   gDpPlanned = false;
+-  renew(gLink);
++  linkReset(gLink);
+   gLinkRunning = false;
+   renew(gSta);
+   for (StaDma &f : gStaFrames) renew(f);
+@@ -5501,7 +5724,9 @@
  
  // The rejoin's back-off: the transport and the data path kept running (their turns) until it ends, a stop is asked for, the
  // link stops or the chip dies. Not inlined into level7, whose frame stays small (the ladder's 16 KiB stack).
@@ -976,7 +1026,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  {
    const uint64_t until = nowMs() + waitMs;
    while (nowMs() < until) {
-@@ -5513,6 +5713,7 @@
+@@ -5513,6 +5738,7 @@
      if (!gUserControl.allowed(gUserControl.read())) return nullptr;
      linkRun(gLink, now);
      if (gLink.step == kLinkStopped) return linkErrorName(gLink.error);
@@ -984,7 +1034,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (gArgs.level >= 8) level8Turn(now);
      if (mhiHealth(gMhiIo, gBoot.bhi).dead()) {
        gChipDead = true;
-@@ -5551,6 +5752,51 @@
+@@ -5551,6 +5777,51 @@
    gBgScanNext = 0;
  }
  
@@ -1036,7 +1086,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  int level7(IOService *owner)
  {
    using namespace stadetail;
-@@ -5620,6 +5866,10 @@
+@@ -5620,6 +5891,10 @@
    gSta.note = staNote;
    gSta.report = staReport;
    gSta.ctx = nullptr;
@@ -1047,7 +1097,16 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    const uint64_t started = nowMs();
    if (gArgs.level >= 8) level8Begin(started);
    // The rejoin (level 8, piano-wifi-rejoin): one join per pass of this loop; after an association ends, the next pass waits
-@@ -5667,6 +5917,7 @@
+@@ -5640,7 +5915,7 @@
+   gBgScanIdle = gBgSuspectSet = false;
+   gBgScanQuickUntil = 0;
+   if (!gPass.level7At) gPass.level7At = nowMs();
+-  if (gPass.fast && gLastNetValid) {
++  if (gPass.fast && gLastNetValid && gLink.scan.capacity) {
+     // the fast restart: the last network as the only entry of the list (level 6 did not scan)
+     gLink.scan.entries[0] = gLastNet;
+     gLink.scan.entries[0].heardRound = gLink.scan.round;
+@@ -5667,6 +5942,7 @@
      if (request.nativeOwner && !request.terminal && request.result(now) == 9)
        recordAppleJoin(request.generation, 9, now);
      linkRun(gLink, now);
@@ -1055,7 +1114,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (gArgs.level >= 8) level8Turn(now);
      if (request.nativeOwner && gArgs.bgScanS) {
        if (gBgScan == kBgScanNone) gBgScan = kBgScanArmed;
-@@ -5805,6 +6056,7 @@
+@@ -5805,6 +6081,7 @@
        why = linkErrorName(gLink.error);
        break;
      }
@@ -1063,7 +1122,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (generation == request.generation && !stopping)
        recordAppleJoin(generation, staAppleAssociateResult(gSta), nowMs());
      if (gArgs.level >= 8) level8Turn(now);
-@@ -5887,8 +6139,20 @@
+@@ -5887,8 +6164,20 @@
    }
    gLink.hook = nullptr;
    if (!why && !stoppedOnRequest && joinRequest().nativeOwner) {
@@ -1086,7 +1145,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    }
    // ---- the rejoin's decision: only an association that ended or a join that failed, never a stop, a dead chip, a dead link
    // or a missing profile
-@@ -5910,7 +6174,7 @@
+@@ -5910,7 +6199,7 @@
                                                      : wasUp ? "the station left (a stop or the 802.1X client's LEAVE)"
                                                              : staErrorName(gSta.error),
           waitMs / 1000);
@@ -1095,7 +1154,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (!why && !stoppedOnRequest) continue;
    }
    break;
-@@ -6040,6 +6304,10 @@
+@@ -6040,6 +6329,10 @@
  
  class PianoWifi : public IOService {
    OSDeclareDefaultStructors(PianoWifi)
@@ -1106,7 +1165,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    void run();
    bool runSurvey();
    int runPass(uint32_t pass, PowerState &power, const Options &opt);
-@@ -6052,6 +6320,7 @@
+@@ -6052,6 +6345,7 @@
   public:
    IOService *probe(IOService *provider, SInt32 *score) override;
    bool start(IOService *provider) override;
@@ -1114,16 +1173,17 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    IOReturn setPowerState(unsigned long state, IOService *device) override;
    void systemWillShutdown(IOOptionBits specifier) override;
  };
-@@ -6068,6 +6337,8 @@
+@@ -6068,6 +6362,9 @@
  bool PianoWifi::start(IOService *provider)
  {
    if (!IOService::start(provider)) return false;
 +  firmwareLock = IOLockAlloc();
 +  if (!firmwareLock) return false;
++  if (gArgs.level >= 6) allocateLists();
    note("start: piano-wifi=%u spmi=%u smmu=%u cmddb=%u hwcg=%u delay=%u repeat=%u samples=%u (WCN7860 %04x:%04x on PCIe0 %#llx)",
         gArgs.level, gArgs.spmi, gArgs.smmu, gArgs.cmddb, gArgs.hwcg, gArgs.delay, gArgs.repeat, gArgs.samples, kEndpointVendor,
         kEndpointDevice, (unsigned long long)kParf);
-@@ -6094,7 +6365,7 @@
+@@ -6094,7 +6391,7 @@
           "wake), deadline %u ms (each level's hard deadline)",
           gArgs.rddm, gArgs.defer, gArgs.wake, gArgs.deadlineMs);
    if (gArgs.level > 8) note("piano-wifi=%u: levels above 8 are not implemented; running up to level 8", gArgs.level);
@@ -1132,7 +1192,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
                                                                                 : "");
    setProperty("piano-wifi", gArgs.level, 32);
    // Level 7's join profile has a way in from level 6 on (the scan's list is what a join picks from); nothing reads it below.
-@@ -6113,22 +6384,55 @@
+@@ -6113,22 +6410,55 @@
    // Registered so that a lookup by class finds it: PianoWifiEthernet copies the scan list and the virtual device's address from
    // this driver's properties (boot 10a: unregistered, it found nothing and kept its own default address).
    registerService();
@@ -1195,7 +1255,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // The power contract: kOff stops the radio (below level 8, and with piano-wifi-sleepoff=1, nothing comes back on the wake,
-@@ -6138,6 +6442,7 @@
+@@ -6138,6 +6468,7 @@
  // (docs/power.md §4), and the waiting happens on a thread of its own.
  IOReturn PianoWifi::setPowerState(unsigned long state, IOService *)
  {
@@ -1203,7 +1263,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    // piano-wifi-sleepoff=0 (boot 10k's way; its firmware died during a 60 s sleep): the radio stays on. Nothing is
    // stopped; the ladder's thread is frozen with every other while the system is suspended, and at the wake it finds the
    // association as the firmware kept it, or ended (then the rejoin takes it up again).
-@@ -6202,6 +6507,10 @@
+@@ -6202,6 +6533,10 @@
  
  void PianoWifi::systemWillShutdown(IOOptionBits specifier)
  {
@@ -1214,7 +1274,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    uint32_t idle = 0;
    if (gArgs.haltWatch && (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) &&
        __atomic_compare_exchange_n(&sHaltWatching, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-@@ -6243,7 +6552,7 @@
+@@ -6243,7 +6578,7 @@
      stage(4, "SMMU streams 0x1400/0x1401 (read only)");
      reportSmmu();
    }
@@ -1223,7 +1283,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (gArgs.cmddb || gArgs.level >= 2) {
      stage(5, "AOP command database: the supplies' RPMh resources (read only)");
      reportCmdDb();
-@@ -6252,8 +6561,10 @@
+@@ -6252,8 +6587,10 @@
      stage(6, "the supplies' PMIC regulators and the BT_EN / sleep clock pins over SPMI (observer reads)");
      // Under the PMU lock: PianoBluetooth reads the same peripherals through the same observer channel.
      const bool held = !piano_wcn_pmu_lock(&gWcn.rails, 1);
@@ -1236,7 +1296,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    }
    char line[200];
    summary(s, line, sizeof line);
-@@ -6358,18 +6669,25 @@
+@@ -6358,18 +6695,25 @@
    if (stopAsked()) return 0;
    reportStack("level 2 begins");
    note("level 2: the six PMU rails, PERST# low, WLAN_EN; the PHY's two LDOs are read only (one is the UFS PHY's PLL)");
@@ -1266,7 +1326,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
        rc = powerUp(power, gHw, opt);
        if (rc) wcnPut();
      }
-@@ -6379,7 +6697,8 @@
+@@ -6379,7 +6723,8 @@
      power.error = kErrRailVote;
      note("level 2: the PMU lock stayed held by %#x (PianoBluetooth): nothing written", piano_wcn_load(&piano_wcn_pmu_owner));
    }
@@ -1276,7 +1336,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    reportSpmiLock("level 2");
    writeSummary("level 2");
    e.level = 2;
-@@ -6709,6 +7028,13 @@
+@@ -6709,6 +7054,13 @@
      ++gRestartsWake;
      gRestartRun = 0;   // a wake is a fresh start: the cap counts again from here
      gRestartWhy = userRestart ? "Wi-Fi user power on" : "the wake from a system sleep";
@@ -1341,6 +1401,22 @@ diff -ruN a/package/PianoWifi/tests/apple80211_host.cpp b/package/PianoWifi/test
      Rig r;
      r.st.scan.bss[0] = network(1, "a", 2412, -50, false);
      r.st.scan.count = 1;
+diff -ruN a/package/PianoWifi/tests/net_host.cpp b/package/PianoWifi/tests/net_host.cpp
+--- a/package/PianoWifi/tests/net_host.cpp
++++ b/package/PianoWifi/tests/net_host.cpp
+@@ -220,7 +220,12 @@
+   // ---- the frame queue
+   {
+     static NetQueue q;
++    static NetFrame slots[kNetQueueSlots];
+     uint8_t frame[100] = {};
++    CHECK(!netQueuePut(q, frame, sizeof frame, false) && q.full == 1 && !netQueuePeek(q) && !netQueueCount(q));   // no slots
++    q.full = 0;
++    q.slot = slots;
++    q.slots = kNetQueueSlots;
+     CHECK(!netQueuePut(q, frame, 10, false));
+     CHECK(!netQueuePut(q, frame, PIANO_WIFI_NET_FRAME_MAX + 1, false));
+     uint32_t put = 0;
 diff -ruN a/package/PianoWifi/tests/qmi_host.cpp b/package/PianoWifi/tests/qmi_host.cpp
 --- a/package/PianoWifi/tests/qmi_host.cpp
 +++ b/package/PianoWifi/tests/qmi_host.cpp
@@ -1461,7 +1537,34 @@ diff -ruN a/package/PianoWifi/tests/qmi_host.cpp b/package/PianoWifi/tests/qmi_h
 diff -ruN a/package/PianoWifi/tests/sta_host.cpp b/package/PianoWifi/tests/sta_host.cpp
 --- a/package/PianoWifi/tests/sta_host.cpp
 +++ b/package/PianoWifi/tests/sta_host.cpp
-@@ -409,6 +409,14 @@
+@@ -102,7 +102,7 @@
+   CHECK(dot11BuildAuth(f, 20, kOwn, kAp5, 1) == 0);   // no room: nothing
+ 
+   // The association request on a 5 GHz WPA2 network that asks for spectrum management.
+-  ScanList list;
++  ScanListWith<> list;
+   addToList(list, beacon(kAp5, kName, sizeof kName, true, true, kDot11CapEss | kDot11CapPrivacy | kDot11CapSpectrumMgmt), 5200, -40);
+   const ScanEntry &net = list.entries[0];
+   CHECK(net.ssidLength == sizeof kName && std::memcmp(net.ssidRaw, kName, sizeof kName) == 0);
+@@ -154,7 +154,7 @@
+   CHECK(rsnSeen == rsnWant);
+ 
+   // 2.4 GHz, open, twelve rates: eight supported, four extended; no spectrum pair, no RSN; short slot and preamble kept.
+-  ScanList list24;
++  ScanListWith<> list24;
+   addToList(list24, beacon(kAp24, kName, sizeof kName, false, false,
+                            kDot11CapEss | kDot11CapShortPreamble | kDot11CapShortSlot | kDot11CapSpectrumMgmt), 2437, -50);
+   AssocRequest r24 = r;
+@@ -365,7 +365,7 @@
+ 
+ static void testChoice()
+ {
+-  ScanList list;
++  ScanListWith<> list;
+   const uint16_t cap = kDot11CapEss | kDot11CapPrivacy;
+   addToList(list, beacon(kOther, (const uint8_t *)"neighbour", 9, true, true, cap), 5180, -30);   // another name
+   addToList(list, beacon(kAp24, kName, sizeof kName, true, false, cap), 2417, -45);
+@@ -409,8 +409,16 @@
    Sta rOk = chooser(list, &reg);
    c = stadetail::choose(rOk);
    CHECK(c.found && c.index == 2 && c.radar && c.passive && c.powerDbm == 23);
@@ -1474,8 +1577,20 @@ diff -ruN a/package/PianoWifi/tests/sta_host.cpp b/package/PianoWifi/tests/sta_h
 +  c = stadetail::choose(dom);
 +  CHECK(c.found && c.index == 1 && c.excludedDomain == 1 && c.candidates == 2);
    // nothing of the name
-   ScanList empty;
+-  ScanList empty;
++  ScanListWith<> empty;
    Sta e = chooser(empty, nullptr);
+   CHECK(!stadetail::choose(e).found);
+   // the security check
+@@ -432,7 +440,7 @@
+ // gives — events of the message interface, the data interface's peer map, management frames from the access point.
+ struct Model {
+   Sta sta;
+-  ScanList list;
++  ScanListWith<> list;
+   RegDomain reg;
+   ChanList chanList;
+   HttRx htt;
 diff -ruN a/package/PianoWifi/tests/user_control_host.cpp b/package/PianoWifi/tests/user_control_host.cpp
 --- a/package/PianoWifi/tests/user_control_host.cpp
 +++ b/package/PianoWifi/tests/user_control_host.cpp
@@ -1621,7 +1736,26 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
        uint32_t size = 0;
        const uint8_t *cmd = wmiFind(tlvs, left, kWmiTagScanChanListCmd, &size);
        CHECK(cmd && size == 3 * 4);
-@@ -1050,13 +1087,15 @@
+@@ -790,10 +827,18 @@
+   HttRx htt;
+   bool hasHtt = false;
+   Link link;
++  ScanEntry scanStorage[kScanEntriesMax];   // the list's entries, the owner's as the kext's are
+   Firmware firmware;
+   uint64_t now = 1000;
+   std::vector<std::pair<int, std::string>> steps;
+ 
++  Host()
++  {
++    link.scan.entries = scanStorage;
++    link.scan.capacity = kScanEntriesMax;
++  }
++  Host(const Host &) = delete;
++
+   static void note(void *ctx, int step, const char *what)
+   {
+     Host &h = *static_cast<Host *>(ctx);
+@@ -1050,13 +1095,15 @@
      CHECK(found5180 && found5260Passive && !found5500);
      // The order the commands went out in: the mode, the parameters, the list, the device, the scan.
      const std::vector<uint32_t> &order = h.firmware.commandOrder;
@@ -1642,7 +1776,7 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
      CHECK(h.link.scan.count == 3 && h.link.unexpected == 0 && h.link.unknownEvents == 0);
    }
    {   // the extended regulatory event: the same rules, read through the longer header and the wider rule
-@@ -1121,7 +1160,9 @@
+@@ -1121,7 +1168,9 @@
      h.firmware.sendReady();
      CHECK(h.run(800) == kLinkDone);
      CHECK(!h.firmware.hwModeSeen && h.firmware.paramsSeen == 0 && !h.firmware.chanListSeen);
@@ -1653,7 +1787,7 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
    }
    {   // bit 6: no scan at all — the device is created, the level holds, then the teardown deletes it
      Host h;
-@@ -1375,6 +1416,183 @@
+@@ -1375,6 +1424,183 @@
    CHECK(plain.run() == kLinkDone && plain.firmware.deleteSeen);
  }
  
@@ -1804,7 +1938,7 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
 +    return false;
 +  };
 +  CHECK(kScanEntriesMax == 128);
-+  static ScanList list;   // 33 KiB: not on the stack
++  static ScanListWith<> list;   // 33 KiB: not on the stack
 +  // 200 networks in one round, -30 to -229 dBm in a shuffled order: the 128 strongest are the list
 +  for (uint32_t i = 0; i < 200; ++i) {
 +    const uint32_t n = (i * 77) % 200;
@@ -1837,7 +1971,58 @@ diff -ruN a/package/PianoWifi/tests/wmi_host.cpp b/package/PianoWifi/tests/wmi_h
  static void testFaults()
  {
    {   // the firmware refuses the service
-@@ -1821,6 +2039,8 @@
+@@ -1683,7 +1909,7 @@
+   cursor += 4 + ((uint32_t(sizeof frame) + 3u) & ~3u);
+   CHECK(wmiParseMgmtRx(mgmt, event, cursor));
+   CHECK(mgmt.freq == 0 && mgmt.channel == 36 && mgmt.rssi == -61 && mgmt.signalDbm == -61);
+-  ScanList list;
++  ScanListWith<> list;
+   const ScanEntry *entry = scanAdd(list, mgmt);
+   CHECK(entry && list.count == 1);
+   // the shorter header gives no frequency: the channel number names it (boot 10a: the frequency is always the channel's)
+@@ -1708,7 +1934,7 @@
+ // scanExpire on a list of its own: the suspect, the network the station is on, an entry of an earlier list, the order kept.
+ static void testExpire()
+ {
+-  ScanList list;
++  ScanListWith<> list;
+   auto put = [&](uint8_t last, uint32_t heard) {
+     ScanEntry &e = list.entries[list.count++];
+     e = ScanEntry{};
+@@ -1736,12 +1962,12 @@
+   CHECK(scanExpire(list, 1, suspect, onNet) == 0 && list.count == 4);
+   list.roundFrames = 3;
+   CHECK(scanExpire(list, 0, nullptr, onNet) == 0 && list.count == 4);
+-  ScanList fresh;
++  ScanListWith<> fresh;
+   fresh.count = 1;
+   fresh.roundFrames = 1;
+   CHECK(scanExpire(fresh, 1, nullptr, nullptr) == 0 && fresh.count == 1);
+   // a full list with stale entries frees its places
+-  ScanList full;
++  ScanListWith<> full;
+   for (uint32_t i = 0; i < kScanEntriesMax; ++i) full.entries[full.count++].heardRound = 0;
+   full.round = 2;
+   full.roundFrames = 1;
+@@ -1770,7 +1996,7 @@
+       rx.frame = frame;
+     }
+   };
+-  ScanList list;
++  ScanListWith<> list;
+   Beacon near(0, 1, -40), farNow(0, 1, -82), better(0, 1, -55);
+   CHECK(scanAdd(list, near.rx) && list.entries[0].rssi == -40);
+   scanRoundBegin(list);
+@@ -1779,7 +2005,7 @@
+   CHECK(scanAdd(list, farNow.rx) && list.entries[0].rssi == -55);
+ 
+   // a full list of entries from round 1 (the first is the network the station is on); round 2 hears a newcomer
+-  ScanList full;
++  ScanListWith<> full;
+   full.round = 1;
+   for (uint32_t i = 0; i < kScanEntriesMax; ++i) {
+     Beacon b(1, uint8_t(i), -60 - int32_t(i % 7));
+@@ -1821,6 +2047,8 @@
    testFaults();
    testExpire();
    testOffice();
@@ -2451,7 +2636,32 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
      return;
    case kWmiEvtPdevSetHwModeResp: {
      link.hwModeAnswered = true;
-@@ -952,6 +1109,58 @@
+@@ -857,13 +1014,23 @@
+ 
+ // The ladder begins: the copy engine's rings must already run (the owner planned and programmed them, and posted the receive
+ // buffers), and the firmware speaks first, so this only sets the step and its deadline.
++// A link made fresh, all but the scan list's storage, which is the owner's (WifiWmi.h ScanList).
++inline void linkReset(Link &link)
++{
++  ScanEntry *const entries = link.scan.entries;
++  const uint32_t capacity = link.scan.capacity;
++  renew(link);
++  link.scan.entries = entries;
++  link.scan.capacity = capacity;
++}
++
+ inline void linkBegin(Link &link, Ce &ce, const ChipIo &io, const LinkOptions &options, uint64_t nowMs)
+ {
+   const auto note = link.note;
+   void *const ctx = link.noteCtx;
+   const auto hook = link.hook;
+   void *const hookCtx = link.hookCtx;
+-  renew(link);
++  linkReset(link);
+   link.ce = &ce;
+   link.io = io;
+   link.options = options;
+@@ -952,6 +1119,58 @@
    return rc;
  }
  
@@ -2510,7 +2720,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
  // One turn of the ladder: the copy engine's events, the buffers given back, the one command outstanding if it can go out, the
  // steps that move by themselves (the scan after its settle time, the teardown), then the step's deadline. Returns the step.
  inline int linkRun(Link &link, uint64_t nowMs)
-@@ -959,7 +1168,10 @@
+@@ -959,7 +1178,10 @@
    using namespace linkdetail;
    if (!link.ce || link.step == kLinkDone || link.step == kLinkStopped) return link.step;
    linkPump(link, nowMs);
@@ -2522,7 +2732,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    if (link.step == kLinkDone || link.step == kLinkStopped) return link.step;
    if (link.pending != kLinkSendNothing) {
      sendPending(link, nowMs);
-@@ -1020,6 +1232,18 @@
+@@ -1020,6 +1242,18 @@
      sendPending(link, nowMs);
      return link.step;
    }
@@ -2541,6 +2751,51 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    // The scan follows the virtual device once the settle time has passed — or, with piano-wifi-l6pre bit 6, the level holds
    // there instead, so that a firmware death after the virtual device cannot be blamed on the scan.
    if (link.step == kLinkVdev && link.pending == kLinkSendNothing && link.settle && nowMs >= link.settle) {
+diff -ruN a/package/PianoWifi/WifiNet.h b/package/PianoWifi/WifiNet.h
+--- a/package/PianoWifi/WifiNet.h
++++ b/package/PianoWifi/WifiNet.h
+@@ -261,17 +261,20 @@
+   uint8_t bytes[PIANO_WIFI_NET_FRAME_MAX];
+ };
+ struct NetQueue {
+-  NetFrame slot[kNetQueueSlots];
++  // The slots are the owner's: the kext allocates them once at its start, up to kNetQueueSlots (200 KiB: not in its static
++  // data, which the kernel collection places in the few gaps its own data leaves). None: every frame is refused as "full".
++  NetFrame *slot = nullptr;
++  uint32_t slots = 0;
+   uint32_t head = 0, tail = 0;   // head: the next slot written; tail: the next one sent
+   uint32_t queued = 0, full = 0, sent = 0, dropped = 0;
+ };
+ 
+-inline uint32_t netQueueCount(const NetQueue &q) { return (q.head + kNetQueueSlots - q.tail) % kNetQueueSlots; }
++inline uint32_t netQueueCount(const NetQueue &q) { return q.slots ? (q.head + q.slots - q.tail) % q.slots : 0; }
+ 
+ inline bool netQueuePut(NetQueue &q, const uint8_t *frame, uint32_t length, bool eapol)
+ {
+   if (!frame || length < 14 || length > PIANO_WIFI_NET_FRAME_MAX) return false;
+-  if ((q.head + 1) % kNetQueueSlots == q.tail) {
++  if (q.slots < 2 || (q.head + 1) % q.slots == q.tail) {
+     ++q.full;
+     return false;
+   }
+@@ -279,7 +282,7 @@
+   netdetail::copy(f.bytes, frame, length);
+   f.length = uint16_t(length);
+   f.eapol = eapol;
+-  q.head = (q.head + 1) % kNetQueueSlots;
++  q.head = (q.head + 1) % q.slots;
+   ++q.queued;
+   return true;
+ }
+@@ -290,7 +293,7 @@
+ {
+   if (q.head == q.tail) return;
+   q.slot[q.tail].length = 0;
+-  q.tail = (q.tail + 1) % kNetQueueSlots;
++  q.tail = (q.tail + 1) % q.slots;
+   if (sent) ++q.sent;
+   else ++q.dropped;
+ }
 diff -ruN a/package/PianoWifi/WifiSta.h b/package/PianoWifi/WifiSta.h
 --- a/package/PianoWifi/WifiSta.h
 +++ b/package/PianoWifi/WifiSta.h
@@ -2744,8 +2999,43 @@ diff -ruN a/package/PianoWifi/WifiWlfw.h b/package/PianoWifi/WifiWlfw.h
 diff -ruN a/package/PianoWifi/WifiWmi.h b/package/PianoWifi/WifiWmi.h
 --- a/package/PianoWifi/WifiWmi.h
 +++ b/package/PianoWifi/WifiWmi.h
-@@ -741,8 +741,11 @@
-   if (list.count == kScanEntriesMax) {
+@@ -477,7 +477,10 @@
+ };
+ 
+ struct ScanList {
+-  ScanEntry entries[kScanEntriesMax];
++  // The entries are the owner's: the kext allocates them once at its start (its static data is placed in the few gaps the
++  // kernel collection's own data leaves, which every native kext shares), up to kScanEntriesMax of them. None: nothing kept.
++  ScanEntry *entries = nullptr;
++  uint32_t capacity = 0;
+   uint32_t count = 0;
+   // 2026-11-23 (scanExpire): the full scan rounds since the list began, and the frames the current round put in
+   uint32_t round = 0, roundFrames = 0;
+@@ -652,6 +655,18 @@
+ // A frame into the list: a network already there is updated (the strongest signal and the counters), a new one is added while
+ // there is room. Returns the entry, or null when the list is full, the frame did not pass the firmware's own checks, or it is
+ // not a scan result.
++// A list with storage of its own (the host tests'; the kext's storage is an allocation of its own).
++template <uint32_t N = kScanEntriesMax>
++struct ScanListWith : ScanList {
++  ScanEntry storage[N];
++  ScanListWith()
++  {
++    entries = storage;
++    capacity = N;
++  }
++  ScanListWith(const ScanListWith &) = delete;
++};
++
+ inline ScanEntry *scanAdd(ScanList &list, const WmiMgmtRx &rx)
+ {
+   ++list.frames;
+@@ -738,11 +753,14 @@
+     return &have;
+   }
+   ScanEntry *slot = nullptr;
+-  if (list.count == kScanEntriesMax) {
++  if (list.count >= list.capacity) {
      // T-18 (office: more than 32 networks in the air): a full list gives up its stalest entry (heard in the oldest round,
      // then the weakest) for a network heard now, when that entry was not heard in this round or is weaker than the new one;
 -    // the network the station is on is never given up. Before, a full list dropped every newer network for good, so the
@@ -2758,7 +3048,7 @@ diff -ruN a/package/PianoWifi/WifiWmi.h b/package/PianoWifi/WifiWmi.h
      ScanEntry *victim = nullptr;
      for (uint32_t i = 0; i < list.count; ++i) {
        ScanEntry &e = list.entries[i];
-@@ -751,7 +754,7 @@
+@@ -751,7 +769,7 @@
        if (keep) continue;
        if (!victim || e.heardRound < victim->heardRound || (e.heardRound == victim->heardRound && e.rssi < victim->rssi)) victim = &e;
      }
