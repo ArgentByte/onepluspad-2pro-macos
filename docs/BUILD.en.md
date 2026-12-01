@@ -66,7 +66,7 @@ Put the local files in the directory passed to `--inputs`. The build downloads t
 | `apple/<build>/<filename>` | Optional IPSW members extracted from the exact build in the Apple lock. The collection uses `26A434/kernelcache.release.vma2` and `26C5035r/kernelcache.release.mac17j`. For volumes, supply the three OS images (plain names from the lock) and the static, System and App trust caches from 26C5035r if Apple's URLs expire. |
 | `erhai-kernel-image.deb` | Optional copy of the locked OnePlus Linux kernel package. The packager extracts the ABL device tree from its v4 vendor boot image and checks its SHA-256. |
 
-For offline builds, place the remaining locked files directly under the input directory using their `filename` entries. The Dockerfile can be cached as `Dockerfile`. Optional Git mirrors live under `git/` using the names `builder`, `xnu`, `bootstrap_cmds-linux`, `cctools-port-linux`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `native`, `IONetworkingFamily`, `lzfse`, `board-patch`, `DarwinBoot`, `UniXNU` and `soc-dts`. The optional `git/uefi/` cache is the UEFI source with the submodule checkouts in the paths in the firmware lock. Cached XNU patches use `kernel-patches/<sha256>`. The builder revision pins its Linux compiler adapters, cctools, MIG, platform libraries and generated IIG headers transitively in its own locks.
+For offline builds, place the remaining locked files directly under the input directory using their `filename` entries. The Dockerfile can be cached as `Dockerfile`. Optional Git mirrors live under `git/` using the names `builder`, `xnu`, `bootstrap_cmds-linux`, `cctools-port-linux`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `native`, `IONetworkingFamily`, `lzfse`, `board-patch`, `DarwinBoot`, `UniXNU` and `soc-dts`. The optional `git/uefi/` cache is the UEFI source with the submodule checkouts in the paths in the firmware lock. The builder revision pins its Linux compiler adapters, cctools, MIG, platform libraries and generated IIG headers transitively in its own locks.
 
 ### Apple SDKs on Linux
 
@@ -142,7 +142,7 @@ tools/build graphics --inputs /path/to/inputs --output /path/to/build
 python3 tools/xnu-tree sync /path/to/xnu
 ```
 
-The kernel lock and patch series define the Apple revision, imported patch digests and local patch order. Use `--cache /path/to/kernel-patches --reference /path/to/xnu-git` to reuse existing inputs. Run `python3 tools/xnu-tree export /path/to/xnu` to export commits from the generated tree.
+The kernel lock defines the Apple revision and the patch series every patch and its order. Use `--reference /path/to/xnu-git` to reuse an existing XNU checkout. Run `python3 tools/xnu-tree export /path/to/xnu` to export commits from the generated tree.
 
 After appending implementation-only XNU patches, `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build` fast-forwards the clean generated tree and rebuilds changed kernel objects. Re-run `boot` or `desktop` to relink its collection. Changes to the storage driver sources and shared storage headers trigger a rebuild of their objects. Use a fresh output when changing toolchain pins, kernel headers, graphics sources or the account/volume recipe.
 

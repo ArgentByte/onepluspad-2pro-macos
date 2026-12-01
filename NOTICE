@@ -87,20 +87,26 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   The series applies to Apple XNU xnu-12377.121.6 from
   https://github.com/apple-oss-distributions/xnu at
   ac9718fb1af618d5ce8678d0dc6e8a58f252216f (APSL-2.0), fetched by the build.
-  Droid-VM/macOS-DroidVM abcbc18f4791b9cd4a3b2a52c92ef8382435376d:
-    patches/xnu-12377/0001 through 0049.
-  Droid-VM/macOS-DroidVM pull request #2 by gshost1, commit
-  b1a559fbea7d421082c7e72afbd2d7d1bebafd3d:
-    patches/xnu-12377/nojop-all-pac-keys-off.patch.
-  lenzhang/veil 79f4c48623217077700f8a8510936fd2ae26efea:
-    native kernel prerequisites 0050 through 0052.
-  lenzhang/UniXNU-xiaomipad8pro 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
-    patches/k27/0053 through 0070 and patches/k273/0001.
-  kernel/patches/ defines their order; pins/kernel.lock.toml records each
-  original URL and SHA-256. Upstream patch files are fetched to an external
-  cache, not redistributed here. Original author names, dates and messages
-  are retained. Mailboxes without email addresses use an explicit placeholder;
-  the unformatted syscall diff's attribution is recorded in its pin.
+  The imported patches are kept under kernel/patches/xnu-12377.121.6:
+  droidvm/0001 through 0049 from Droid-VM/macOS-DroidVM
+    abcbc18f4791b9cd4a3b2a52c92ef8382435376d, patches/xnu-12377/;
+  droidvm/pr2-nojop-all-pac-keys-off.patch from Droid-VM/macOS-DroidVM
+    pull request #2 by gshost1, commit
+    b1a559fbea7d421082c7e72afbd2d7d1bebafd3d,
+    patches/xnu-12377/nojop-all-pac-keys-off.patch;
+  veil/0050 through 0052, native kernel prerequisites, from lenzhang/veil
+    79f4c48623217077700f8a8510936fd2ae26efea, patches/;
+  sm8750/k27/0053 through 0070 and sm8750/k273/0001 from
+    lenzhang/UniXNU-xiaomipad8pro
+    2438556c77c90c22c7b76e57eb8b40c44b35f1af, patches/k27 and patches/k273;
+  sm8750/k27/0075 and 0076 from lenzhang/UniXNU-xiaomipad8pro
+    751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb, patches/k27.
+  Each file is the upstream patch with an Origin: line naming its source
+  repository and commit. Original author names, dates and messages are
+  retained. Mailboxes without email addresses (0067 through 0070) use the
+  placeholder noreply@unixnu-piano.invalid; the unformatted syscall diff
+  (k273/0001) carries the attribution recorded when it was imported
+  (UniXNU-piano, 2026-11-18).
   Local patches append the retained console, framebuffer capture and desktop
   resource configuration without rewriting the imported changes.
 

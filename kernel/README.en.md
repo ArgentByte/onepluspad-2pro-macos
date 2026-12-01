@@ -33,13 +33,13 @@ The patches are derived from XNU and are licensed under APSL-2.0.
 
 ## Pinned imports
 
-The `series` file lists the complete sequence. Entries
-starting with `@` name a URL and SHA-256 in the kernel lock file. The original
-patch is checked and cached outside this repository, preserving its contents
-and attribution, including obsolete upstream build files. Local patches live
-here. Upstream mailboxes without an email keep the author name and use a
-placeholder recorded in the pin; a plain diff uses the pin's attribution.
+The `series` file lists the complete sequence. The patches under `droidvm/`,
+`veil/` and `sm8750/` are taken unchanged from upstream, preserving their
+contents and attribution, including obsolete upstream build files. Upstream
+mailboxes without an email keep the author name with a placeholder address, a
+plain diff gains its author, date and subject, and every imported patch carries
+an `Origin:` line naming the original file.
 
-Use `--cache <dir>` to choose the patch cache and `--reference <git-dir>` to
-fetch the pinned Apple revision from an existing checkout. Imported patches
-stay fixed during export; add subsequent changes as local commits.
+Use `--reference <git-dir>` to fetch the pinned Apple revision from an
+existing checkout. Imported patches stay fixed during export; add subsequent
+changes as local commits.

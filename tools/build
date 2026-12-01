@@ -567,7 +567,7 @@ def update_kernel(output, inputs):
         reference = output / 'builder/out/x12377/xnu-m'
     with tempfile.TemporaryDirectory(dir=output) as staging:
         donor = Path(staging) / 'xnu'
-        run(sys.executable, REPO / 'tools/xnu-tree', 'sync', donor, '--cache', output / 'kernel-patches', '--reference', reference)
+        run(sys.executable, REPO / 'tools/xnu-tree', 'sync', donor, '--reference', reference)
         run(*git, 'fetch', '-q', donor, 'HEAD')
         changed = subprocess.check_output([*git, 'diff', '--name-only', 'HEAD', 'FETCH_HEAD'], text=True).splitlines()
         if any(Path(f).suffix.lower() not in ('.c', '.cc', '.cpp', '.s')
@@ -1253,7 +1253,7 @@ def main():
     if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['sdk']['settings_sha256']:
         sys.exit(f'Copy the iPhoneOS 26.5 SDK from Xcode to {sdk}')
     output.mkdir(parents=True, exist_ok=True)
-    if any((output / name).exists() for name in ('builder', 'kernel-patches', 'downloads')):
+    if any((output / name).exists() for name in ('builder', 'downloads')):
         sys.exit(f'Choose a fresh output for a clean kernel build: {output}')
     sources = output / 'builder'
     checkout('builder', PIN['builder'], inputs, sources)
@@ -1267,12 +1267,8 @@ def main():
         checkout(name, pin, inputs, sources / pin['path'])
 
     xnu = sources / 'out/k27/xnu'
-    patch_cache = output / 'kernel-patches'
-    if (inputs / 'kernel-patches').is_dir():
-        shutil.copytree(inputs / 'kernel-patches', patch_cache)
     reference = inputs / 'git/xnu'
-    run(sys.executable, REPO / 'tools/xnu-tree', 'sync', xnu, '--cache', patch_cache,
-        *(['--reference', reference] if reference.is_dir() else []))
+    run(sys.executable, REPO / 'tools/xnu-tree', 'sync', xnu, *(['--reference', reference] if reference.is_dir() else []))
     # Firehose uses the original XNU headers.
     original = sources / lock['git']['xnu']['path']
     run('git', 'clone', '-q', '--local', '--no-checkout', xnu, original)
