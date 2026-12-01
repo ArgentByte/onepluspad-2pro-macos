@@ -77,7 +77,7 @@ def main():
     p.add_argument('--installer-image', type=Path)
     p.add_argument('--root', type=Path, help='Complete raw root.img, including manifest')
     p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
-    p.add_argument('--esp-files', type=Path, help='Optional additional ESP file tree, including private calibration')
+    p.add_argument('--esp-files', type=Path, help="Optional additional ESP file tree shared by every tablet (firmware); the installer adds each tablet's own files")
     p.add_argument('--boot-macos', type=Path, help='Sealed direct macOS boot.img')
     p.add_argument('--boot-dual', type=Path, help='Sealed matching coexistence boot.img')
     p.add_argument('--data-size-mib', type=int, help='Logical seed size used to build BOOT.BIN')
