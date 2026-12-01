@@ -238,7 +238,15 @@ diff -ruN a/package/PianoWifi/PianoWifi80211.h b/package/PianoWifi/PianoWifi8021
 diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
 --- a/package/PianoWifi/PianoWifi.cpp
 +++ b/package/PianoWifi/PianoWifi.cpp
-@@ -91,6 +91,10 @@
+@@ -74,6 +74,7 @@
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <IOKit/IODeviceMemory.h>
++#include <IOKit/IODeviceTreeSupport.h>   // gIODTPlane: /chosen/mac-address-wifi0
+ #include <libkern/libkern.h>
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+@@ -91,6 +92,10 @@
  #include "WifiChannels.h"
  #include "WifiDp.h"
  #include "WifiFirmware.h"
@@ -249,7 +257,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  #include "WifiLink.h"
  #include "WifiMhi.h"
  #include "WifiNet.h"
-@@ -98,6 +102,7 @@
+@@ -98,6 +103,7 @@
  #include "WifiProfile.h"
  #include "WifiRddm.h"
  #include "WifiSmmuWindow.h"
@@ -257,7 +265,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  #include "WifiSta.h"
  #include "WifiAssocSnapshot.h"
  #include "WifiUserControl.h"
-@@ -137,8 +142,12 @@
+@@ -137,8 +143,12 @@
    uint32_t sleepOff, rejoin, dropTest, clientWaitMs;
    uint32_t restart, restartCap, crashTest, fastRestart, haltWatch, en0, ps, psIdleMs, l8stats, bgScanS, phy, apple80211;
    uint32_t rxba, reoPool, kickoutEnds;
@@ -270,7 +278,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  
  uint32_t bootArg(const char *name, uint32_t fallback)
  {
-@@ -164,8 +173,8 @@
+@@ -164,8 +174,8 @@
    if (!gArgs.gen || gArgs.gen > kMaxGen) gArgs.gen = kDefaultGen;
    gArgs.physeq = bootArg("piano-wifi-physeq", 1);
    gArgs.rcg = bootArg("piano-wifi-rcg", 1);
@@ -281,7 +289,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    gArgs.stop = bootArg("piano-wifi-stop", 0);
    // Level 5 needs the firmware's regions, the two microcodes and the router's buffers in the same window as level 4's image.
    const uint32_t dmaDefault = (gArgs.level >= 5 ? kDmaWindowBytesL5 : kDmaWindowBytes) >> 20;
-@@ -339,6 +348,14 @@
+@@ -339,6 +349,14 @@
    gArgs.bgScanS = bootArg("piano-wifi-bgscan", gArgs.apple80211 ? 120 : 0);
    if (gArgs.bgScanS && gArgs.bgScanS < 30) gArgs.bgScanS = 30;
    if (gArgs.sleepOff == 2 && !(gArgs.level >= 8 && gArgs.restart)) gArgs.sleepOff = 1;   // no restart: nothing brings it back
@@ -296,7 +304,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  uint64_t nowMs();
-@@ -674,9 +691,6 @@
+@@ -674,9 +692,6 @@
  }
  void spmiDelay(void *, unsigned us) { IODelay(us); }
  const Io gSpmi = {nullptr, spmiRd, spmiWr, spmiDelay};
@@ -306,7 +314,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  
  // ------------------------------------------------------------------------------------------------------------- the report
  const char *onOff(bool on) { return on ? "on" : "off"; }
-@@ -767,6 +781,7 @@
+@@ -767,6 +782,7 @@
  // survey, which also settles the LDO page rule). 0 means "not found", and a rail without both is never voted.
  uint32_t gRailAddress[kRailCount];
  uint16_t gRailPpid[kRailCount];
@@ -314,7 +322,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  // The PCIe NoC's bus clock manager (WifiHw.h, kNocBcmName): its RPMh address and aux data from cmd-db, and whether our vote stands.
  struct NocBcm {
    uint32_t address = 0, vote = 0;
-@@ -820,7 +835,7 @@
+@@ -820,7 +836,7 @@
           gNoc.rc == -4 ? "no aux data (unit, width): a vote would be the smallest one" : "not found", gNoc.rc);
  }
  
@@ -323,7 +331,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  // A rail with no regulator although the arbiter maps one of its pages: its reads failed, or its identity read as another kind (the
  // 01:19 probe, v34p: ldof3's TYPE 0x00 and smpi7's 0x04 with an "ok" status), so the survey found no regulator for that rail.
  static bool railUnread(const PmicSurvey &s)
-@@ -838,6 +853,7 @@
+@@ -838,6 +854,7 @@
  void reportPmic()
  {
    PmicSurvey s;
@@ -331,7 +339,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (!spmiObserverMapped()) {
      note("SPMI: the observer window %#llx does not map: no regulator read", (unsigned long long)kSpmiObsv);
      return;
-@@ -857,8 +873,6 @@
+@@ -857,8 +874,6 @@
    if (again)
      note("SPMI: the regulator survey taken %u more time(s), 100 ms apart: %s", again,
           railUnread(s) ? "a mapped regulator is still unreadable or of another kind" : "every mapped regulator read");
@@ -340,7 +348,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (!s.arbiter.v7) {
      note("SPMI: arbiter version %08x, %u peripherals: not v7, not read", s.arbiter.version, s.arbiter.count);
      return;
-@@ -873,7 +887,14 @@
+@@ -873,7 +888,14 @@
             r.ldo ? (st.alternate.present ? ", alternate present" : ", alternate absent") : "");
        continue;
      }
@@ -355,7 +363,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      note("rail %s %s (%s): ppid %03x apid %d owner %u type %02x/%02x status %02x (%s) %u mV mode %02x en %02x (%s), DT %u mV%s",
           r.supply, r.regulator, r.cmdDb, p->ppid, p->apid, p->owner, p->type, p->subtype, p->status, p->ready() ? "ready" : "not ready",
           p->millivolts(), p->regs40[5], p->regs40[6], p->enabled() ? "enabled" : "disabled", r.millivolts,
-@@ -1096,8 +1117,7 @@
+@@ -1096,8 +1118,7 @@
    return ((drvId >> 16) & 0xff) >= 3 ? RscLayout{672, 24, 0x04, 0x08, 0x20, 0x24, 0x28, 0x2c, 0x34, 0x38, 0x3c}
                                       : RscLayout{672, 20, 0x04, 0x08, 0x10, 0x14, 0x18, 0x1c, 0x30, 0x34, 0x38};
  }
@@ -365,7 +373,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  IOMemoryMap *gRscMap;
  uintptr_t gRscVa;
  RscLayout gRsc;
-@@ -1134,8 +1154,9 @@
+@@ -1134,8 +1155,9 @@
    int tcs = -1;
    bool done = false;
    uint32_t waitedUs = 0, status[3] = {0, 0, 0};
@@ -376,7 +384,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  
  uint64_t nowUs()
  {
-@@ -1144,59 +1165,95 @@
+@@ -1144,59 +1166,95 @@
    return ns / 1000;
  }
  
@@ -501,7 +509,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  {
    if (!gRscVa || !base || !cmds || !count || count > 3) return -22;
    uint32_t waits = 0;
-@@ -1209,9 +1266,37 @@
+@@ -1209,9 +1267,37 @@
    }
    const uint64_t taken = nowUs();
    TcsOutcome out;
@@ -540,7 +548,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (out.tcs < 0) {
      note("rsc: %s (%#x): no idle ACTIVE TCS, nothing sent (the DRV-2 lock held %llu us)", resource, base,
           (unsigned long long)heldUs);
-@@ -1224,22 +1309,37 @@
+@@ -1224,22 +1310,37 @@
    return rc;
  }
  
@@ -580,7 +588,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // The PCIe NoC's bus clock manager (WifiHw.h): voted before level 3's clocks, as pcie-qcom votes its "pcie-mem" path, at the
-@@ -1268,26 +1368,6 @@
+@@ -1268,26 +1369,6 @@
    }
  }
  
@@ -607,7 +615,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  const Hw gHw = {nullptr, hwRead, hwWrite, hwUdelay, hwMsleep, hwNow, hwVoteLock, hwVrm, hwPmic, hwStep};
  
  // The rails helper both radios run (PianoWcnRails.h; its words are PianoA830's): this driver's own VRM transaction (hwVrm, under
-@@ -1526,7 +1606,47 @@
+@@ -1526,7 +1607,47 @@
    }
    cleanToPoc(words, size_t(iova::kTableBytes));
    gIovaTable = table;
@@ -656,7 +664,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("iova: window %#x + %u MiB -> %#llx in %u blocks of 2 MiB, table at %#llx; SMMU groups %u banks %u pages %u: %s slot %u "
         "bank %u (output %u bits)",
         gIovaWindow.base, gIovaWindow.bytes >> 20, (unsigned long long)gDmaPa, gIovaWindow.blocks,
-@@ -1536,34 +1656,16 @@
+@@ -1536,34 +1657,16 @@
      note("iova: no context bank for stream %#x: %s", kStreamEndpoint, gIovaPlan.error);
      return false;
    }
@@ -694,7 +702,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    return true;
  }
  
-@@ -1834,7 +1936,7 @@
+@@ -1834,7 +1937,7 @@
    note("firmware: %s: boot loader sha256 %02x%02x%02x%02x... (%s), the file as the window holds it, %u bytes, sha256 "
         "%02x%02x%02x%02x... (%s)",
         when, sbl[0], sbl[1], sbl[2], sbl[3], sblStock ? "the stock file's first 512 KiB" : "NOT the stock boot loader", gImage.bytes,
@@ -703,7 +711,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // After a failed level 4: where the chip's DMA went. The PCI status and AER words of both ends (a request the root complex
-@@ -2321,7 +2423,7 @@
+@@ -2321,7 +2424,7 @@
    // What each download step sends (names and sizes only: nothing of a file is ever printed).
    auto file = [&](const char *name, const char *kind) {
      const uint32_t bytes = wlfwFileSize(nullptr, name);
@@ -712,7 +720,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      note("step %d: %s: %s, %u bytes, %u segment(s) of at most %u, file identifier %#x", step, kind, name, bytes,
           (bytes + kWlfwMaxDataBytes - 1) / kWlfwMaxDataBytes, kWlfwMaxDataBytes, gClient.boardId);
    };
-@@ -2653,13 +2755,6 @@
+@@ -2653,13 +2756,6 @@
      }
      if (nowMs() > deadline || levelLate()) {
        if (levelLate()) note("level 5: the level's hard deadline (%u ms) passed during %s", gArgs.deadlineMs, wlfwStepName(last));
@@ -726,7 +734,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
        wlfwTimedOut(gClient);
        break;
      }
-@@ -2680,10 +2775,6 @@
+@@ -2680,10 +2776,6 @@
         gClient.haveCapBoard ? "" : "gave none, so ", gClient.haveCapBoard ? gClient.capBoardId : kBoardIdDefault,
         gClient.havePhyBoard ? "" : "gave none: ", gClient.havePhyBoard ? gClient.phyBoardId : kBoardIdDefault,
         wlfwBoardFile(gClient.boardId, nullptr));
@@ -737,7 +745,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("level 5: the firmware: version %#x built %s, capabilities %#llx, status %#llx, %u MAC(s), %u mV", gClient.fwVersion,
         gClient.buildTimestamp[0] ? gClient.buildTimestamp : "?", (unsigned long long)gClient.fwCaps,
         (unsigned long long)gClient.fwStatus, gClient.macs, gClient.voltageMv);
-@@ -2827,6 +2918,11 @@
+@@ -2827,6 +2919,11 @@
    snprintf(line, sizeof line, "%u network(s), %u frame(s) (%u beacon, %u probe), %u ignored, %u dropped", list.count,
             list.frames, list.beacons, list.probes, list.ignored, list.dropped);
    owner->setProperty("piano-wifi-scan-summary", line);
@@ -749,7 +757,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    for (uint32_t i = 0; i < list.count; ++i) {
      const ScanEntry &entry = list.entries[i];
      char bssid[24] = {};
-@@ -2894,6 +2990,45 @@
+@@ -2894,6 +2991,61 @@
         idle ? "" : " (the chip had not taken everything: the rings were disabled anyway)");
  }
  
@@ -792,13 +800,43 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
 +  if ((was & 0xffffu) != chars) __atomic_store_n(&gCountryNow, ((((was >> 16) + 1) & 0xffffu) << 16) | chars, __ATOMIC_RELEASE);
 +}
 +
++// The station's address in en0 mode: /chosen/mac-address-wifi0, six bytes of a unicast address, which the loader writes
++// per tablet; PianoNullEthernet's built-in address when the property is missing or not one. The build's own placeholder is that
++// same built-in address (boards/erhai/board.toml), told apart so that a log says whether the tablet's own address arrived.
++enum BoardMac { kBoardMacOwn, kBoardMacPlaceholder, kBoardMacBuiltIn };
++constexpr uint8_t kEn0BuiltInMac[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x01};
++BoardMac boardMac(uint8_t *mac)
++{
++  IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
++  OSData *d = chosen ? OSDynamicCast(OSData, chosen->getProperty("mac-address-wifi0")) : nullptr;
++  const bool usable = d && d->getLength() == 6 && wmiMacUsable(static_cast<const uint8_t *>(d->getBytesNoCopy()));
++  if (usable) memcpy(mac, d->getBytesNoCopy(), 6);
++  OSSafeReleaseNULL(chosen);
++  if (!usable) memcpy(mac, kEn0BuiltInMac, 6);
++  return !usable ? kBoardMacBuiltIn : memcmp(mac, kEn0BuiltInMac, 6) ? kBoardMacOwn : kBoardMacPlaceholder;
++}
++
  int level6(IOService *owner, PowerState &power, const Options &opt)
  {
    stage(600, "level 6: the copy engine, the host transport and the firmware's messages");
-@@ -2949,6 +3084,10 @@
-     for (unsigned i = 0; i < 6; ++i) options.ownMac[i] = en0[i];
+@@ -2943,12 +3095,20 @@
+   if (options.noScan)
+     note("level 6: a fast restart: no scan (the last network is joined directly; piano-wifi-fastrestart=0 scans as the boot)");
+   if (gArgs.level >= 7) options.ownMacSet = profileOwnMac(options.ownMac);
+-  // piano-wifi-en0=1: the station takes PianoNullEthernet's address, as PianoWifiEthernet then takes over its en0.
++  // piano-wifi-en0=1: the station takes en0's address, as PianoWifiEthernet then takes over en0 from PianoNullEthernet: the
++  // tablet's own /chosen/mac-address-wifi0 (the loader fills it per tablet), PianoNullEthernet's built-in one without it.
+   if (!options.ownMacSet && gArgs.en0) {
+-    const uint8_t en0[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x01};
+-    for (unsigned i = 0; i < 6; ++i) options.ownMac[i] = en0[i];
++    const BoardMac board = boardMac(options.ownMac);
      options.ownMacSet = true;
-   }
+-  }
++    options.ownMacFrom =
++        board == kBoardMacOwn           ? "/chosen/mac-address-wifi0 (en0's)"
++        : board == kBoardMacPlaceholder ? "/chosen/mac-address-wifi0 (en0's; the build's placeholder, no tablet's own)"
++                                        : "en0's built-in address (no usable /chosen/mac-address-wifi0)";
++  }
 +  // The radio's country before its channel list (none: the firmware's own domain stays)
 +  for (unsigned i = 0; i < 3; ++i) options.country[i] = gCountryWanted[i];
 +  if (!countryValid(options.country))
@@ -806,7 +844,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("level 6: before the virtual device (piano-wifi-l6pre=%#x): hardware mode %u, the radio's parameters %u, the channel "
         "list %u (the regulatory event waited for %u, up to %u ms), a usable device address %u, paced %u ms, no scan %u",
         gArgs.l6pre, (gArgs.l6pre & kPreHwMode) ? 1u : 0u, (gArgs.l6pre & kPrePdevParams) ? 1u : 0u,
-@@ -2963,7 +3102,7 @@
+@@ -2963,7 +3123,7 @@
    gLinkRunning = true;
    // Six message steps, the four of the radio's set-up (P22) and the scan — or the hold instead of it.
    // P23 adds the data interface's connection, two statistics waits, its version, the rings and a second scan.
@@ -815,7 +853,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
                             ((gArgs.l6pre & kPreNoScan) ? gArgs.l6hold : gArgs.scanWaitMs) +
                             ((gArgs.l6pre & kPreRxRings) ? gArgs.scanWaitMs + 4000u : 0u) +
                             ((gArgs.l6pre & kPreDiag) ? 2000u : 0u);
-@@ -3047,24 +3186,20 @@
+@@ -3047,24 +3207,20 @@
           "5 GHz band",
           gLink.chanList.count, gLink.chanList.passive, gLink.chanList.radar, gLink.chanList.left24, gLink.chanList.left5);
    if (gLink.reg.seen)
@@ -851,7 +889,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (gLink.unknownEvents) {
      char ids[120] = {};
      uint32_t at = 0;
-@@ -3128,6 +3263,8 @@
+@@ -3128,6 +3284,8 @@
         gLink.scanCompleted ? wmiScanReasonName(gLink.scanReason) : "it did not report an end",
         gLink.scanTimedOut ? " (after this driver stopped waiting for it)" : "");
    if (!gPass.fast) publishScan(owner, gLink.scan, gArgs.bssid != 0);   // a fast pass keeps the last scan's list
@@ -860,7 +898,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("level 6: %u commands, %u events (%u extended capability), %u management frames (%u refused by the firmware's own "
         "checks, %u unreadable), %u unexpected messages, %u messages dropped, %u credit waits; the copy engine: %u out "
         "(%u bytes), %u in (%u bytes), %u completions, %u refused claims, %u dropped",
-@@ -3663,7 +3800,7 @@
+@@ -3663,7 +3821,7 @@
      generationSeen = gProfileGeneration;
      if (handed) {
        gStaProfileGeneration = gProfileGeneration;
@@ -869,7 +907,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      }
    }
    IOLockUnlock(gProfileLock);
-@@ -3921,8 +4058,9 @@
+@@ -3921,8 +4079,9 @@
    case kStaRepChosen: {
      const StaChoice &c = gSta.choice;
      note("level 7: the network: entry %u of the scan list (%u access point(s) carry the profile's name, %u tried in turn, %u "
@@ -881,7 +919,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
           c.passive ? ", passive" : "", c.radar ? ", radar" : "", int(c.rssi));
      if (c.net.offChannel)
        note("level 7: its frames were heard while the radio was on %u MHz: the channel the network names (%u) is the one joined",
-@@ -4128,6 +4266,45 @@
+@@ -4128,6 +4287,45 @@
    out->cipher = gSta.rsn ? (gSta.pairwise ? uint8_t(gSta.pairwise) : 4) : 0;
    return 0;
  }
@@ -927,7 +965,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  // Boot 10q: the station's power save (wanted: the boot argument, then the sysctl; applied: what the firmware was told for the
  // association of `generation`), the firmware's device counters (the last answer) and the rates over a status interval.
  volatile uint32_t gPsWanted;
-@@ -5501,7 +5678,9 @@
+@@ -5501,7 +5699,9 @@
  
  // The rejoin's back-off: the transport and the data path kept running (their turns) until it ends, a stop is asked for, the
  // link stops or the chip dies. Not inlined into level7, whose frame stays small (the ladder's 16 KiB stack).
@@ -938,7 +976,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  {
    const uint64_t until = nowMs() + waitMs;
    while (nowMs() < until) {
-@@ -5513,6 +5692,7 @@
+@@ -5513,6 +5713,7 @@
      if (!gUserControl.allowed(gUserControl.read())) return nullptr;
      linkRun(gLink, now);
      if (gLink.step == kLinkStopped) return linkErrorName(gLink.error);
@@ -946,7 +984,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (gArgs.level >= 8) level8Turn(now);
      if (mhiHealth(gMhiIo, gBoot.bhi).dead()) {
        gChipDead = true;
-@@ -5551,6 +5731,51 @@
+@@ -5551,6 +5752,51 @@
    gBgScanNext = 0;
  }
  
@@ -998,7 +1036,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  int level7(IOService *owner)
  {
    using namespace stadetail;
-@@ -5620,6 +5845,10 @@
+@@ -5620,6 +5866,10 @@
    gSta.note = staNote;
    gSta.report = staReport;
    gSta.ctx = nullptr;
@@ -1009,7 +1047,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    const uint64_t started = nowMs();
    if (gArgs.level >= 8) level8Begin(started);
    // The rejoin (level 8, piano-wifi-rejoin): one join per pass of this loop; after an association ends, the next pass waits
-@@ -5667,6 +5896,7 @@
+@@ -5667,6 +5917,7 @@
      if (request.nativeOwner && !request.terminal && request.result(now) == 9)
        recordAppleJoin(request.generation, 9, now);
      linkRun(gLink, now);
@@ -1017,7 +1055,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (gArgs.level >= 8) level8Turn(now);
      if (request.nativeOwner && gArgs.bgScanS) {
        if (gBgScan == kBgScanNone) gBgScan = kBgScanArmed;
-@@ -5805,6 +6035,7 @@
+@@ -5805,6 +6056,7 @@
        why = linkErrorName(gLink.error);
        break;
      }
@@ -1025,7 +1063,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (generation == request.generation && !stopping)
        recordAppleJoin(generation, staAppleAssociateResult(gSta), nowMs());
      if (gArgs.level >= 8) level8Turn(now);
-@@ -5887,8 +6118,20 @@
+@@ -5887,8 +6139,20 @@
    }
    gLink.hook = nullptr;
    if (!why && !stoppedOnRequest && joinRequest().nativeOwner) {
@@ -1048,7 +1086,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    }
    // ---- the rejoin's decision: only an association that ended or a join that failed, never a stop, a dead chip, a dead link
    // or a missing profile
-@@ -5910,7 +6153,7 @@
+@@ -5910,7 +6174,7 @@
                                                      : wasUp ? "the station left (a stop or the 802.1X client's LEAVE)"
                                                              : staErrorName(gSta.error),
           waitMs / 1000);
@@ -1057,7 +1095,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (!why && !stoppedOnRequest) continue;
    }
    break;
-@@ -6040,6 +6283,10 @@
+@@ -6040,6 +6304,10 @@
  
  class PianoWifi : public IOService {
    OSDeclareDefaultStructors(PianoWifi)
@@ -1068,7 +1106,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    void run();
    bool runSurvey();
    int runPass(uint32_t pass, PowerState &power, const Options &opt);
-@@ -6052,6 +6299,7 @@
+@@ -6052,6 +6320,7 @@
   public:
    IOService *probe(IOService *provider, SInt32 *score) override;
    bool start(IOService *provider) override;
@@ -1076,7 +1114,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    IOReturn setPowerState(unsigned long state, IOService *device) override;
    void systemWillShutdown(IOOptionBits specifier) override;
  };
-@@ -6068,6 +6316,8 @@
+@@ -6068,6 +6337,8 @@
  bool PianoWifi::start(IOService *provider)
  {
    if (!IOService::start(provider)) return false;
@@ -1085,7 +1123,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    note("start: piano-wifi=%u spmi=%u smmu=%u cmddb=%u hwcg=%u delay=%u repeat=%u samples=%u (WCN7860 %04x:%04x on PCIe0 %#llx)",
         gArgs.level, gArgs.spmi, gArgs.smmu, gArgs.cmddb, gArgs.hwcg, gArgs.delay, gArgs.repeat, gArgs.samples, kEndpointVendor,
         kEndpointDevice, (unsigned long long)kParf);
-@@ -6094,7 +6344,7 @@
+@@ -6094,7 +6365,7 @@
           "wake), deadline %u ms (each level's hard deadline)",
           gArgs.rddm, gArgs.defer, gArgs.wake, gArgs.deadlineMs);
    if (gArgs.level > 8) note("piano-wifi=%u: levels above 8 are not implemented; running up to level 8", gArgs.level);
@@ -1094,7 +1132,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
                                                                                 : "");
    setProperty("piano-wifi", gArgs.level, 32);
    // Level 7's join profile has a way in from level 6 on (the scan's list is what a join picks from); nothing reads it below.
-@@ -6113,22 +6363,55 @@
+@@ -6113,22 +6384,55 @@
    // Registered so that a lookup by class finds it: PianoWifiEthernet copies the scan list and the virtual device's address from
    // this driver's properties (boot 10a: unregistered, it found nothing and kept its own default address).
    registerService();
@@ -1157,7 +1195,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
  }
  
  // The power contract: kOff stops the radio (below level 8, and with piano-wifi-sleepoff=1, nothing comes back on the wake,
-@@ -6138,6 +6421,7 @@
+@@ -6138,6 +6442,7 @@
  // (docs/power.md §4), and the waiting happens on a thread of its own.
  IOReturn PianoWifi::setPowerState(unsigned long state, IOService *)
  {
@@ -1165,7 +1203,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    // piano-wifi-sleepoff=0 (boot 10k's way; its firmware died during a 60 s sleep): the radio stays on. Nothing is
    // stopped; the ladder's thread is frozen with every other while the system is suspended, and at the wake it finds the
    // association as the firmware kept it, or ended (then the rejoin takes it up again).
-@@ -6202,6 +6486,10 @@
+@@ -6202,6 +6507,10 @@
  
  void PianoWifi::systemWillShutdown(IOOptionBits specifier)
  {
@@ -1176,7 +1214,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    uint32_t idle = 0;
    if (gArgs.haltWatch && (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) &&
        __atomic_compare_exchange_n(&sHaltWatching, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-@@ -6243,7 +6531,7 @@
+@@ -6243,7 +6552,7 @@
      stage(4, "SMMU streams 0x1400/0x1401 (read only)");
      reportSmmu();
    }
@@ -1185,7 +1223,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    if (gArgs.cmddb || gArgs.level >= 2) {
      stage(5, "AOP command database: the supplies' RPMh resources (read only)");
      reportCmdDb();
-@@ -6252,8 +6540,10 @@
+@@ -6252,8 +6561,10 @@
      stage(6, "the supplies' PMIC regulators and the BT_EN / sleep clock pins over SPMI (observer reads)");
      // Under the PMU lock: PianoBluetooth reads the same peripherals through the same observer channel.
      const bool held = !piano_wcn_pmu_lock(&gWcn.rails, 1);
@@ -1198,7 +1236,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    }
    char line[200];
    summary(s, line, sizeof line);
-@@ -6358,18 +6648,25 @@
+@@ -6358,18 +6669,25 @@
    if (stopAsked()) return 0;
    reportStack("level 2 begins");
    note("level 2: the six PMU rails, PERST# low, WLAN_EN; the PHY's two LDOs are read only (one is the UFS PHY's PLL)");
@@ -1228,7 +1266,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
        rc = powerUp(power, gHw, opt);
        if (rc) wcnPut();
      }
-@@ -6379,7 +6676,8 @@
+@@ -6379,7 +6697,8 @@
      power.error = kErrRailVote;
      note("level 2: the PMU lock stayed held by %#x (PianoBluetooth): nothing written", piano_wcn_load(&piano_wcn_pmu_owner));
    }
@@ -1238,7 +1276,7 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
    reportSpmiLock("level 2");
    writeSummary("level 2");
    e.level = 2;
-@@ -6709,6 +7007,13 @@
+@@ -6709,6 +7028,13 @@
      ++gRestartsWake;
      gRestartRun = 0;   // a wake is a fresh start: the cap counts again from here
      gRestartWhy = userRestart ? "Wi-Fi user power on" : "the wake from a system sleep";
@@ -1252,6 +1290,19 @@ diff -ruN a/package/PianoWifi/PianoWifi.cpp b/package/PianoWifi/PianoWifi.cpp
      if (userRestart) {
        setProperty("piano-wifi-user-radio", "on: firmware restarting");
        note("PianoWifiPowerLifecycleV1 radio on: clean firmware restart");
+diff -ruN a/package/PianoWifi/PianoWifiEthernet.cpp b/package/PianoWifi/PianoWifiEthernet.cpp
+--- a/package/PianoWifi/PianoWifiEthernet.cpp
++++ b/package/PianoWifi/PianoWifiEthernet.cpp
+@@ -276,7 +276,8 @@
+ // piano-wifi-en0=1: the Wi-Fi interface becomes the built-in en0. PianoNullEthernet publishes en0 at boot (TimeSync takes
+ // its clock identifier from a built-in interface's address once, at its start, and WindowServer waits for that); once level
+ // 6 is up and this driver starts, PianoNullEthernet is terminated, its interface leaves the network stack, and this one
+-// registers with the same address (02:50:49:41:4e:01, which PianoWifi then gives the firmware's virtual device too), built
++// registers with the same address (/chosen/mac-address-wifi0, the tablet's own, else 02:50:49:41:4e:01; PianoWifi gives the
++// firmware's virtual device that address and publishes it as piano-wifi-mac, which this driver takes), built
+ // in and primary — so configd's saved naming gives it en0 again. Off by default: the interface takes its own address and the
+ // next free unit (boot 10i). Returns true once no interface is named en0 any more.
+ // The stack's own view of en0: an ifnet of that name (ifnet_find_by_name), and an interface in the registry that carries it.
 diff -ruN a/package/PianoWifi/tests/apple80211_host.cpp b/package/PianoWifi/tests/apple80211_host.cpp
 --- a/package/PianoWifi/tests/apple80211_host.cpp
 +++ b/package/PianoWifi/tests/apple80211_host.cpp
@@ -2141,10 +2192,11 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    default: return "stopped";
    }
  }
-@@ -132,6 +155,10 @@
+@@ -132,6 +155,11 @@
    // other source, and en1 takes the same.
    bool ownMacSet = false;
    uint8_t ownMac[6] = {};
++  const char *ownMacFrom = "the join profile's address";
 +  // The country the radio is put in before its channel list (two capital letters; none keeps the firmware's own domain),
 +  // and how long the firmware's answer is waited for (here and for level 7's changes).
 +  char country[3] = {};
@@ -2152,7 +2204,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
  };
  
  // One channel visit as the firmware's channel-information event ends it.
-@@ -175,11 +202,20 @@
+@@ -175,11 +203,20 @@
    int endpoint = -1;                               // the endpoint the firmware's message interface got
    uint32_t pending = kLinkSendNothing;
    uint64_t deadline = 0, settle = 0, extSettle = 0, began = 0;
@@ -2175,7 +2227,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    ChanList chanList;
    uint32_t paramsSent = 0, hwModeStatus = 0, chanListChannels = 0;
    bool hwModeSent = false, hwModeAnswered = false, chanListSent = false, chanListFromEvent = false;
-@@ -238,6 +274,7 @@
+@@ -238,6 +275,7 @@
    link.step = step;
    link.deadline = nowMs + (step == kLinkScanning ? link.options.scanWaitMs
                             : step == kLinkRegWait ? link.options.regWaitMs + link.options.timeoutMs
@@ -2183,7 +2235,16 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
                             : step == kLinkHold    ? link.options.holdMs + link.options.timeoutMs
                                                    : link.options.timeoutMs);
    if (link.note) link.note(link.noteCtx, step, linkStepName(step));
-@@ -327,6 +364,69 @@
+@@ -252,7 +290,7 @@
+   const uint8_t *from = nullptr;
+   if (link.options.ownMacSet && wmiMacUsable(link.options.ownMac)) {
+     from = link.options.ownMac;
+-    link.vdevMacFrom = "the join profile's address";
++    link.vdevMacFrom = link.options.ownMacFrom;
+   } else if (wmiMacUsable(link.ready.mac)) {
+     from = link.ready.mac;
+     link.vdevMacFrom = "the firmware's ready event";
+@@ -327,6 +365,69 @@
    return 1;
  }
  
@@ -2253,7 +2314,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
  // The one command outstanding, if the turn can send it. Returns true when it went out.
  inline bool sendPending(Link &link, uint64_t nowMs)
  {
-@@ -345,6 +445,24 @@
+@@ -345,6 +446,24 @@
      rc = send(link, 0, [](uint8_t *at, uint32_t capacity) { return htcBuildSetupComplete(at, capacity); });
      if (rc == 1) enter(link, kLinkCapability, nowMs);
      break;
@@ -2278,7 +2339,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    case kLinkSendInit: {
      const uint32_t chains = chainMaskOf(link.caps.rfChains);
      rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
-@@ -456,6 +574,7 @@
+@@ -456,6 +575,7 @@
      });
      if (rc == 1) {
        link.chanListSent = true;
@@ -2286,7 +2347,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
        link.pace = nowMs + link.options.paceMs;
      }
      break;
-@@ -467,6 +586,9 @@
+@@ -467,6 +587,9 @@
      });
      if (rc == 1) enter(link, kLinkScanning, nowMs);
      break;
@@ -2296,7 +2357,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    case kLinkSendStopScan:
      rc = send(link, uint8_t(link.endpoint), [&](uint8_t *at, uint32_t capacity) {
        WmiWriter w;
-@@ -497,6 +619,15 @@
+@@ -497,6 +620,15 @@
  {
    const uint32_t pre = link.options.pre;
    link.pace = 0;
@@ -2312,7 +2373,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    if (from < kLinkPdevParams && (pre & kPrePdevParams)) {
      enter(link, kLinkPdevParams, nowMs);
      link.pending = kLinkSendPdevParam;
-@@ -507,20 +638,25 @@
+@@ -507,20 +639,25 @@
      link.regDeadline = nowMs + link.options.regWaitMs;
      return;
    }
@@ -2350,7 +2411,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
      enter(link, kLinkChanList, nowMs);
      link.pending = kLinkSendChanList;
      return;
-@@ -819,7 +955,16 @@
+@@ -819,7 +956,16 @@
      (void)scanAdd(link.scan, rx);
      return;
    }
@@ -2368,7 +2429,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    case kWmiEvtServiceReadyExt2:
      ++link.extEvents;
      if (id == uint32_t(kWmiEvtServiceReadyExt2)) link.ext2Seen = true;
-@@ -827,8 +972,19 @@
+@@ -827,8 +973,19 @@
    case kWmiEvtRegChanListCc:
    case kWmiEvtRegChanListCcExt:
      // The firmware sends its regulatory domain by itself after the initialisation: it is what the channel list is built from
@@ -2390,7 +2451,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
      return;
    case kWmiEvtPdevSetHwModeResp: {
      link.hwModeAnswered = true;
-@@ -952,6 +1108,58 @@
+@@ -952,6 +1109,58 @@
    return rc;
  }
  
@@ -2449,7 +2510,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
  // One turn of the ladder: the copy engine's events, the buffers given back, the one command outstanding if it can go out, the
  // steps that move by themselves (the scan after its settle time, the teardown), then the step's deadline. Returns the step.
  inline int linkRun(Link &link, uint64_t nowMs)
-@@ -959,7 +1167,10 @@
+@@ -959,7 +1168,10 @@
    using namespace linkdetail;
    if (!link.ce || link.step == kLinkDone || link.step == kLinkStopped) return link.step;
    linkPump(link, nowMs);
@@ -2461,7 +2522,7 @@ diff -ruN a/package/PianoWifi/WifiLink.h b/package/PianoWifi/WifiLink.h
    if (link.step == kLinkDone || link.step == kLinkStopped) return link.step;
    if (link.pending != kLinkSendNothing) {
      sendPending(link, nowMs);
-@@ -1020,6 +1231,18 @@
+@@ -1020,6 +1232,18 @@
      sendPending(link, nowMs);
      return link.step;
    }
