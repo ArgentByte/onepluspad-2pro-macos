@@ -385,7 +385,20 @@ diff -ruN a/package/PianoDwc3/PianoDwc3.cpp b/package/PianoDwc3/PianoDwc3.cpp
    cprintf("bulk in %u transfers %llu bytes, out %u transfers %llu bytes; ports DTR %x/%x; tx0 %u dropped %llu, tx1 %u dropped %llu\n",
            s.inTransfers, s.inBytes, s.outTransfers, s.outBytes, gLines[0], gLines[1], gTx[0].used(), gTx[0].dropped, gTx[1].used(),
            gTx[1].dropped);
-@@ -2151,6 +2166,35 @@
+@@ -2025,6 +2040,12 @@
+     }
+     gHal.note("wake %u: USB restore %s; clocks %u repeater %u PHY %u domain %u; new enumeration required",
+               n, gResumeReady ? "ready" : "failed", powered, restored.rptInit, restored.phyInit, domain);
++    // The wake rebuilt the gadget (takeover: fresh trace budgets), so the controller recovery's test hook is armed here.
++    if (gResumeReady && gArgs.wedgeSim == n) {
++      gWedgeSimAtMs = nowNs() / 1000000 + 5000;
++      gHal.note("wake %u: piano-usb-wedge-sim=%u: the gadget is marked wedged in 5 s (the controller recovery's test hook)", n,
++                gArgs.wedgeSim);
++    }
+     IOLockLock(gSleepLock);
+   }
+   const bool usable = gResumeReady && gSleep.coreUsable();
+@@ -2151,6 +2172,35 @@
    return ok;
  }
  
@@ -421,7 +434,7 @@ diff -ruN a/package/PianoDwc3/PianoDwc3.cpp b/package/PianoDwc3/PianoDwc3.cpp
  // The monitor's ask, once its reply had time to go out (0.5 s). True with the mask when it is due.
  bool coldAskDue(uint64_t nowMs, uint32_t *sim)
  {
-@@ -2258,6 +2302,23 @@
+@@ -2258,6 +2308,23 @@
      const bool moved = logPump();
      gGadget.pump();
      gGadget.tick();
@@ -445,7 +458,7 @@ diff -ruN a/package/PianoDwc3/PianoDwc3.cpp b/package/PianoDwc3/PianoDwc3.cpp
      const uint32_t configured = gGadget.configured() ? 1u : 0u;
      const uint32_t net = gGadget.netLinkUp() ? 1u : 0u;
      const uint32_t old = __atomic_exchange_n(&gDomainConfigured, configured, __ATOMIC_ACQ_REL);
-@@ -2624,6 +2685,8 @@
+@@ -2624,6 +2691,8 @@
    note("start: piano-usb=%u phy=%u smmu=%u utmi=%u delay=%u shell=%u hid=%u net=%u irq=%u idle=%u (DWC3 %#llx, SMMU stream %#x, %s)",
         gArgs.level, gArgs.phy, gArgs.smmu, gArgs.utmi, gArgs.delay, gArgs.shell, gArgs.hid, gArgs.net, gArgs.irq, gArgs.idle,
         pianohw::kDwc3, pianohw::kUsbStream, gArgs.irq ? "interrupt, else polled" : gArgs.idle ? "polled, adaptive" : "polled every 1 ms");
