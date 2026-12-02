@@ -5,6 +5,7 @@
 
 ## Unreleased
 
+- **Display**: fixed the lock screen flickering after wake with some frames in red/blue-swapped colours, and the off-colour patches left on the desktop. Turnip read linear BGRA framebuffers back from GPU tile memory without resetting the channel order.
 - **Documentation**: USB-C peripherals are now listed as not yet supported: external USB keyboards, mice and other devices are not recognized yet (#1).
 
 ## 0.1.2
