@@ -3,7 +3,11 @@
 
 [中文](CHANGELOG.md)
 
-## Unreleased
+## 0.1.2
+
+2026-12-02
+
+A fix release: the clock without a network, NVRAM settings kept across restarts, the Wi‑Fi country code from the region and a larger scan list, each tablet's own identity and name, TRIM on the Data volume, and absorbed upstream fixes.
 
 - **Graphics**: four Metal frontend improvements from lenzhang's 8 Pro project: WindowServer's encoding thread runs at its compositor thread's priority with fewer wake-ups; Chrome and other browsers get GPU WebGL and WebGPU; kernels Core Image compiles at run time get their function reflection and keep the caller's compiler arguments.
 - **Installation**: one bundle installs on several tablets. The hardware UUID (from which the Bluetooth address follows) and the Wi‑Fi address are no longer fixed at build time: the installer generates them at random for each tablet, writes them to the ESP, and they go into the device tree at startup. Tablets installed from one bundle used to share these values, and every tablet had the same Wi‑Fi address. An installed tablet gets its identity at the next upgrade; its hardware UUID and Bluetooth and Wi‑Fi addresses change then, and Bluetooth devices have to be paired again.
