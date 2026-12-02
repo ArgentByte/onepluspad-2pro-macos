@@ -180,6 +180,8 @@ The drivers are implemented after this device's mainline Linux port, [linux-sm87
 
 Porting macOS to a new mobile platform means implementing kernel patches and device drivers from scratch and debugging them repeatedly on real hardware, which takes substantial effort. This project is developed and maintained independently by its author. If it is useful to you, a donation helps accelerate its development. Entirely voluntary; thank you for your support.
 
+Thank you to everyone who has donated; see the [sponsor list](SPONSORS.md).
+
 Technical articles are published on the WeChat official account 熵减矩阵.
 
 <div align="center">
