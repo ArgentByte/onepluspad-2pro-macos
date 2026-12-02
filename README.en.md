@@ -46,7 +46,6 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | ✅ | Stylus | Writing with pressure and tilt; charging the stylus under macOS is not yet supported |
 | ✅ | Keyboard cover | Keyboard, media keys, Caps Lock indicator and trackpad |
 | ✅ | Trackpad gestures | Tap, drag, secondary click, scroll, zoom; three or four fingers switch desktops and open Mission Control, four-finger pinch shows the desktop |
-| ✅ | USB-C peripherals | USB keyboards, mice and other peripherals |
 | ✅ | Wi‑Fi | Connects to 5 GHz WPA2 networks from the system Wi‑Fi menu |
 | ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
 | ✅ | Battery and charging | Battery level; 9 V fast charging from USB PD chargers. A computer's USB port supplies too little power, so the battery still drains |
@@ -58,6 +57,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | 🟡 | Bluetooth | Scans for nearby devices; pairing keyboards, mice and headphones is not yet supported |
 | 🟡 | Video playback | Hardware decoding is off by default; the CPU decodes in software, which plays normally at higher power consumption |
 | ❌ | External displays | Video output is not yet supported |
+| ❌ | USB-C peripherals | USB keyboards, mice and other devices are not yet recognized |
 | ❌ | Stock 67 W fast charging, deep standby | In development |
 | ❌ | Apple Account, iCloud, App Store, online system updates, FileVault | They depend on a Mac's security chip, which this device lacks |
 | ❌ | x86 apps | Only arm64 apps are supported |

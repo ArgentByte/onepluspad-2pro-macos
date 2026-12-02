@@ -3,6 +3,10 @@
 
 [中文](CHANGELOG.md)
 
+## Unreleased
+
+- **Documentation**: USB-C peripherals are now listed as not yet supported: external USB keyboards, mice and other devices are not recognized yet (#1).
+
 ## 0.1.2
 
 2026-12-02
