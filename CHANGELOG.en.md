@@ -6,6 +6,7 @@
 ## Unreleased
 
 - **Display**: fixed the lock screen flickering after wake with some frames in red/blue-swapped colours, and the off-colour patches left on the desktop. Turnip read linear BGRA framebuffers back from GPU tile memory without resetting the channel order.
+- **USB-C**: fixed the controller's interrupt never arriving in host mode. Apple's xHCI driver unregisters and registers its interrupt again within one session, and every enable after that was refused, so no event was handled and external devices could not enumerate. A host session now uses the controller's hardware interrupt (#1).
 - **Documentation**: USB-C peripherals are now listed as not yet supported: external USB keyboards, mice and other devices are not recognized yet (#1).
 
 ## 0.1.2

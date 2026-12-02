@@ -448,7 +448,9 @@ USB host controller and Type-C observations
   xHCI driver packages, build descriptors, mac17j ABI fixture and generator
   come from https://github.com/lenzhang/UniXNU-xiaomipad8pro
   at 3365412ecd7bfe63fd7a7c83e309a25c8bec6119 (pins/usb-host.lock.toml). Board patches select the
-  SBU switch, serialize SMMU setup and borrow the gadget's domain. See the
+  SBU switch, serialize SMMU setup and borrow the gadget's domain;
+  nub-interrupt.patch keeps the nub's interrupt deliverable when Apple's
+  driver registers it again. See the
   original PianoUsbHost/UPSTREAM and PianoXhciHost/UPSTREAM for credits.
   The power provider uses PortEvents, the PAN codec and UsbcObservation from
   the existing audio/power source at 3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
