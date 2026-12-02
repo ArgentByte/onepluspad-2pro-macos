@@ -52,7 +52,7 @@ public:
         property("AppleRawAdapterDetails", details);
         details->release();
     }
-    void apply(const PbmState &b, const PianoChargeContract &c, uint64_t now) {
+    void apply(const PbmState &b, const PianoChargeContract &c, const erhaipower::ChargeView &view, uint64_t now) {
         uint32_t wantPack = 0;
         if (!pack && PE_parse_boot_argn("erhai-battery-pack", &wantPack, sizeof(wantPack)) && wantPack == 1) {
             pack = OSTypeAlloc(AppleSmartBatteryPack);
@@ -60,7 +60,7 @@ public:
             else OSSafeReleaseNULL(pack);
         }
         const int32_t *v = b.value;
-        const auto p = erhaipower::mapPower(b, c, now);
+        const auto p = erhaipower::mapPower(b, c, view, now);
         const bool online = p.online;
         const int64_t net = -(int64_t)v[PbmCurrent];
         const bool charging = p.charging;
@@ -123,20 +123,20 @@ static AppleSmartBattery *published;
 
 void invalidate() { if (published) published->stale(); }
 
-bool publish(IOService *owner, const PbmState &b, const PianoChargeContract &c, uint64_t now) {
+bool publish(IOService *owner, const PbmState &b, const PianoChargeContract &c, const ChargeView &view, uint64_t now) {
     const int fields[] = {PbmStatus, PbmPresent, PbmCapacity, PbmVoltage, PbmCurrent, PbmTemperature,
                           PbmChargeCounter, PbmDesign, PbmFull, PbmUsbOnline};
     for (int field : fields) if (!pagani_bm_has(&b, field)) return false;
-    if (!mapPower(b, c, now).valid) return false;
+    if (!mapPower(b, c, view, now).valid) return false;
     if (published) {
-        published->apply(b, c, now);
+        published->apply(b, c, view, now);
         published->updateStatus();
         return true;
     }
     AppleSmartBattery *battery = OSTypeAlloc(AppleSmartBattery);
     if (!battery || !battery->init()) { OSSafeReleaseNULL(battery); return false; }
     if (!battery->attach(owner)) { battery->release(); return false; }
-    battery->apply(b, c, now);
+    battery->apply(b, c, view, now);
     battery->updateStatus();
     published = battery;
     battery->registerService();

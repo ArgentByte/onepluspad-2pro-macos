@@ -7,9 +7,10 @@
 #include "UsbcObservation.h"
 #include "PortEvents.h"
 #include "UsbcPan.h"
-#include "ChargePolicy.h"
+#include "ChargeModel.h"
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -34,6 +35,10 @@ static Runtime runtime;
 static bool portEvents;
 static unsigned chargeLimit;
 static bool pdStop;
+static uint64_t asleep;            // s2idle time; the charge model runs on awake time
+static IOPMDriverAssertionID awake; // held while the AP supervises a charge
+static uint64_t relinkAt, relinkMs; // UCSI quarantine recovery
+static uint32_t relinks;
 static IOLock *snapshotLock;
 static PianoUsbcObservation observation;
 static uint32_t observationGeneration;
@@ -81,14 +86,16 @@ static void receive(void *, const uint8_t *bytes, uint32_t size) {
 }
 
 struct Session {
-    uint32_t epoch, pd, completed;
-    uint32_t voltageSample, inputSample, enableSample;
+    uint32_t epoch, pd, completed, decided, decideAfter, setDone;
+    // The slow fields are read once a minute; the last good value stands.
+    bool cyclesKnown, authKnown;
+    int32_t cycles, auth, hmac;
     bool ready, subscribe, awaitingSubscription, readingPdos, attemptedPdos, firstQuery;
     uint64_t deadline, refresh, slowRefresh, contractRefresh;
     PbmState battery;
     PianoChargeContract contract;
     UsbcPanState port;
-    ChargePolicy policy;
+    ChargeModel model;
 };
 static Session session;
 
@@ -100,11 +107,16 @@ static void number(const char *key, uint64_t value, unsigned bits = 32) {
 }
 static void clearMeasurements();
 static void connector(uint64_t now);
+static Facts facts(uint64_t now);
 static void reset(uint32_t epoch, uint32_t pd, bool ready) {
-    ChargePolicy policy = session.policy;
-    policy.transportReset();
+    ChargeModel model = session.model;
+    // A new charger service generation cleared the firmware's own state; a
+    // rebuilt channel only lost the replies in flight.
+    if (pd != session.pd) model.firmwareReset();
+    else model.transportReset();
     bzero(&session, sizeof(session));
-    session.policy = policy;
+    session.model = model;
+    relinkAt = 0;
     session.epoch = epoch; session.pd = pd; session.ready = ready;
     erhai_battery_init(&session.battery);
     piano_contract_init(&session.contract);
@@ -192,7 +204,15 @@ static void sample(uint64_t now) {
     if (pagani_bm_has(&b, PbmCurrent)) number("NetChargeCurrentUA", -(int64_t)b.value[PbmCurrent], 64);
     else runtime.service->removeProperty("NetChargeCurrentUA");
     connector(now);
-    bool valid = publish(runtime.service, b, session.contract, now);
+    const ChargeModel &m = session.model;
+    const Levers::Applied &enable = m.levers.applied[ChgEn];
+    ChargeView view;
+    view.supervised = m.online && m.cell.phase != Cell::Off;
+    view.full = m.full();
+    view.enabled = enable.known ? enable.value == 1 : !pagani_bm_has(&b, PbmChargeEnable) || b.value[PbmChargeEnable];
+    view.raised = m.raised(facts(now));
+    view.mv = m.fixedMv; view.ma = m.supply.lockedUA / 1000;
+    bool valid = publish(runtime.service, b, session.contract, view, now);
     flag("TelemetryValid", valid);
     number("LastRefreshUptimeMS", now, 64);
     if (valid) {
@@ -224,20 +244,126 @@ static void dispatch(const Frame &f, uint64_t now) {
     } else {
         PbmState &b = session.battery;
         uint32_t responses = b.responses;
-        const unsigned field = b.cursor;
         int result = erhai_battery_receive(&b, f.bytes, f.size);
-        if ((result == PbmAnswer || result == PbmCycleDone) && b.responses != responses &&
-            field < PbmFields && pagani_bm_has(&b, field)) {
-            if (field == PbmUsbVoltage) ++session.voltageSample;
-            if (field == PbmUsbInputLimit) ++session.inputSample;
-            if (field == PbmChargeEnable) ++session.enableSample;
-        }
         if (result == PbmEnabled) session.awaitingSubscription = false;
         if (!responses && b.responses) {
             flag("FirstScalarReply", true); number("FirstReplyUptimeMS", now, 64);
             number("FirstReplyProperty", pbat_le32(f.bytes+12)); number("FirstReplyResult", pbat_le32(f.bytes+20));
         }
     }
+}
+
+static Facts facts(uint64_t now) {
+    const PbmState &b = session.battery;
+    const PianoChargeContract &c = session.contract;
+    const int32_t *v = b.value;
+    auto has = [&](int field) { return pagani_bm_has(&b, field) != 0; };
+    Facts f;
+    Session &s = session;
+    if (has(PbmCycles)) { s.cycles = v[PbmCycles]; s.cyclesKnown = true; }
+    if (has(PbmAuth) && has(PbmHmac)) { s.auth = v[PbmAuth]; s.hmac = v[PbmHmac]; s.authKnown = true; }
+    // qcom_battmgr_buck_read: no voltage, an impossible capacity or the
+    // firmware's invalid current is no sample.
+    f.battery.known = has(PbmVoltage) && has(PbmCurrent) && has(PbmTemperature) && has(PbmCapacity) &&
+        s.cyclesKnown && s.authKnown &&
+        v[PbmVoltage] > 0 && v[PbmCapacity] >= 0 && v[PbmCapacity] <= 10000 && v[PbmCurrent] != INT32_MIN;
+    f.battery.mv = v[PbmVoltage] / 1000;
+    f.battery.ma = -v[PbmCurrent] / 1000;            // the firmware reports discharge positive
+    f.battery.temp = v[PbmTemperature] / 10;         // 0.01 C
+    f.battery.capacity = uint32_t(v[PbmCapacity]);
+    f.battery.cycles = s.cycles;
+    f.battery.qualified = s.auth == 1 && s.hmac == 1;
+    f.battery.enableKnown = has(PbmChargeEnable); f.battery.enable = uint32_t(v[PbmChargeEnable]);
+    f.battery.fccKnown = has(PbmChargeLimit); f.battery.fccUA = uint32_t(v[PbmChargeLimit]);
+    f.battery.fccMaxKnown = has(PbmChargeLimitMax) && v[PbmChargeLimitMax] > 0;
+    f.battery.fccMaxUA = uint32_t(v[PbmChargeLimitMax]);
+    f.usb.known = has(PbmUsbOnline) && has(PbmUsbVoltage) && has(PbmUsbAdapter) && has(PbmUsbInputLimit);
+    f.usb.online = v[PbmUsbOnline] != 0;
+    f.usb.vbusUV = uint32_t(v[PbmUsbVoltage]);
+    f.usb.adapterType = uint32_t(v[PbmUsbAdapter]);
+    f.usb.iclUA = uint32_t(v[PbmUsbInputLimit]);
+    f.port.known = piano_contract_status_fresh(&c, now);
+    if (f.port.known) {
+        f.port.connected = c.connected; f.port.sink = c.sink; f.port.pd = c.pd;
+        f.port.pdos = c.pdos < 7 ? c.pdos : 7;
+        for (unsigned i = 0; i < f.port.pdos; ++i) f.port.pdo[i] = c.source_pdo[i];
+    }
+    f.limit = __atomic_load_n(&chargeLimit, __ATOMIC_RELAXED);
+    f.stop = __atomic_load_n(&pdStop, __ATOMIC_RELAXED);
+    return f;
+}
+
+static void applied(OSDictionary *d, const char *key, Lever lever) {
+    const Levers::Applied &a = session.model.levers.applied[lever];
+    if (!a.known) return;
+    if (OSNumber *n = OSNumber::withNumber(a.value, 32)) { d->setObject(key, n); n->release(); }
+}
+static void telemetry(uint64_t clock) {
+    const ChargeModel &m = session.model;
+    OSDictionary *d = OSDictionary::withCapacity(14);
+    if (!d) return;
+    auto put = [&](const char *key, uint64_t value) {
+        if (OSNumber *n = OSNumber::withNumber(value, 64)) { d->setObject(key, n); n->release(); }
+    };
+    put("Path", m.supply.path);
+    put("PathReason", m.supply.reason);
+    put("CellPhase", m.cell.phase);
+    d->setObject("Held", m.held ? kOSBooleanTrue : kOSBooleanFalse);
+    applied(d, "ChargeEnable", ChgEn); applied(d, "FloatMV", Fv); applied(d, "ChargeUA", Fcc);
+    applied(d, "FullPara", FullPara); applied(d, "SetFull", SetFull);
+    applied(d, "InputLimitUA", Icl); applied(d, "PDOMV", Pdo);
+    put("BackoffMS", m.supply.backoffUntil > clock ? m.supply.backoffUntil - clock : 0);
+    put("Rearms", m.cell.rearms);
+    put("LastWriteProperty", leverAddress[m.last.lever].property);
+    put("LastWriteValue", m.last.value);
+    put("LastWriteResult", uint32_t(m.lastResult));
+    put("UCSITimeouts", session.contract.timeouts);
+    put("UCSIRelinks", relinks);
+    d->setObject("UCSIQuarantined", session.contract.quarantined ? kOSBooleanTrue : kOSBooleanFalse);
+    runtime.service->setProperty("ChargeModel", d);
+    d->release();
+}
+
+/* Hold the system awake while the AP supervises a charge: asleep, nothing
+ * ends it at full or follows the temperature regions. A CPU assertion makes
+ * IOPMrootDomain cancel any sleep transition (checkSystemCanSleep:
+ * kPMCPUAssertion), lid sleep included, and stay in dark wake instead. A
+ * computer port, a full or held battery do not need it. */
+static void keepAwake(bool want) {
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    if (!root || want == (awake != 0)) return;
+    if (want) awake = root->createPMAssertion(kIOPMDriverAssertionCPUBit, kIOPMDriverAssertionLevelOn,
+                                              runtime.service, "org.erhai.driver.ErhaiPower.charging");
+    else { root->releasePMAssertion(awake); awake = 0; }
+}
+
+/* One decision per finished battery manager cycle, never with a write in
+ * flight, and only on a cycle that started after the last write ended. */
+static void charge(uint64_t now) {
+    Session &s = session;
+    PbmState &b = s.battery;
+    ChargeModel &m = s.model;
+    const uint64_t clock = now - asleep;
+    if (b.last_set_done != s.setDone) {
+        s.setDone = b.last_set_done;
+        const PbmSet &w = b.last_set;
+        const LeverAddress &a = leverAddress[m.levers.pending.lever];
+        const bool ours = m.levers.inFlight && w.tag == m.levers.pending.lever + 1 &&
+            w.opcode == a.opcode && w.property == a.property && w.value == m.levers.pending.value;
+        if (ours) m.ack(b.last_set_result, clock);
+        s.decideAfter = b.cycles_done + (b.refresh_wanted ? 2 : 1);
+    }
+    if (m.levers.inFlight || b.queued || b.set_in_flight || s.readingPdos ||
+        b.cycles_done == s.decided || b.cycles_done < s.decideAfter) return;
+    s.decided = b.cycles_done;
+    const Facts f = facts(now);
+    const Write w = m.decide(f, clock);
+    if (w.valid) {
+        const LeverAddress &a = leverAddress[w.lever];
+        if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
+    }
+    keepAwake(!f.stop && m.online && !classify(f, m.fixedMv).computerPort && !m.full() && !m.held);
+    telemetry(clock);
 }
 
 static void pump(uint64_t now) {
@@ -267,58 +393,35 @@ static void pump(uint64_t now) {
     if (now >= s.refresh || !pagani_bm_has(&b, PbmDesign) || !pagani_bm_has(&b, PbmFull)) {
         bool slow = now >= s.slowRefresh || !pagani_bm_has(&b, PbmDesign) || !pagani_bm_has(&b, PbmFull);
         pagani_bm_refresh(&b, slow);
-        s.refresh = now + 5000;
+        // Online, the cell supervisor counts in the vendor's COUNT_TIMELIMIT.
+        const bool online = pagani_bm_has(&b, PbmUsbOnline) && b.value[PbmUsbOnline];
+        // Waiting for VBUS after the 9 V request, look every second.
+        s.refresh = now + (s.model.rising(facts(now)) ? 1000 : online ? cellPeriodMs : 5000);
         if (slow) s.slowRefresh = now + 60000;
     }
     if (now >= s.contractRefresh) {
         piano_contract_refresh(&c); s.contractRefresh = now + 5000;
     }
+    /* One UCSI transport timeout quarantines the contract until the link is
+     * rebuilt. Rebuild it 30 s later, then at doubling intervals up to 8 min
+     * while it keeps failing. */
+    if (c.quarantined) {
+        if (!relinkAt) {
+            relinkMs = relinkMs ? (relinkMs * 2 < 480000 ? relinkMs * 2 : 480000) : 30000;
+            relinkAt = now + relinkMs;
+        }
+        if (now >= relinkAt) {
+            piano_contract_link(&c, true);
+            c.connector = ERHAI_UCSI_CONNECTOR;
+            ++relinks; relinkAt = 0;
+        }
+    } else if (piano_contract_status_fresh(&c, now)) relinkMs = 0;
     if (now >= s.deadline) {
         if (s.readingPdos) s.readingPdos = false;
         else if (pagani_bm_busy(&b)) pagani_bm_timeout(&b);
     }
     if (b.cycles_done != s.completed) { s.completed = b.cycles_done; sample(now); }
-    if (!pagani_bm_busy(&b) && !b.queued && !s.readingPdos) {
-        ChargeInput input;
-        input.hardwareUA = ERHAI_PD_INPUT_MAX_UA;
-        input.known = piano_contract_status_fresh(&c, now) &&
-            pagani_bm_has(&b, PbmUsbOnline) && pagani_bm_has(&b, PbmUsbType) &&
-            pagani_bm_has(&b, PbmUsbInputLimit) && pagani_bm_has(&b, PbmCapacity);
-        input.online = c.connected && c.sink && b.value[PbmUsbOnline];
-        input.sdp = b.value[PbmUsbType] == 1;
-        input.pd = c.pd;
-        input.contractKnown = piano_contract_fresh(&c, now);
-        if (input.contractKnown) { input.contractMV = c.mv; input.contractUA = c.ma * 1000; }
-        input.contractSample = c.seq;
-        input.currentMaxUA = pagani_bm_has(&b, PbmUsbCurrentMax) ? (uint32_t)b.value[PbmUsbCurrentMax] : 0;
-        if (piano_contract_fresh(&c, now)) for (unsigned j = 0; j < c.pdos; ++j) {
-            uint32_t pdo = c.source_pdo[j];
-            if (!(pdo >> 30) && ((pdo >> 10) & 1023) == 180 && (pdo & 1023)) {
-                input.fixed9 = true; input.sourceUA = (pdo & 1023) * 10000;
-            }
-        }
-        input.inputKnown = pagani_bm_has(&b, PbmUsbInputLimit);
-        input.inputUA = (uint32_t)b.value[PbmUsbInputLimit];
-        input.inputSample = s.inputSample;
-        input.enableKnown = pagani_bm_has(&b, PbmChargeEnable);
-        input.enabled = b.value[PbmChargeEnable] != 0;
-        input.enableSample = s.enableSample;
-        input.capacity = (uint32_t)b.value[PbmCapacity];
-        input.voltageKnown = pagani_bm_has(&b, PbmUsbVoltage);
-        input.voltageUV = (uint32_t)b.value[PbmUsbVoltage];
-        input.voltageSample = s.voltageSample;
-        s.policy.limit = __atomic_load_n(&chargeLimit, __ATOMIC_RELAXED);
-        s.policy.stop = __atomic_load_n(&pdStop, __ATOMIC_RELAXED);
-        s.policy.tick(b, input, now);
-        number("PDPolicyStage", s.policy.stage);
-        flag("PDRestoreFailed", s.policy.restoreFailed);
-        number("PDPendingSetter", s.policy.pending);
-        number("PDRequestedInputUA", s.policy.requestedUA);
-        flag("PDInputOwned", s.policy.ownsInput);
-        flag("PDVoltageOwned", s.policy.ownsVoltage);
-        flag("PDChargeHoldOwned", s.policy.ownsCharge);
-        flag("PDTransitionFailed", s.policy.failed);
-    }
+    charge(now);
     /* If UCSI lacks GET_PDOS, read the board's source objects between two
      * agreeing connector-status replies. Keep the battery owner serialized. */
     bool verify = c.stage == PianoContractVerify && !c.wire && !c.in_flight && !(c.features & 16u);
@@ -340,7 +443,8 @@ static void pump(uint64_t now) {
         if (n) {
             if (piano_adsp_send(runtime.channel, bytes, n)) pagani_bm_timeout(&b);
             else {
-                s.deadline = now + 1000;
+                // The vendor kernel waits 2.5 s for the answer to a write.
+                s.deadline = now + (b.set_in_flight ? 2500 : 1000);
                 if (s.firstQuery) { s.firstQuery = false; flag("FirstQueryQueued", true); }
             }
         }
@@ -404,7 +508,8 @@ static void worker(void *, wait_result_t) {
                 // battery queries falsely time out or quarantine across sleep.
                 uint64_t slept = wokeAt - sleepStart;
                 if (session.deadline) session.deadline += slept;
-                session.policy.slept(slept);
+                asleep += slept;
+                session.model.wake();
                 PianoChargeContract &c = session.contract;
                 if (c.sent_ms) c.sent_ms += slept;
                 if (c.command_ms) c.command_ms += slept;
@@ -433,8 +538,10 @@ static bool start(IOService *service) {
     PE_parse_boot_argn("erhai-port-events", &events, sizeof(events));
     portEvents = events != 0;
     PE_parse_boot_argn("erhai-charge-limit", &chargeLimit, sizeof(chargeLimit));
-    if (!ChargePolicy::validLimit(chargeLimit)) chargeLimit = 0;
+    if (!ChargeModel::validLimit(chargeLimit)) chargeLimit = 0;
     runtime.service = service;
+    session.model.fixedMv = ERHAI_FIXED_PD_MV;
+    session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
     flag("ChargerServiceReady", false); flag("TelemetryValid", false); flag("PMICChannelUp", false);
     thread_t th;
     if (kernel_thread_start(worker, nullptr, &th) != KERN_SUCCESS) {
@@ -459,13 +566,14 @@ class ErhaiPower : public IOService {
     OSDeclareDefaultStructors(ErhaiPower)
 public:
     void stop(IOService *provider) override {
+        // The worker returns to 5 V and drops its sleep assertion on its next decision.
         __atomic_store_n(&erhaipower::pdStop, true, __ATOMIC_RELAXED);
         IOService::stop(provider);
     }
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
         OSNumber *n = dict ? OSDynamicCast(OSNumber, dict->getObject("erhai-charge-limit")) : nullptr;
-        if (!n || !erhaipower::ChargePolicy::validLimit(n->unsigned64BitValue()) || n->unsigned64BitValue() > 80)
+        if (!n || n->unsigned64BitValue() > 80 || !erhaipower::ChargeModel::validLimit(n->unsigned32BitValue()))
             return kIOReturnBadArgument;
         __atomic_store_n(&erhaipower::chargeLimit, n->unsigned32BitValue(), __ATOMIC_RELAXED);
         return kIOReturnSuccess;

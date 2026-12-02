@@ -230,6 +230,8 @@ speaker_mix = [
 
 [power]
 battery_layout = "oplus"
+# Fixed PDO the stock charger protocol table raises to (oplus-chg-erhai-common.dtsi, PD 9 V).
+fixed_pd_mv = 9000
 ## PM8550 HAL usb_icl[] maximum, qcom_battmgr.c at Linux 658c139d.
 fixed_pd_max_input_ua = 3000000
 glink_channel = "PMIC_RTR_ADSP_APPS"

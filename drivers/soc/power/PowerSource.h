@@ -3,7 +3,9 @@
 #include <IOKit/IOService.h>
 #include "BatteryWire.h"
 #include "ChargeContract.h"
+#include "PowerSourceMap.h"
 namespace erhaipower {
-bool publish(IOService *owner, const PbmState &battery, const PianoChargeContract &contract, uint64_t now);
+bool publish(IOService *owner, const PbmState &battery, const PianoChargeContract &contract,
+             const ChargeView &view, uint64_t now);
 void invalidate();
 }

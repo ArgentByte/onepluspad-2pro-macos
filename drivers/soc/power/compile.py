@@ -22,6 +22,7 @@ if board['battery_layout'] != 'oplus' or not 1 <= board['ucsi_connector'] <= 127
     '// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
     f'#define ERHAI_PMIC_CHANNEL {json.dumps(board["glink_channel"])}\n'
     f'#define ERHAI_UCSI_CONNECTOR {board["ucsi_connector"]}\n'
+    f'#define ERHAI_FIXED_PD_MV {board["fixed_pd_mv"]}\n'
     f'#define ERHAI_PD_INPUT_MAX_UA {board["fixed_pd_max_input_ua"]}\n')
 drivers = runpy.run_path(str(repo/'tools/build-support/drivers.py'))
 drivers['compile_driver']('ErhaiPower',

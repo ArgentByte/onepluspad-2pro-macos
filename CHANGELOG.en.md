@@ -7,6 +7,12 @@
 
 - **Display**: fixed the lock screen flickering after wake with some frames in red/blue-swapped colours, and the off-colour patches left on the desktop. Turnip read linear BGRA framebuffers back from GPU tile memory without resetting the channel order.
 - **USB-C**: fixed the controller's interrupt never arriving in host mode. Apple's xHCI driver unregisters and registers its interrupt again within one session, and every enable after that was refused, so no event was handled and external devices could not enumerate. A host session now uses the controller's hardware interrupt (#1).
+- **Charging**: charging is now one model: a path is chosen by the kind of charger, a path that fails falls back to the next one, and the system decides when the battery is full, when to recharge, and the charge voltage and current for the cell temperature.
+  - USB PD chargers actually stayed at 5 V: the charger firmware reports a PD charger sitting at 5 V as a computer's USB port, so the driver never asked for 9 V (#2). The source is now identified from the adapter type property and the Type-C contract.
+  - New cell supervision: charging stops when the battery is full and resumes when the voltage falls back; the charge voltage follows temperature bands, the charge current is limited when cold, and charging stops on cell over-voltage. None of this was done before; only the firmware's defaults applied.
+  - A charge the firmware's own charge timer ended is started again automatically.
+  - While a charger is connected (other than a computer's USB port) and the battery is not full, the system does not sleep.
+  - The 80% limit of the `erhai-charge-limit=80` boot argument applies to every power source.
 - **Documentation**: USB-C peripherals are now listed as not yet supported: external USB keyboards, mice and other devices are not recognized yet (#1).
 
 ## 0.1.2
