@@ -207,7 +207,8 @@ def usb_host():
             'tooling/k27/k27_tree.py', 'tooling/k27/kext/PianoUsbHostStackA2.json')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
-        for name in ('erhai-usb-host.patch', 'erhai-usb-host-loan.patch', 'session-lifecycle.patch', 'nub-interrupt.patch'):
+        for name in ('erhai-usb-host.patch', 'erhai-usb-host-loan.patch', 'session-lifecycle.patch', 'nub-interrupt.patch',
+                     'host-role.patch'):
             run('patch', '--batch', '--fuzz=0', '-p1', '-d', stage, '-i', host / name)
         pkg = stage / 'package'
         compile_driver('PianoUsbHost', [pkg / 'PianoUsbHost/PianoUsbHost.cpp'],
@@ -247,7 +248,7 @@ def usb_driver():
             'package/PianoUsbHost/SmmuIdentity.h', 'package/common/PianoIrq.h')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
-        for patch in ('erhai-usb.patch', 'usb-output-queue.patch', 'usb-wedge-recovery.patch'):
+        for patch in ('erhai-usb.patch', 'usb-output-queue.patch', 'usb-wedge-recovery.patch', 'usb-host-repeater.patch'):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', DRIVERS / 'soc/usb/patches' / patch)
         usb = stage / 'package/PianoDwc3'
