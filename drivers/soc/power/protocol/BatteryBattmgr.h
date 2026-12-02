@@ -41,11 +41,16 @@ extern "C" {
 /* Property layouts. */
 enum {PbmLayoutUnknown = 0, PbmLayoutOplus = 1, PbmLayoutQti = 2};
 
-/* Battery property numbers this driver writes (stable in both layouts unless noted). */
+/* Property numbers this driver writes (stable in both layouts unless noted). */
 enum {
+    PbmPropFloatVoltage = 8,        /* battery: float voltage, mV */
     PbmPropChargeControlLimit = 10, /* battery: charge current limit, uA (the kernel's "charge control limit" in microamperes) */
     PbmPropOplusChargeEnable = 24,  /* battery, OPLUS layout only: BATT_CHG_EN 0/1 */
+    PbmPropOplusSetPdo = 25,        /* battery, OPLUS layout only: fixed PDO voltage, mV */
+    PbmPropOplusFullPara = 48,      /* battery, OPLUS layout only: gauge full parameters (temperature region, FFC stage) */
+    PbmPropOplusSetFull = 64,       /* battery, OPLUS layout only: the AP's full decision for the gauge */
     PbmPropUsbInputLimit = 5,       /* usb: input current limit, uA; 0 suspends the input, 0xffffffff lifts the host's limit */
+    PbmPropOplusRerunAicl = 67,     /* usb, OPLUS layout only: rerun input current limit detection, value 0 */
 };
 
 /* The fields a refresh reads, in order (at most 32: valid has a bit per field). */
@@ -53,7 +58,7 @@ enum {
     PbmStatus, PbmPresent, PbmCapacity, PbmVoltage, PbmCurrent, PbmChargeType, PbmChargeLimit, PbmHealth,
     PbmTemperature, PbmChargeCounter, PbmTimeToFull, PbmTimeToEmpty, PbmChargeEnable, PbmCycles, PbmDesign, PbmFull,
     PbmUsbOnline, PbmUsbVoltage, PbmUsbCurrent, PbmUsbCurrentMax, PbmUsbInputLimit, PbmUsbType, PbmUsbAdapter, PbmUsbRealType,
-    PbmProbe12, PbmProbe13,
+    PbmProbe12, PbmProbe13, PbmChargeLimitMax, PbmAuth, PbmHmac,
     PbmFields
 };
 

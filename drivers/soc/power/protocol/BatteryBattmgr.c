@@ -17,7 +17,9 @@
 /* Battery: status 0, health 1, present 2, charge type 3, capacity 4 (hundredths of a percent), voltage now 7 (uV), current now 9 (uA,
  * discharge positive), charge control limit 10 (uA), then by layout: temperature (hundredths of a degree), charge counter (uAh), cycles,
  * design and full capacity (uAh), time to full and to empty (s); OPLUS BATT_CHG_EN 24. USB: online 0, voltage now 1 (uV), current now
- * 3 (uA), current max 4, input current limit 5 (uA), type 6, adapter type 7 (POWER_SUPPLY_USB_TYPE), real type 11. */
+ * 3 (uA), current max 4, input current limit 5 (uA), type 6, adapter type 7 (POWER_SUPPLY_USB_TYPE), real type 11. Battery 11 is the
+ * charge current rating (uA); OPLUS 30 and 40 are the gauge authentication results (1: genuine). The OPLUS battery properties 25 and 26
+ * are write-only commands there and are never read. */
 static const struct {uint8_t opcode, oplus, qti, flags;} kFields[PbmFields] = {
     [PbmStatus] = {PBM_OP_BATTERY_GET, 0, 0, 0},
     [PbmPresent] = {PBM_OP_BATTERY_GET, 2, 2, 0},
@@ -45,6 +47,9 @@ static const struct {uint8_t opcode, oplus, qti, flags;} kFields[PbmFields] = {
     [PbmUsbRealType] = {PBM_OP_USB_GET, 11, 11, F_SLOW},
     [PbmProbe12] = {PBM_OP_BATTERY_GET, 12, 12, F_PROBE},
     [PbmProbe13] = {PBM_OP_BATTERY_GET, 13, 13, F_PROBE},
+    [PbmChargeLimitMax] = {PBM_OP_BATTERY_GET, 11, 11, F_SLOW},
+    [PbmAuth] = {PBM_OP_BATTERY_GET, 30, NA, F_LAYOUT | F_SLOW},
+    [PbmHmac] = {PBM_OP_BATTERY_GET, 40, NA, F_LAYOUT | F_SLOW},
 };
 
 static void header(uint8_t *out, uint32_t type, uint32_t opcode)
@@ -169,11 +174,14 @@ static int finish(PbmState *b)
 
 static int set_allowed(const PbmState *b, uint32_t opcode, uint32_t property)
 {
-    if (opcode == PBM_OP_USB_SET) return property == PbmPropUsbInputLimit;
-    if (opcode != PBM_OP_BATTERY_SET) return 0;
-    if (property == PbmPropChargeControlLimit) return 1;
     /* Vendor properties only with the OPLUS layout established by the probes: a wrong number could hit, for instance, the ship mode. */
-    return property == PbmPropOplusChargeEnable && b->layout == PbmLayoutOplus && !b->layout_assumed;
+    const int oplus = b->layout == PbmLayoutOplus && !b->layout_assumed;
+    if (opcode == PBM_OP_USB_SET)
+        return property == PbmPropUsbInputLimit || (property == PbmPropOplusRerunAicl && oplus);
+    if (opcode != PBM_OP_BATTERY_SET) return 0;
+    if (property == PbmPropFloatVoltage || property == PbmPropChargeControlLimit) return 1;
+    return oplus && (property == PbmPropOplusChargeEnable || property == PbmPropOplusSetPdo ||
+                     property == PbmPropOplusFullPara || property == PbmPropOplusSetFull);
 }
 
 int pagani_bm_set(PbmState *b, uint32_t opcode, uint32_t property, uint32_t value, uint32_t tag)

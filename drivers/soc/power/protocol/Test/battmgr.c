@@ -10,10 +10,10 @@
 
 typedef struct {
     int layout;                     /* PbmLayoutOplus or PbmLayoutQti */
-    int32_t battery[32], usb[16];
-    uint32_t battery_fail;          /* bit per battery property answered with an error */
+    int32_t battery[64], usb[128];
+    uint64_t battery_fail;          /* bit per battery property answered with an error */
     uint32_t set_result;
-    unsigned asked_battery[32], asked_usb[16];
+    unsigned asked_battery[64], asked_usb[128];
     uint32_t set_op[16], set_prop[16], set_value[16];
     unsigned sets;
 } Fw;
@@ -49,12 +49,12 @@ static uint32_t fw_answer(Fw *f, const uint8_t *request, uint8_t *out)
     pbat_put32(out + 12, property);
     uint32_t answer = 0, result = 0;
     if (opcode == PBM_OP_BATTERY_GET) {
-        CHECK(property < 32);
+        CHECK(property < 64);
         f->asked_battery[property]++;
         answer = (uint32_t)f->battery[property];
         result = (f->battery_fail >> property) & 1u;
     } else if (opcode == PBM_OP_USB_GET) {
-        CHECK(property < 16);
+        CHECK(property < 128);
         f->asked_usb[property]++;
         answer = (uint32_t)f->usb[property];
     } else {
@@ -63,8 +63,8 @@ static uint32_t fw_answer(Fw *f, const uint8_t *request, uint8_t *out)
         f->set_op[f->sets] = opcode; f->set_prop[f->sets] = property; f->set_value[f->sets] = value; f->sets++;
         result = f->set_result;
         if (!result) {
-            if (opcode == PBM_OP_USB_SET) f->usb[property & 15] = (int32_t)value;
-            else f->battery[property & 31] = (int32_t)value;
+            if (opcode == PBM_OP_USB_SET) f->usb[property & 127] = (int32_t)value;
+            else f->battery[property & 63] = (int32_t)value;
         }
         answer = value;
     }
@@ -129,7 +129,7 @@ static void test_oplus(void)
     pagani_bm_refresh(&b, 0);
     /* First cycle: the common fields, the slow ones (nothing read yet) and the probes; nothing whose number depends on the layout. */
     const unsigned first = run_cycle(&b, &f);
-    CHECK(first == 18);
+    CHECK(first == 19);
     static const unsigned common[] = {0, 1, 2, 3, 4, 7, 9, 10};
     for (unsigned i = 0; i < sizeof common / sizeof common[0]; ++i) CHECK(f.asked_battery[common[i]] == 1);
     CHECK(f.asked_battery[12] == 1 && f.asked_battery[13] == 1);   /* the probes */
@@ -164,7 +164,8 @@ static void test_oplus(void)
     CHECK(!f.asked_battery[1] && !f.asked_battery[15] && !f.asked_battery[16] && !f.asked_battery[17] && !f.asked_usb[11]);
     CHECK(pagani_bm_has(&b, PbmFull) && pagani_bm_has(&b, PbmDesign));   /* kept from the slow cycle */
     pagani_bm_refresh(&b, 1);
-    CHECK(run_cycle(&b, &f) == 24);   /* and health, cycles, design, full, the real USB type */
+    CHECK(run_cycle(&b, &f) == 27);   /* and health, cycles, design, full, the real USB type, rating, authentication */
+    CHECK(f.asked_battery[11] && f.asked_battery[30] && f.asked_battery[40] && !f.asked_battery[25] && !f.asked_battery[26]);
 }
 
 static void test_qti(void)
