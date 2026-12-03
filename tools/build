@@ -721,6 +721,10 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
               project=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
+    for key in ('dtc', 'libfdt'):
+        deb = directory / PIN[key]['filename']
+        stage_file(PIN[key], inputs, deb)
+        run('dpkg-deb', '-x', deb, directory / 'tools')
     (directory / 'erhai-abl.dtb').write_bytes(linux_release(inputs, directory)['dtb'])
     firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     suffix = '-persistent' if persistent else ''
@@ -815,7 +819,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
         '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '-v', f'{output}:/build',
         '-v', f'{REPO}:/project:ro', *mounts, '-w', '/build', '-e', 'HOME=/build',
-        '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', f'PROJECT_REVISION={revision}',
+        '-e', 'PATH=/build/boot-inputs/tools/usr/bin:/usr/lib/llvm-21/bin:/usr/bin:/bin',
+        '-e', 'LD_LIBRARY_PATH=/build/boot-inputs/tools/usr/lib/x86_64-linux-gnu', '-e', f'PROJECT_REVISION={revision}',
         '-e', 'PYTHONDONTWRITEBYTECODE=1', PIN['container']['image'], *command)
     print(output / filename)
 
