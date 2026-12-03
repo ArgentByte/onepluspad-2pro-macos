@@ -5,6 +5,7 @@
 // Type-C partner's PD capabilities are the stronger evidence for a fixed PDO.
 #pragma once
 #include <stdint.h>
+#include "ChargePump.h"
 
 namespace erhaipower {
 struct Facts {
@@ -22,6 +23,9 @@ struct Facts {
     struct {
         bool known = false, online = false;
         uint32_t vbusUV = 0, adapterType = 0, iclUA = 0; // USB properties 1, 7, 5
+        bool ibusKnown = false, realKnown = false, cidKnown = false;
+        int32_t ibusUA = 0;          // USB property 3, USB_CURR_NOW
+        uint32_t realType = 0, cid = 0; // USB property 11; OPLUS USB property 21, plug detection
     } usb;
     struct {
         bool known = false;          // UCSI connector status is fresh
@@ -31,11 +35,14 @@ struct Facts {
     } port;
     unsigned limit = 0;              // user end threshold in %, 0 or 80
     bool stop = false;               // the driver is stopping
+    PumpStatus pump;                 // the charge pump session's last report
 };
 
 struct Source {
     bool online = false, computerPort = false, portKnown = false, pd = false;
     bool listed = false;             // a source list starting with vSafe5V is known
+    bool dedicated = false;          // a charger, not a data port: the AP may take its D+/D-
+    bool guess = false;              // unknown or Type-C current without PD: perhaps a charger
     uint32_t fixedUA = 0;            // current of the board's fixed PDO, 0 none
 };
 
@@ -50,14 +57,25 @@ inline Source classify(const Facts &f, uint32_t fixedMv) {
     // POWER_SUPPLY_USB_TYPE_SDP (1) and _CDP (3). PD_SDP (17) is a PD source.
     s.computerPort = s.online && (f.usb.adapterType == 1 || f.usb.adapterType == 3);
     s.pd = f.port.connected && f.port.sink && f.port.pd;
+    // Without a PD partner: HVDCP (0x80..0x82 in property 7 or 11), DCP (2)
+    // or an Apple brick (9). Unknown and Type-C current (0, 5) take the USB
+    // data role in Linux, which this driver does not see: such a source is
+    // only a guess, worth one try per attachment.
+    const uint32_t type = f.usb.adapterType, real = f.usb.realKnown ? f.usb.realType : 0;
+    s.dedicated = s.online && ((type >= 0x80 && type <= 0x82) || (real >= 0x80 && real <= 0x82) ||
+                               type == 2 || type == 9);
     // A PD source whose list could not be read (the firmware list publishes
     // as empty) is not known: an empty list is no evidence about 9 V.
     s.portKnown = f.port.known && !(s.pd && !f.port.pdos);
     if (!s.portKnown) { s.pd = false; return s; }
+    if (s.pd) s.dedicated = false;
+    s.guess = s.online && !s.pd && (type == 0 || type == 5);
     // The mandatory first object must be vSafe5V. Never infer a fixed
     // voltage from a programmable range.
     if (!s.pd || !f.port.pdos || f.port.pdos > 7 || !fixedPdo(f.port.pdo[0], 5000)) return s;
     s.listed = true;
+    // A PD charger whose first object does not claim USB communication.
+    s.dedicated = s.online && !(f.port.pdo[0] & (1u << 26));
     for (unsigned i = 0; i < f.port.pdos; ++i)
         if (fixedPdo(f.port.pdo[i], fixedMv)) { s.fixedUA = (f.port.pdo[i] & 1023u) * 10000u; break; }
     return s;

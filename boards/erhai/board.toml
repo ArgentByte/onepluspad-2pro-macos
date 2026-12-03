@@ -237,6 +237,8 @@ battery_layout = "oplus"
 fixed_pd_mv = 9000
 ## PM8550 HAL usb_icl[] maximum, qcom_battmgr.c at Linux 658c139d.
 fixed_pd_max_input_ua = 3000000
+# Input limit at 5 V for a charger known to speak SUPERVOOC (stock input-power-mw, 10 W).
+pump_source_5v_input_ua = 2000000
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 

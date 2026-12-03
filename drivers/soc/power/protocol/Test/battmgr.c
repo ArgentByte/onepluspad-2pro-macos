@@ -157,14 +157,16 @@ static void test_oplus(void)
     CHECK(b.value[PbmVoltage] == 3950000 && b.value[PbmCurrent] == 812000 && b.value[PbmChargeLimit] == 3000000);
     CHECK(pagani_bm_property(&b, PbmTemperature) == 12 && pagani_bm_property(&b, PbmChargeEnable) == 24);
     CHECK(pagani_bm_next(&b, request) == 0);
-    /* A plain refresh skips health, cycles, design, full and the real USB type. */
+    /* A plain refresh skips health, cycles, design and full; the USB types and the plug detection are read every cycle. */
     clear_asked(&f);
+    f.usb[21] = 1; f.usb[26] = 0x13;
     pagani_bm_refresh(&b, 0);
-    CHECK(run_cycle(&b, &f) == 19);   /* 12 battery and 7 USB fields */
-    CHECK(!f.asked_battery[1] && !f.asked_battery[15] && !f.asked_battery[16] && !f.asked_battery[17] && !f.asked_usb[11]);
+    CHECK(run_cycle(&b, &f) == 22);   /* 12 battery and 10 USB fields */
+    CHECK(!f.asked_battery[1] && !f.asked_battery[15] && !f.asked_battery[16] && !f.asked_battery[17]);
+    CHECK(f.asked_usb[11] == 1 && b.value[PbmUsbCid] == 1 && b.value[PbmUsbFastType] == 0x13);
     CHECK(pagani_bm_has(&b, PbmFull) && pagani_bm_has(&b, PbmDesign));   /* kept from the slow cycle */
     pagani_bm_refresh(&b, 1);
-    CHECK(run_cycle(&b, &f) == 27);   /* and health, cycles, design, full, the real USB type, rating, authentication */
+    CHECK(run_cycle(&b, &f) == 29);   /* and health, cycles, design, full, rating, authentication */
     CHECK(f.asked_battery[11] && f.asked_battery[30] && f.asked_battery[40] && !f.asked_battery[25] && !f.asked_battery[26]);
 }
 

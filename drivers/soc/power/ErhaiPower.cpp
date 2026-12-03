@@ -43,6 +43,7 @@ static IOLock *snapshotLock;
 static PianoUsbcObservation observation;
 static uint32_t observationGeneration;
 static uint32_t observationPD;
+static PumpStatus pumpStatus;      // the charge pump session's report; no session reports yet
 
 extern "C" void piano_usbc_observation(PianoUsbcObservation *out) {
     IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
@@ -282,6 +283,10 @@ static Facts facts(uint64_t now) {
     f.usb.vbusUV = uint32_t(v[PbmUsbVoltage]);
     f.usb.adapterType = uint32_t(v[PbmUsbAdapter]);
     f.usb.iclUA = uint32_t(v[PbmUsbInputLimit]);
+    f.usb.ibusKnown = has(PbmUsbCurrent); f.usb.ibusUA = v[PbmUsbCurrent];
+    f.usb.realKnown = has(PbmUsbRealType); f.usb.realType = uint32_t(v[PbmUsbRealType]);
+    f.usb.cidKnown = has(PbmUsbCid); f.usb.cid = uint32_t(v[PbmUsbCid]);
+    f.pump = pumpStatus;
     f.port.known = piano_contract_status_fresh(&c, now);
     if (f.port.known) {
         f.port.connected = c.connected; f.port.sink = c.sink; f.port.pd = c.pd;
@@ -362,7 +367,7 @@ static void charge(uint64_t now) {
         const LeverAddress &a = leverAddress[w.lever];
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
     }
-    keepAwake(!f.stop && m.online && !classify(f, m.fixedMv).computerPort && !m.full() && !m.held);
+    keepAwake(!f.stop && m.online && !m.unpowered(clock) && !m.computerPort(f) && !m.full() && !m.held);
     telemetry(clock);
 }
 
@@ -542,6 +547,7 @@ static bool start(IOService *service) {
     runtime.service = service;
     session.model.fixedMv = ERHAI_FIXED_PD_MV;
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
+    session.model.pumpSourceUA = ERHAI_PUMP_SOURCE_5V_UA;
     flag("ChargerServiceReady", false); flag("TelemetryValid", false); flag("PMICChannelUp", false);
     thread_t th;
     if (kernel_thread_start(worker, nullptr, &th) != KERN_SUCCESS) {

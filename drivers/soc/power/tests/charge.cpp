@@ -18,19 +18,44 @@ struct Sim {
     std::vector<Write> log;
     std::vector<int> results;     // firmware answers for the next writes, 0 when empty
     int reject = -1;              // a lever the firmware always refuses
+    bool stuck = false;           // the pump session does not step
+    bool stuckOnOpen = false;     // ... from the first open on
+    bool wanted = false;          // the session as the pump last saw it
+    uint32_t attachment = 0;
 
     Sim() {
         f.battery.known = true; f.battery.mv = 4000; f.battery.ma = 1000; f.battery.temp = 250;
         f.battery.capacity = 5000; f.battery.cycles = 10; f.battery.qualified = true;
         f.battery.fccKnown = f.battery.fccMaxKnown = f.battery.enableKnown = true;
         f.battery.fccUA = 4000000; f.battery.fccMaxUA = 6000000; f.battery.enable = 1;
-        f.usb.known = f.usb.online = true; f.usb.vbusUV = 5000000; f.usb.adapterType = 17; f.usb.iclUA = 1500000;
+        f.usb.known = f.usb.online = f.usb.ibusKnown = true; f.usb.vbusUV = 5000000; f.usb.adapterType = 17; f.usb.iclUA = 1500000;
         f.port.known = f.port.connected = f.port.sink = f.port.pd = true;
         f.port.pdos = 2; f.port.pdo[0] = fixed(5000, 3000); f.port.pdo[1] = fixed(9000, 5000);
     }
     void dcp() { f.usb.adapterType = 2; f.port.pd = false; f.port.pdos = 0; }
+    // A charger without PD whose D+/D- the pump may take, and a pump that is there.
+    void brick() { dcp(); f.pump.ready = true; }
     bool step() {
         const Write w = m.decide(f, now);
+        if (stuckOnOpen && m.pumpWant.session) stuck = true;
+        if (stuck) goto written;
+        // The pump session steps with what the model wants before the next
+        // decision: it detaches on a new attachment, opens on the rising edge
+        // and closes on the falling one, keeping the result of a session that
+        // ended by itself.
+        if (m.pumpWant.attachment != attachment) {
+            attachment = m.pumpWant.attachment;
+            f.pump.end = PumpStatus::Idle;
+            f.pump.responded = f.pump.faulted = false;
+        }
+        if (m.pumpWant.session && !wanted) f.pump.end = PumpStatus::Running;
+        if (!m.pumpWant.session && wanted) {
+            if (f.pump.end == PumpStatus::Running) f.pump.end = PumpStatus::Idle;
+            f.pump.delivering = f.pump.needsBuckOff = f.pump.buckReady = false;
+        }
+        wanted = m.pumpWant.session;
+        f.pump.seen = m.pumpWant.sequence;
+    written:
         if (!w.valid) return false;
         log.push_back(w);
         int r = w.lever == reject ? 7 : 0;
@@ -42,9 +67,20 @@ struct Sim {
         now += 50;
         return true;
     }
-    // Decisions until nothing is left to write, then the 4 s refresh.
-    void tick() { while (step()) {} now += 4000; }
-    void run(uint64_t ms) { const uint64_t end = now + ms; while (now < end) tick(); }
+    // Decisions until nothing is left to write, then the refresh (4 s, 1 s
+    // while the input is changing).
+    void tick(uint64_t period = 4000) { while (step()) {} now += period; }
+    void run(uint64_t ms, uint64_t period = 4000) { const uint64_t end = now + ms; while (now < end) tick(period); }
+    // A pump session from insertion to its normal end, and the close.
+    void tail() {
+        tick(1000);
+        const size_t at = mark();
+        f.pump.responded = f.pump.delivering = f.pump.needsBuckOff = true; f.usb.ibusUA = 0; tick(1000);
+        f.pump.buckReady = true; tick(1000);
+        f.pump.end = PumpStatus::Tail; f.pump.delivering = false; tick(1000);
+        assert(m.supply.pump.closing && m.supply.suspended && mark() == at + 1);   // nothing moves until closed
+        tick(1000);
+    }
     size_t mark() const { return log.size(); }
     int find(Lever l, uint32_t v, size_t from = 0) const {
         for (size_t i = from; i < log.size(); ++i) if (log[i].lever == l && log[i].value == v) return int(i);
@@ -214,9 +250,183 @@ int main() {
         assert(s.find(ChgEn, 0, at) == int(at) && s.find(Fv, 4490, at) > int(at) && s.lastEnable() == 1);
         assert(s.count(Aicl, at) == 1 && s.count(Icl, at) == 0 && s.count(Pdo, at) == 0);
     }
+    // The charge pump path (qcom_battmgr.c pd_update's serial line at 923afcd8b90b).
+    { // An SVOOC brick: the cell plan, then a session at 5 V once the pump measured its connector;
+      // ICL 0 only after the curve; the buck sample after its answer.
+        Sim s; s.brick(); s.tick(1000);
+        assert(s.m.pumpWant.session && s.m.supply.path == Supply::Pump && s.m.rising(s.f) && s.lastEnable() == 1);
+        s.f.pump.responded = s.f.pump.delivering = true; const size_t at = s.mark(); s.run(3000, 1000);
+        assert(s.mark() == at);                                        // the session owns input and cell
+        s.f.pump.needsBuckOff = true; s.f.usb.ibusUA = 2000;
+        assert(s.step() && s.log[at].lever == Icl && s.log[at].value == 0 && !s.m.pumpWant.buckSampled);
+        assert(!s.step() && s.m.pumpWant.buckSampled && s.m.pumpWant.buckUA == 2000);
+        s.f.pump.buckReady = true;
+        assert(!s.step() && !s.m.pumpWant.buckSampled && s.m.supply.reason == Supply::InUse);
+        assert(s.m.computerPort(s.f) == false);
+    }
+    { // Declined: a PD charger takes 9 V once the session reports closed and the pump is not tried
+      // again; a DCP brick stays at 5 V and is tried again after 30 s, then 60 s.
+        Sim s; s.f.pump.ready = true; s.tick(1000);                     // an original adapter with PD: no 9 V first
+        assert(s.m.pumpWant.session && s.m.supply.path == Supply::Pump && s.count(Pdo) == 0 && s.count(Icl) == 0);
+        s.f.pump.end = PumpStatus::Declined; s.f.pump.seen = s.m.pumpWant.sequence;
+        assert(!s.step() && !s.m.pumpWant.session && s.m.supply.path == Supply::Pump && s.m.supply.pump.closing);
+        s.tick(1000);
+        assert(!s.m.supply.pump.closing && s.find(Icl, 500000) > s.find(ChgEn, 1) && s.find(Pdo, 9000) > s.find(Icl, 500000));
+        s.f.usb.vbusUV = 9000000; s.run(600000);
+        assert(!s.m.pumpWant.session && s.m.raised(s.f) && s.m.supply.reason == Supply::PumpDeclined);
+        Sim d; d.brick(); d.tick(1000); d.f.pump.end = PumpStatus::Declined; d.tick(1000); d.tick(1000);
+        assert(!d.m.pumpWant.session && d.lastEnable() == 1 && d.count(Aicl) == 1 && d.count(Icl) == 0);
+        d.run(24000); assert(!d.m.pumpWant.session);
+        d.run(12000); assert(d.m.pumpWant.session);
+        d.f.pump.end = PumpStatus::Declined; d.tick(1000);
+        d.run(52000); assert(!d.m.pumpWant.session);
+        d.run(12000); assert(d.m.pumpWant.session);
+    }
+    { // Failed after delivering on a PD charger: 9 V, then 30 s after the last delivery back to 5 V and a new session.
+        Sim s; s.f.pump.ready = true; s.tick(1000);
+        s.f.pump.responded = s.f.pump.delivering = true; s.tick(1000);
+        s.f.pump.delivering = false; s.f.pump.end = PumpStatus::Failed; s.tick(1000);
+        assert(!s.m.pumpWant.session && s.find(Pdo, 9000) < 0);           // 9 V only once closed
+        s.tick(1000); assert(s.find(Pdo, 9000) >= 0);
+        s.f.usb.vbusUV = 9000000; s.run(20000); size_t at = s.mark();
+        assert(s.m.raised(s.f) && s.m.supply.reason == Supply::PumpBackoff);
+        s.run(12000); assert(s.find(Icl, 500000, at) >= 0 && s.find(Pdo, 5000, at) > s.find(Icl, 500000, at));
+        assert(!s.m.pumpWant.session);                                  // VBUS still 9 V
+        s.f.usb.vbusUV = 5000000; s.run(3000, 1000);
+        assert(s.find(Icl, 1500000, at) > s.find(Pdo, 5000, at) && s.m.pumpWant.session);
+    }
+    { // A hot connector or a protection exit keeps the pump off, never the buck.
+        Sim s; s.brick(); s.f.pump.blocked = true; s.run(20000);
+        assert(!s.m.pumpWant.session && s.lastEnable() == 1 && s.count(Aicl) == 1 && s.m.supply.reason == Supply::PumpBlocked);
+        s.f.pump.blocked = false; s.tick(1000); assert(s.m.pumpWant.session);
+        s.f.pump.responded = s.f.pump.delivering = true; s.tick(1000);
+        s.f.pump.faulted = true; s.f.pump.delivering = false; s.f.pump.end = PumpStatus::Failed; s.tick(1000);
+        assert(!s.m.pumpWant.session); s.run(600000);
+        assert(!s.m.pumpWant.session && s.lastEnable() == 1 && s.m.supply.reason == Supply::PumpFaulted);
+        const int vote = s.find(Icl, 2000000);                         // the known brick's 10 W at 5 V, then AICL
+        assert(vote >= 0 && s.find(Aicl, 0, size_t(vote)) > vote && s.count(Aicl) == 2);
+    }
+    { // A normal end: output off and the buck input released, 15 s wait, FFC at 4.63 V with 1.5 A
+      // then 1 A, 48 s idle with the output off, then the normal FV and the saved FCC.
+        Sim s; s.brick(); s.f.battery.mv = 4400; s.f.battery.capacity = 9000; s.tail();
+        const size_t suspend = size_t(s.find(Icl, 0));
+        const int off = s.find(ChgEn, 0, suspend), release = s.find(Icl, 0xffffffffu);
+        assert(off > int(suspend) && release > off && s.find(FullPara, 6 << 3 | 1 << 1) > off && s.count(ChgEn, suspend) == 1);
+        assert(s.find(Icl, 2000000) > release && s.m.cell.phase == Cell::FfcWait && s.m.supply.reason == Supply::PumpDone);
+        size_t at = s.mark(); s.run(12000); assert(s.mark() == at);
+        s.f.battery.ma = 1400; s.run(8000);
+        const int fv = s.find(Fv, 4630, at), fcc = s.find(Fcc, 1500000, at), on = s.find(ChgEn, 1, at);
+        assert(fv >= 0 && fcc > fv && s.find(FullPara, 6 << 3 | 2 << 1, at) > fcc && on > fcc && s.m.cell.phase == Cell::FfcFast);
+        at = s.mark(); s.f.battery.mv = 4545; s.run(12000); assert(s.find(Fcc, 1000000, at) < 0);
+        s.run(4000); assert(s.find(Fcc, 1000000, at) >= 0);             // four voltage hits
+        at = s.mark(); s.f.battery.mv = 4450; s.f.battery.ma = 800; s.run(8000);  // two current hits
+        assert(s.m.cell.phase == Cell::FfcIdle && s.find(ChgEn, 0, at) == int(at) && s.find(Fv, 4490, at) > int(at) &&
+               s.find(Fcc, 4000000, at) > int(at) && s.find(FullPara, 6 << 3 | 3 << 1, at) >= 0 && s.lastEnable() == 0);
+        at = s.mark(); s.run(44000); assert(s.mark() == at);
+        s.run(4000);                                                    // the twelfth idle sample
+        assert(s.m.cell.phase == Cell::Normal && s.find(FullPara, 6 << 3, at) >= 0 && s.lastEnable() == 1);
+        assert(s.count(Fcc) == 3 && !s.m.pumpWant.session);              // no envelope, no pump while the tail is owned
+    }
+    { // Full after the tail; a recharge ends the tail and the pump gets its next session at once.
+        Sim s; s.brick(); s.tail(); s.f.battery.capacity = 10000; s.f.battery.mv = 4490; s.run(20000);
+        assert(s.m.full() && s.find(SetFull, 1) >= 0 && s.lastEnable() == 0 && !s.m.pumpWant.session);
+        s.f.battery.mv = 4380; s.f.battery.ma = 0; s.run(20000); assert(s.m.full());
+        const size_t at = s.mark(); s.run(4000);                       // the sixth sample at or below 4390 mV
+        // The cell side first (SET_FULL 0, CHG_EN 1), then the session; nothing written after it opened.
+        assert(!s.m.full() && s.find(SetFull, 0, at) >= 0 && s.find(ChgEn, 1, at) > s.find(SetFull, 0, at) &&
+               s.lastEnable() == 1 && s.log.back().lever == ChgEn && s.m.pumpWant.session);
+    }
+    { // The adapter's reset after a session: 1.2 s without VBUS is no removal, 4 s is. With the plug
+      // detected the tail and the attachment stay; without it the attachment ends at once.
+        Sim s; s.brick(); s.tail(); s.tick(); size_t at = s.mark();
+        const uint32_t attachment = s.m.pumpWant.attachment;
+        s.f.usb.cidKnown = true; s.f.usb.cid = 1;
+        s.f.usb.online = false; s.f.usb.vbusUV = 200000; s.run(1200, 400);
+        assert(s.mark() == at && s.m.online && s.m.rising(s.f) && s.m.pumpWant.online);
+        s.f.usb.online = true; s.f.usb.vbusUV = 5000000; s.tick(1000);
+        assert(s.find(ChgEn, 0, at) == int(at) && s.find(Icl, 2000000, at) > int(at) && s.count(Aicl, at) == 1);
+        assert(s.m.cell.phase == Cell::FfcWait && s.m.supply.pump.tail && s.m.supply.pump.evidence);
+        assert(s.m.pumpWant.attachment == attachment);
+        at = s.mark(); s.f.usb.cid = 0; s.f.usb.online = false; s.f.usb.vbusUV = 200000; s.run(2800, 400);
+        assert(s.mark() == at && s.m.online && s.m.pumpWant.attachment == attachment + 1 && !s.m.supply.pump.tail);
+        s.run(1200, 400);
+        assert(!s.m.online && s.find(Fv, 4490, at) >= 0 && s.find(Icl, 0xffffffffu, at) >= 0 && !s.m.supply.pump.evidence);
+        assert(s.m.pumpWant.attachment == attachment + 1 && !s.m.pumpWant.online);
+        Sim c; c.brick(); c.tail(); c.f.usb.online = false; c.f.usb.vbusUV = 0; c.f.usb.cidKnown = true; c.f.usb.cid = 1;
+        c.run(2000, 1000); assert(c.m.online && !c.m.unpowered(c.now));
+        c.run(8000, 1000); assert(c.m.online && c.m.unpowered(c.now));   // the plug is still detected, without power
+    }
+    { // Removal during a delivery: the hold runs out, the suspended input is released (retried until
+      // taken), everything learnt about the attachment goes, the next one starts clean.
+        Sim s; s.brick(); s.tick(1000);
+        s.f.pump.responded = s.f.pump.delivering = s.f.pump.needsBuckOff = true; s.tick(1000);
+        assert(s.m.supply.suspended && s.m.levers.same(Icl, 0));
+        size_t at = s.mark(); s.reject = Icl;
+        s.f.usb.online = false; s.f.usb.vbusUV = 0; s.f.port.connected = false; s.run(2000, 1000);
+        assert(s.m.online && s.mark() == at);                           // the 3 s hold
+        s.run(10000, 1000);
+        assert(!s.m.online && !s.m.pumpWant.session && !s.m.supply.pump.evidence && s.m.supply.path == Supply::Base);
+        assert(s.m.supply.suspended && s.count(Icl, at) >= 2 && s.find(Icl, 0xffffffffu, at) >= 0);
+        s.reject = -1; s.run(8000);                                     // next try after the 4 s lever retry
+        assert(!s.m.supply.suspended && !s.m.supply.vote);
+        at = s.mark(); s.f.pump = {}; s.f.pump.ready = true; s.f.pump.seen = s.m.pumpWant.sequence;
+        s.f.usb.online = true; s.f.usb.vbusUV = 5000000; s.f.port.connected = true; s.tick(1000);
+        assert(s.m.pumpWant.session && s.count(Icl, at) == 0 && s.lastEnable() == 1);   // no suspension carried over
+    }
+    { // Unknown or Type-C current without PD: one try once BC1.2 detection is over, none after no answer.
+      // A computer port named after a moment of unknown type is never tried.
+        Sim s; s.dcp(); s.f.usb.adapterType = 0; s.f.pump.ready = true; s.tick(1000);
+        assert(!s.m.pumpWant.session);
+        s.run(2000, 1000); assert(s.m.pumpWant.session);
+        s.f.pump.end = PumpStatus::Declined; s.tick(1000); s.tick(1000);
+        s.run(600000); assert(!s.m.pumpWant.session && s.m.supply.path == Supply::Base);
+        Sim c; c.dcp(); c.f.usb.adapterType = 0; c.f.pump.ready = true; c.tick(1000);
+        c.f.usb.adapterType = 1; c.run(600000); assert(!c.m.pumpWant.session && c.m.supply.pump.openSeq == 0);
+        Sim t; t.dcp(); t.f.usb.adapterType = 5; t.f.pump.ready = true; t.run(3000, 1000);
+        t.f.pump.responded = true; t.f.pump.end = PumpStatus::Failed; t.tick(1000); t.tick(1000);
+        t.run(28000); assert(!t.m.pumpWant.session);
+        t.run(8000); assert(t.m.pumpWant.session);                      // answered: the normal retries
+    }
+    { // A pump that never reports the withdrawal: the input stays suspended for 3 s, then it counts as
+      // closed. A report the pump made before it saw the current want is never taken as a result.
+        Sim s; s.brick(); s.tick(1000);
+        s.f.pump.responded = s.f.pump.delivering = s.f.pump.needsBuckOff = true; s.tick(1000);
+        assert(s.m.levers.same(Icl, 0));
+        const size_t at = s.mark();
+        s.stuck = true; s.f.stop = true; s.tick(1000);
+        assert(!s.m.pumpWant.session && s.m.supply.pump.closing && s.mark() == at);
+        s.run(2000, 1000); assert(s.m.supply.pump.closing && s.mark() == at && s.m.pumpCloseTimeouts == 0);
+        s.tick(1000);
+        assert(!s.m.supply.pump.closing && s.m.pumpCloseTimeouts == 1 && s.find(Icl, 0xffffffffu) > 0);
+        Sim d; d.brick(); d.tick(1000); d.f.pump.end = PumpStatus::Declined; d.tick(1000); d.tick(1000);
+        assert(d.m.supply.pump.failures == 1);
+        d.stuck = true;
+        while (!d.m.pumpWant.session) d.tick(1000);                    // the retry opens; the pump still shows Declined
+        d.tick(1000); assert(d.m.pumpWant.session && d.m.supply.pump.failures == 1 && !d.m.pumpOpenTimeouts);
+        d.stuck = false; d.tick(1000); assert(d.m.pumpWant.session && d.f.pump.end == PumpStatus::Running);
+    }
+    { // A pump thread that never answers an open: after 3 s a failure, and 9 V at once; the next try
+      // waits for its backoff. A report that answers does not count.
+        Sim s; s.f.pump.ready = true; s.stuckOnOpen = true; s.tick(1000);
+        assert(s.m.pumpWant.session && s.count(Pdo) == 0);
+        s.run(2000, 1000); assert(s.m.pumpWant.session && !s.m.pumpOpenTimeouts);
+        s.tick(1000);
+        assert(!s.m.pumpWant.session && s.m.pumpOpenTimeouts == 1 && s.m.supply.pump.failures == 1 &&
+               s.find(Pdo, 9000) > s.find(Icl, 500000) && s.m.supply.path == Supply::Fixed9);
+        s.f.usb.vbusUV = 9000000; s.run(20000); assert(!s.m.pumpWant.session && s.m.pumpOpenTimeouts == 1);
+        // A pump that never reports its connector: 5 V for 3 s, then the 9 V path as before.
+        Sim d; d.f.pump.ready = true; d.stuck = true; d.run(2000, 1000);
+        assert(!d.m.pumpWant.session && d.count(Pdo) == 0 && d.m.rising(d.f));
+        d.run(2000, 1000); assert(!d.m.pumpWant.session && d.find(Pdo, 9000) >= 0 && !d.m.pumpOpenTimeouts);
+    }
+    { // A hot connector at insertion is a measurement: 9 V at once, the pump later.
+        Sim s; s.f.pump.ready = s.f.pump.blocked = true; s.tick(1000);
+        assert(!s.m.pumpWant.session && s.find(Pdo, 9000) > s.find(Icl, 500000) && s.m.supply.pump.missing);
+    }
     UsbcPanState pan = {1, 0, 0, 0}; uint8_t wire[32] = {};
     assert(usbc_pan_next(&pan, wire) == 24);
     pbat_put32(wire, USBC_PAN_OWNER); pbat_put32(wire + 4, 2); pbat_put32(wire + 8, 0x16);
     assert(usbc_pan_receive(&pan, wire, 32) == UsbcPanNotified);
-    puts("PASS: source paths, 9 V fallback and backoff, cell supervision, hold, refused and lost writes, readback, transport and removal");
+    puts("PASS: source paths, 9 V fallback and backoff, cell supervision, hold, refused and lost writes, readback, transport and removal, "
+         "pump sessions, retries, protections, buck tail, source reset, guessed sources, close and open timeouts, stale reports");
 }

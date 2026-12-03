@@ -2,10 +2,9 @@
 // Origin: yzddmr6/linux-sm8750@923afcd8b90b809a1a2925408b03434fe92df3ce
 // drivers/power/supply/erhai_buck.h, with jiffies replaced by milliseconds.
 // Domestic project 24926 / 24924, oplus-chg-erhai-common.dtsi. Port of
-// oplus_chg_comm.c check_sw_full, check_hw_full and check_rechg (OnePlus
-// cc463675855a). Currents use the charging-positive convention,
-// temperatures are in 0.1 C. The FFC stages after a charge pump are left
-// out until a pump path exists.
+// oplus_chg_comm.c switch_ffc, ffc_start_work, check_ffc, check_sw_full,
+// check_hw_full and check_rechg (OnePlus cc463675855a). Currents use the
+// charging-positive convention, temperatures are in 0.1 C.
 #pragma once
 #include <stdint.h>
 
@@ -23,14 +22,20 @@ struct CellSample {
 };
 
 struct Cell {
-    enum Phase { Off, Normal, Full };
+    // The FFC stages follow a charge pump session that ended normally. They
+    // come after Full so that the published phase numbers stay as they were.
+    enum Phase { Off, Normal, Full, FfcWait, FfcFast, FfcIdle };
     Phase phase = Off;
-    bool disable = false, recharged = false, overVoltage = false;
+    bool ffcUsed = false, disable = false, recharged = false, overVoltage = false;
+    unsigned step = 0, voltageCount = 0, currentCount = 0;
     unsigned swCount = 0, hwCount = 0, rechargeCount = 0, overCount = 0;
-    int tempRegion = 0, tempBoundary = 0, tempOffset = 0;
+    int tempRegion = 0, ffcRegion = 0, tempBoundary = 0, tempOffset = 0;
     int fvMv = 0, normalFvMv = 0, cutoffMv = 0, cutoffMa = 0, fccMa = 0, rechargeMv = 0;
     int fvDecrement = 0;
-    uint64_t nextSample = 0;
+    uint64_t nextSample = 0, waitUntil = 0;
+    static constexpr uint64_t ffcWaitMs = 15000;
+
+    bool ffc() const { return phase >= FfcWait; }
     // stalled()
     bool stallTiming = false, timeLimited = false;
     unsigned stallRetries = 0, rearms = 0;
@@ -65,6 +70,18 @@ struct Cell {
         fvDecrement = 0;
     }
 
+    static int ffcRegionOf(int previous, int temp) {
+        static const int bounds[] = {120, 210, 350, 440};
+        int i, bound;
+        for (i = 0; i < 4; i++) {
+            bound = bounds[i];
+            if (i == previous - 1 && previous > 3) bound -= 20;
+            else if (i == previous && previous < 3) bound += 20;
+            if (temp < bound) break;
+        }
+        return i;
+    }
+
     void normalLimits(const CellSample &s) {
         static const int fv[] = {4490, 4490, 4490, 4490, 4490, 4490, 4470, 4130, 4130};
         static const int sw[] = {4440, 4440, 4440, 4440, 4440, 4440, 4420, 4080, 4080};
@@ -85,10 +102,26 @@ struct Cell {
     void start(uint64_t now) {
         phase = Normal;
         tempRegion = -1;
+        ffcRegion = -1;
         recharged = false;
         nextSample = now;
         chargeSince = now;
         timeLimited = false;
+    }
+
+    // A pump session ended normally. The output stays off until the FFC
+    // wait ends (FASTCHG_VOTER until ffc_start_work); FFC runs once per
+    // attachment.
+    void pumpDone(uint64_t now) {
+        phase = ffcUsed ? Normal : FfcWait;
+        ffcUsed = true;
+        recharged = false;
+        disable = phase == FfcWait;
+        step = voltageCount = currentCount = 0;
+        swCount = hwCount = rechargeCount = 0;
+        ffcRegion = -1;
+        waitUntil = now + ffcWaitMs;
+        nextSample = now;
     }
 
     void update(const CellSample &s, uint64_t now) {
@@ -96,10 +129,52 @@ struct Cell {
         if (now < nextSample) return;
         nextSample = now + cellGateMs;
         temperature(s.temp);
+        ffcRegion = ffcRegionOf(ffcRegion, s.temp);
         // common.dtsi vbatt-ov-thr-mv; check_vbatt_is_good has 200 mV recovery.
         if (s.mv >= 4600) overVoltage = true;
         else if (s.mv < 4400) overVoltage = false;
         normalLimits(s);
+        if (phase == FfcWait) {
+            disable = true;
+            if (now < waitUntil) {
+                if (waitUntil < nextSample) nextSample = waitUntil;
+                return;
+            }
+            if (s.soc == 100 && s.mv >= 4485) {
+                phase = Full; // full_pre_ffc_judge
+            } else if (s.qualified && ffcRegion >= 1 && ffcRegion <= 3 && !overVoltage) {
+                phase = FfcFast;
+                disable = false;
+            } else {
+                phase = Normal;
+                normalLimits(s);
+            }
+            goto limits;
+        }
+        if (phase == FfcFast) {
+            if (!s.qualified || ffcRegion < 1 || ffcRegion > 3 || overVoltage) {
+                phase = s.soc >= 100 ? Normal : FfcIdle;
+                if (s.soc >= 100) currentCount = 0;
+                goto limits;
+            }
+            // The vendor accumulates voltage hits, but current hits are consecutive.
+            if (s.mv >= 4540 - ageMv(s.cycles)) voltageCount++;
+            if ((s.ma < 0 ? -s.ma : s.ma) < (step ? 900 : 1300)) currentCount++;
+            else currentCount = 0;
+            if (voltageCount >= 4 || currentCount >= 2) {
+                step++;
+                voltageCount = currentCount = 0;
+                if (step >= 2) phase = s.soc >= 100 ? Normal : FfcIdle;
+            }
+            goto limits;
+        }
+        if (phase == FfcIdle) {
+            if (++currentCount >= 12) {
+                phase = Normal;
+                currentCount = 0;
+            }
+            goto limits;
+        }
         if (phase == Full) {
             if (!disable && s.mv <= rechargeMv) rechargeCount++;
             else rechargeCount = 0;
@@ -130,8 +205,16 @@ struct Cell {
             overCount = 0;
         }
     limits:
+        if (phase == Full) ffcUsed = true;
         fvMv = normalFvMv - fvDecrement;
-        if (phase == Full) disable = true;
+        if (phase == FfcFast) {
+            fvMv = 4630;
+            fccMa = step ? 1000 : 1500;
+            cutoffMv = 4540 - ageMv(s.cycles);
+            cutoffMa = step ? 900 : 1300;
+        } else if (phase == FfcIdle || phase == Full) {
+            disable = true;
+        }
     }
 
     // qcom_battmgr_buck_tick's failure path: a missing sample breaks the runs.
@@ -151,7 +234,7 @@ struct Cell {
 
     bool stalled(const CellSample &s, bool enabled, uint64_t now) {
         const unsigned shift = stallRetries < stallMaxShift ? stallRetries : stallMaxShift;
-        if (!enabled || disable || timeLimited || phase != Normal ||
+        if (!enabled || disable || timeLimited || (phase != Normal && phase != FfcFast) ||
             tempRegion < 2 || tempRegion > 7 || s.mv >= cutoffMv || s.ma > stallMa) {
             stallTiming = false;
             stallRetries = 0;
