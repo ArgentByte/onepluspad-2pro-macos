@@ -1,30 +1,61 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Run as root in the tablet's Ubuntu, from this directory's checkout:
+#   install MACOS-ENTRY   install the restart-to-macOS menu entry and the entry composer, then
+#                         rebuild boot_a's entry from the installed Ubuntu kernel
+#   install --uninstall   remove both; boot_a returns to plain Ubuntu
 set -eu
+usage() { echo 'usage: install MACOS-ENTRY | install --uninstall' >&2; exit 64; }
+[ "$#" -eq 1 ] || usage
+case "$1" in
+  --uninstall) ;;
+  -*) usage ;;
+  *)
+    entry=$(realpath -- "$1")
+    [ "$(head -c 8 "$entry")" = ERHENT01 ] || { echo "$1 is not a macOS entry file" >&2; exit 1; }
+    ;;
+esac
 cd -- "$(dirname -- "$0")"
-[ "$#" -le 1 ] || exit 64
 helper_dir="${DESTDIR:-}/usr/libexec/erhai-macos"
 actions_dir="${DESTDIR:-}/usr/share/polkit-1/actions"
 apps_dir="${DESTDIR:-}/usr/share/applications"
+kit=/usr/lib/erhai/coexist
+kit_dir="${DESTDIR:-}$kit"
+hook="${DESTDIR:-}/usr/lib/erhai/switch/ubuntu-set.d/50-erhai-macos"
+store=/var/lib/erhai/switch
 action=org.erhai.macos.restart
-case "${1:-install}" in
-  install)
-    install -D -m 0755 ../../../tools/reboot-macos "$helper_dir/reboot-macos"
-    install -D -m 0755 restart "$helper_dir/restart"
-    install -D -m 0644 "$action.policy" "$actions_dir/$action.policy"
-    install -D -m 0644 "$action.desktop" "$apps_dir/$action.desktop"
-    # An erhai-kernel upgrade writes a plain Ubuntu boot over the combined entry, so macOS could no longer be
-    # started. Keep the package at the installed kernel until it can rebuild the entry itself.
-    if dpkg-query ${DESTDIR:+--admindir="$DESTDIR/var/lib/dpkg"} -W erhai-kernel >/dev/null 2>&1; then
-      echo 'erhai-kernel hold' | dpkg ${DESTDIR:+--root="$DESTDIR"} --set-selections
-    fi
-    ;;
-  --uninstall)
-    rm -f "$apps_dir/$action.desktop" "$actions_dir/$action.policy"
-    rm -f "$helper_dir/restart" "$helper_dir/reboot-macos"
-    if dpkg-query ${DESTDIR:+--admindir="$DESTDIR/var/lib/dpkg"} -W erhai-kernel >/dev/null 2>&1; then
-      echo 'erhai-kernel install' | dpkg ${DESTDIR:+--root="$DESTDIR"} --set-selections
-    fi
-    ;;
-  *) exit 64 ;;
-esac
+
+# Earlier versions held erhai-kernel at the installed version; kernel upgrades now rebuild the entry.
+if [ "$(dpkg-query ${DESTDIR:+--admindir="$DESTDIR/var/lib/dpkg"} -W -f='${db:Status-Want}' erhai-kernel 2>/dev/null)" = hold ]; then
+  echo 'erhai-kernel install' | dpkg ${DESTDIR:+--root="$DESTDIR"} --set-selections
+fi
+
+if [ "$1" = --uninstall ]; then
+  rm -f "$apps_dir/$action.desktop" "$actions_dir/$action.policy"
+  rm -f "$helper_dir/restart" "$helper_dir/reboot-macos"
+  rm -f "$hook"
+  rm -rf "$kit_dir"
+else
+  install -D -m 0755 ../../../tools/reboot-macos "$helper_dir/reboot-macos"
+  install -D -m 0755 restart "$helper_dir/restart"
+  install -D -m 0644 "$action.policy" "$actions_dir/$action.policy"
+  install -D -m 0644 "$action.desktop" "$apps_dir/$action.desktop"
+  install -D -m 0755 ../compose-coexist "$kit_dir/compose-coexist"
+  install -D -m 0644 ../../../tools/build-support/avbtool.py "$kit_dir/avbtool.py"
+  install -D -m 0644 ../../../tools/build-support/avbtool.py.license "$kit_dir/avbtool.py.license"
+  install -D -m 0644 "$entry" "$kit_dir/macos-entry.bin"
+  mkdir -p "$(dirname -- "$hook")"
+  ln -sfn "$kit/compose-coexist" "$hook"
+fi
+[ -z "${DESTDIR:-}" ] || exit 0
+
+# The same command as the kernel package's postinst, for the set Ubuntu starts next: the composer
+# hook turns it into the entry, and erhai-switch writes it to the store and, with Ubuntu in the slot, to boot_a.
+[ -f "$store/ubuntu/kernel.json" ] || { echo "No Ubuntu set in $store; install Ubuntu first" >&2; exit 1; }
+release=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["kernel_release"])' "$store/ubuntu/kernel.json")
+if [ "$1" != --uninstall ] && ! python3 -c 'import json, sys
+sys.exit(json.load(open(sys.argv[1])).get("abl_display_handover") is not True)' "/usr/lib/erhai/boot/$release/meta.json"; then
+  echo "Ubuntu kernel $release predates the macOS entry; the entry is composed when the Ubuntu kernel is upgraded."
+  exit 0
+fi
+erhai-switch-install-ubuntu-images "/usr/lib/erhai/boot/$release"

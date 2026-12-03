@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Compose the Ubuntu/macOS coexistence entry from a released Ubuntu boot set.
+
+Runs on the tablet as an erhai-switch-install-ubuntu-images hook, after a kernel
+package (or a rollback) staged its set and before the switch store rotates:
+
+    compose-coexist STAGING SOURCE
+
+When STAGING/boot.img is the kernel package's released boot, it is replaced by the
+entry: the released Linux Image with the selector and BootShim of the macOS entry
+file behind it, the released ramdisks and command line, and the released DTB with
+the bootloader's splash reservation, in an Android v2 image the size of boot_a.
+When it is already an entry composed from the same kernel (a rollback to an
+archived set), it stays as it is. Anything else is refused: the command exits
+non-zero and leaves STAGING as it was, so the store and the slot do not change.
+Without a macOS entry file nothing is done. The host build tools load this file
+for the same functions.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import struct
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ENTRY = 'macos-entry.bin'
+ENTRY_MAGIC = b'ERHENT01'
+PAGE = 4096
+SHIM_ALIGN = 2 << 20
+PARAMS = b'ERHSEL01'
+# The selector, its parameter block included, is a few KiB long.
+SELECTOR_LIMIT = 1 << 16
+# Set in the Linux kernel manifest when its RPMh driver keeps the voltages the
+# bootloader left on its display rails. The entry keeps the bootloader's display.
+HANDOVER = 'abl_display_handover'
+BOARD_KEYS = ('kernel_load', 'initrd_top', 'dtb_window', 'splash_base', 'splash_size', 'boot_bytes')
+
+
+def need(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def u32(data, offset):
+    return struct.unpack_from('<I', data, offset)[0]
+
+
+def u64(data, offset):
+    return struct.unpack_from('<Q', data, offset)[0]
+
+
+def align(size, alignment=PAGE):
+    return (size + alignment - 1) // alignment * alignment
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def text_field(data):
+    return bytes(data).partition(b'\0')[0]
+
+
+def write_entry(path, selector, shim, board):
+    """The macOS half of the entry: selector, BootShim and the board values the composer needs."""
+    need(set(board) == set(BOARD_KEYS), 'Incomplete board values for the macOS entry')
+    info = json.dumps(dict(board, selector_bytes=len(selector), shim_bytes=len(shim)), sort_keys=True).encode()
+    head = ENTRY_MAGIC + struct.pack('<I', len(info)) + info
+    need(len(head) <= PAGE, 'Entry header exceeds one page')
+    path.write_bytes(head.ljust(PAGE, b'\0') + selector + bytes(align(len(selector)) - len(selector)) + shim)
+
+
+def read_entry(path):
+    data = path.read_bytes()
+    need(data[:8] == ENTRY_MAGIC, f'{path} is not a macOS entry file')
+    info = json.loads(data[12:12 + u32(data, 8)])
+    at = PAGE + align(info['selector_bytes'])
+    need(len(data) == at + info['shim_bytes'], f'{path} is truncated')
+    return dict(board={key: info[key] for key in BOARD_KEYS}, selector=data[PAGE:PAGE + info['selector_bytes']],
+                shim=data[at:])
+
+
+def compose_kernel(linux, selector, shim):
+    """The arm64 Image of the entry: Linux, then the selector at its image_size, then the BootShim on 2 MiB."""
+    span, code1 = u64(linux, 16), u32(linux, 4)
+    need(linux[56:60] == b'ARMd' and u64(linux, 8) == 0 and code1 >> 26 == 0b000101 and len(linux) <= span < 1 << 32,
+         'Expected an uncompressed arm64 Linux Image with a branch as its first instruction')
+    need(span % PAGE == 0, 'The Linux image_size is not a multiple of 4 KiB')
+    where = selector.find(PARAMS)
+    need(where >= 0 and where % 8 == 0, 'Selector without a parameter block')
+    stack = u64(selector, where + 8)
+    shim_at = align(span + stack, SHIM_ALIGN)
+    need(span - 4 < 1 << 27, 'Selector out of branch range')
+    params = bytearray(selector)
+    struct.pack_into('<QQII', params, where + 16, span, shim_at - span, code1, len(linux))
+    image = bytearray(shim_at + len(shim))
+    image[:len(linux)] = linux
+    image[span:span + len(params)] = params
+    image[shim_at:] = shim
+    struct.pack_into('<I', image, 4, 0x14000000 | ((span - 4) >> 2))
+    struct.pack_into('<Q', image, 16, len(image))
+    return bytes(image)
+
+
+def split_kernel(kernel):
+    """The Linux Image an entry's arm64 Image was composed from, or None for any other kernel."""
+    if len(kernel) < 64 or kernel[56:60] != b'ARMd' or u32(kernel, 4) >> 26 != 0b000101:
+        return None
+    offset = 4 + (u32(kernel, 4) & 0x03ffffff) * 4
+    where = bytes(kernel[offset:offset + SELECTOR_LIMIT]).find(PARAMS)
+    if offset < 64 or where < 0 or where % 8:
+        return None
+    stack, at, delta, code1, size = struct.unpack_from('<QQQII', kernel, offset + where + 8)
+    if at != offset or not 64 <= size <= offset or stack > delta or offset + delta >= len(kernel) or code1 >> 26 != 0b000101:
+        return None
+    linux = bytearray(kernel[:size])
+    struct.pack_into('<I', linux, 4, code1)
+    struct.pack_into('<Q', linux, 16, offset)
+    return bytes(linux)
+
+
+def write_v2(kernel, ramdisk, dtb, cmdline, version, addresses):
+    """An Android v2 boot image: the form the board's bootloader loads kernel, ramdisk and DTB from."""
+    need(len(cmdline) < 512, 'The command line exceeds the 511-byte v2 field')
+    ka, ra, tags, da = addresses
+    header = bytearray(PAGE)
+    struct.pack_into('<8s10I', header, 0, b'ANDROID!', len(kernel), ka, len(ramdisk), ra, 0, 0, tags, PAGE, 2, version)
+    header[64:64 + len(cmdline)] = cmdline
+    digest = hashlib.sha1()
+    for data in (kernel, ramdisk, b'', b'', dtb):
+        digest.update(data)
+        digest.update(struct.pack('<I', len(data)))
+    header[576:596] = digest.digest()
+    struct.pack_into('<IIQ', header, 1644, 1660, len(dtb), da)
+    out = bytearray(header)
+    for data in (kernel, ramdisk, dtb):
+        out += data + bytes(-len(data) % PAGE)
+    return bytes(out)
+
+
+def read_v2(data):
+    """Kernel, ramdisk, DTB, command line, OS version and load addresses of an Android v2 image, or None."""
+    if data[:8] != b'ANDROID!' or u32(data, 40) != 2 or u32(data, 36) != PAGE:
+        return None
+    k, r, d = u32(data, 8), u32(data, 16), u32(data, 1648)
+    at = PAGE + align(k)
+    return dict(kernel=data[PAGE:PAGE + k], ramdisk=data[at:at + r], dtb=data[at + align(r):at + align(r) + d],
+                cmdline=text_field(data[64:576]), version=u32(data, 44),
+                addresses=(u32(data, 12), u32(data, 20), u32(data, 32), u64(data, 1652)))
+
+
+def splash_dtb(dtb, base, size):
+    """Make /reserved-memory/splash_region { label; reg = <base size>; } the bootloader's display reservation.
+    The bootloader's display driver looks the node up by this path to keep its framebuffer. A DT that already
+    reserves exactly this range under another name (splash@fc800000 in sm8750-erhai.dts) has that node renamed,
+    so the range is reserved once and keeps its own properties; a DT that already has the node keeps it. The
+    label is added where it is missing. Otherwise the node is added as the first child of /reserved-memory, as
+    `fdtput -p` does. Any other reservation that overlaps the range is refused."""
+    magic, _, off_struct, off_strings, off_rsv, version, last, boot_cpu, size_strings, size_struct = \
+        struct.unpack_from('>10I', dtb)
+    need(magic == 0xd00dfeed and version == 17 and off_rsv < off_struct < off_strings, 'Unexpected FDT layout')
+    strings = bytearray(dtb[off_strings:off_strings + size_strings])
+
+    def name_offset(name):
+        key = name.encode() + b'\0'
+        at = 0
+        while at < len(strings):
+            end = strings.index(b'\0', at)
+            if strings[at:end + 1] == key:
+                return at
+            at = end + 1
+        strings.extend(key)
+        return len(strings) - len(key)
+
+    # The children of /reserved-memory: where each begins, where its properties begin, its reg and label.
+    pos, path, insert, cells, children = off_struct, [], None, {}, []
+    while True:
+        tag = struct.unpack_from('>I', dtb, pos)[0]
+        if tag == 1:
+            end = dtb.index(b'\0', pos + 4)
+            path.append(dtb[pos + 4:end].decode())
+            begin, pos = pos, align(end + 1, 4)
+            if path[:2] == ['', 'reserved-memory'] and len(path) == 3:
+                children.append(dict(name=path[2], begin=begin, properties=pos, reg=None, label=False))
+            if path == ['', 'reserved-memory']:
+                insert = 'after-properties'
+        elif tag == 3:
+            length, key = struct.unpack_from('>II', dtb, pos + 4)
+            key = bytes(strings[key:strings.index(b'\0', key)]).decode()
+            value = dtb[pos + 12:pos + 12 + length]
+            if path == ['', 'reserved-memory'] and key in ('#address-cells', '#size-cells'):
+                cells[key] = value
+            if path[:2] == ['', 'reserved-memory'] and len(path) == 3:
+                children[-1]['reg' if key == 'reg' else 'label' if key == 'label' else 'other'] = value
+            pos = align(pos + 12 + length, 4)
+        elif tag == 2:
+            path.pop()
+            pos += 4
+        elif tag == 4:
+            pos += 4
+        elif tag == 9:
+            break
+        else:
+            raise ValueError('Invalid FDT token')
+        if insert == 'after-properties' and struct.unpack_from('>I', dtb, pos)[0] not in (3, 4):
+            insert = pos
+    need(isinstance(insert, int), 'No /reserved-memory node')
+    need(cells == {'#address-cells': struct.pack('>I', 2), '#size-cells': struct.pack('>I', 2)},
+         '/reserved-memory does not use two address and two size cells')
+
+    want = struct.pack('>QQ', base, size)
+    hits = [child for child in children if child['name'] == 'splash_region' or child['reg'] is not None and any(
+        start < base + size and base < start + length
+        for start, length in struct.iter_unpack('>QQ', child['reg'][:len(child['reg']) // 16 * 16]))]
+    need(len(hits) <= 1 and all(child['reg'] == want for child in hits),
+         'The DT reserves the splash framebuffer in another way')
+
+    def prop(name, value):
+        return struct.pack('>III', 3, len(value), name_offset(name)) + value + bytes(-len(value) % 4)
+
+    name = struct.pack('>I', 1) + b'splash_region\0' + bytes(-len(b'splash_region\0') % 4)
+    label = prop('label', b'cont_splash_region\0')
+    if hits:
+        child = hits[0]
+        if child['name'] == 'splash_region' and child['label']:
+            return dtb
+        body = dtb[off_struct:child['begin']] + name + (b'' if child['label'] else label) + \
+            dtb[child['properties']:off_struct + size_struct]
+    else:
+        node = name + label + prop('reg', want) + struct.pack('>I', 2)
+        body = dtb[off_struct:insert] + node + dtb[insert:off_struct + size_struct]
+    header = struct.pack('>10I', magic, 0, off_struct, off_struct + len(body), off_rsv, version, last,
+                         boot_cpu, len(strings), len(body))
+    out = bytearray(header + dtb[40:off_struct] + body + strings)
+    struct.pack_into('>I', out, 4, len(out))
+    return bytes(out)
+
+
+def seal(payload, capacity, rollback, location, avbtool, path):
+    """Fill the partition with an AVB hash footer, algorithm NONE; the salt follows from the payload,
+    so the same payload always gives the same image."""
+    need(len(payload) + (1 << 20) <= capacity, f'The image ({len(payload)} bytes) does not fit boot_a ({capacity})')
+    path.write_bytes(payload)
+    salt = sha(b'erhai-avb-salt\0boot\0' + hashlib.sha256(payload).digest())
+    subprocess.run([sys.executable, str(avbtool), 'add_hash_footer', '--image', str(path), '--partition_name', 'boot',
+                    '--partition_size', str(capacity), '--algorithm', 'NONE', '--hash_algorithm', 'sha256',
+                    '--salt', salt, '--rollback_index', str(rollback), '--rollback_index_location', str(location)],
+                   check=True)
+
+
+def read_v4(path):
+    data = path.read_bytes()
+    need(data[:8] == b'ANDROID!' and u32(data, 40) == 4, f'{path.name}: expected Android v4')
+    k, r = u32(data, 8), u32(data, 12)
+    return data[:PAGE], data[PAGE:PAGE + k], data[PAGE + align(k):PAGE + align(k) + r]
+
+
+def released_set(staging, kernel):
+    """The released Ubuntu boot set, each part checked against the kernel package manifest."""
+    boot, linux, boot_ramdisk = read_v4(staging / 'boot.img')
+    _, init_kernel, generic = read_v4(staging / 'init_boot.img')
+    need(not boot_ramdisk and not init_kernel, 'Unexpected Ubuntu boot or init_boot layout')
+    vendor = (staging / 'vendor_boot.img').read_bytes()
+    need(vendor[:8] == b'VNDRBOOT' and u32(vendor, 8) == 4 and u32(vendor, 12) == PAGE, 'Expected vendor_boot v4')
+    size = u32(vendor, 24)
+    header_bytes, dtb_bytes, dtb_address, table_bytes, count, entry_bytes, config_bytes = \
+        struct.unpack_from('<IIQIIII', vendor, 2096)
+    need(header_bytes == 2128 and count == 1 and table_bytes == entry_bytes == 108 and config_bytes == 0,
+         'Expected one vendor ramdisk and no bootconfig')
+    start = align(header_bytes)
+    ramdisk = vendor[start:start + size]
+    dtb = vendor[start + align(size):start + align(size) + dtb_bytes]
+    want = kernel['inputs_sha256']
+    for data, name in ((linux, 'Image'), (ramdisk, 'initramfs.cpio.gz'), (generic, 'init_boot-ramdisk.cpio.gz'),
+                       (dtb, 'sm8750-erhai.dtb')):
+        need(sha(data) == want[name], f'{name} differs from the kernel manifest')
+    cmdline = b' '.join(s for s in (text_field(boot[44:1580]), text_field(vendor[28:2076])) if s)
+    need(cmdline.decode() == kernel['cmdline'], 'The command line differs from the kernel manifest')
+    addresses = (u32(vendor, 16), u32(vendor, 20), u32(vendor, 2076), dtb_address)
+    return linux, ramdisk + generic, dtb, cmdline, u32(boot, 16), addresses
+
+
+def compose(staging, kernel, entry, avbtool, path):
+    """Write the sealed entry for the released set in STAGING to path."""
+    linux, ramdisk, dtb, cmdline, version, addresses = released_set(staging, kernel)
+    board = entry['board']
+    image = compose_kernel(linux, entry['selector'], entry['shim'])
+    dtb = splash_dtb(dtb, board['splash_base'], board['splash_size'])
+    initrd = board['initrd_top'] - align(len(ramdisk))
+    need(board['kernel_load'] + len(image) <= initrd - board['dtb_window'] and len(dtb) <= board['dtb_window'],
+         'Kernel, ramdisk and DTB overlap in the bootloader load window')
+    avb = runpy.run_path(str(avbtool))
+    released = avb['Avb']()._parse_image(avb['ImageHandler'](str(staging / 'boot.img'), read_only=True))[1]
+    seal(write_v2(image, ramdisk, dtb, cmdline, version, addresses), board['boot_bytes'],
+         released.rollback_index, released.rollback_index_location, avbtool, path)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_argument('staging', type=Path, help='the staged Ubuntu set')
+    cli.add_argument('source', type=Path, help='where the set came from (not read)')
+    cli.add_argument('--entry', type=Path, default=HERE / ENTRY, help='macOS entry file (default: %(default)s)')
+    cli.add_argument('--avbtool', type=Path, default=HERE / 'avbtool.py', help='AOSP avbtool.py (default: %(default)s)')
+    args = cli.parse_args(argv)
+    if not args.entry.is_file():
+        print('compose-coexist: no macOS entry is installed; the Ubuntu set is unchanged')
+        return
+    staging = args.staging
+    kernel = json.loads((staging / 'kernel.json').read_text())
+    release = kernel.get('kernel_release', 'this kernel')
+    refusal = (f'{release} does not keep the voltages the bootloader left for its display, so an entry with it '
+               'would reset; the store and the slot are unchanged. Upgrade the Ubuntu kernel')
+    boot = (staging / 'boot.img').read_bytes()
+    if sha(boot) != kernel['images_sha256']['boot']:
+        # A rollback to an archived set: its boot.img must be an entry with this set's kernel.
+        parts = read_v2(boot)
+        linux = parts and split_kernel(parts['kernel'])
+        need(linux and sha(linux) == kernel['inputs_sha256']['Image'],
+             f'boot.img is neither the released boot of {release} nor a macOS entry composed from it')
+        need(kernel.get(HANDOVER) is True, refusal)
+        print(f'compose-coexist: the set already carries the macOS entry with {release}; kept as it is')
+        return
+    need(kernel.get(HANDOVER) is True, refusal)
+    entry = read_entry(args.entry)
+    composed = staging / '.boot.img.coexist'
+    try:
+        compose(staging, kernel, entry, args.avbtool, composed)
+        digest = sha(composed.read_bytes())
+        sums = [f'{digest}  boot.img' if line.split()[-1:] == ['boot.img'] else line
+                for line in (staging / 'SHA256SUMS').read_text().splitlines()]
+        composed.replace(staging / 'boot.img')
+        (staging / 'SHA256SUMS').write_text('\n'.join(sums) + '\n')
+    finally:
+        composed.unlink(missing_ok=True)
+    print(f'compose-coexist: boot.img is now the macOS entry with {release}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f'compose-coexist: {error}')

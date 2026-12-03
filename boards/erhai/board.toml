@@ -82,6 +82,8 @@ pmsg_size = 0x20000
 kernel_load = 0xa8000000
 initrd_top = 0xb7fff000
 dtb_window = 0x201000
+# boot_a capacity, 96 MiB: avb.partitions.boot.partition_size in the Ubuntu kernel manifest.
+boot_bytes = 0x6000000
 
 # Linux sm8750-erhai.dts at 658c139dd9f3f51acd019545febb65f7a7956be2.
 [wifi]

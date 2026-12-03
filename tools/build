@@ -50,6 +50,14 @@ def stage_file(pin, inputs, destination):
         shutil.copyfile(destination, source)
 
 
+def boot_board():
+    """Board values of the boot images: the bootloader load window, the splash framebuffer and boot_a."""
+    selector = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['selector']
+    gop = tomllib.loads((REPO / 'boards/erhai/gop.toml').read_text())['arm-io']['gop-display']['u64']
+    return dict(kernel_load=selector['kernel_load'], initrd_top=selector['initrd_top'], dtb_window=selector['dtb_window'],
+                splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=selector['boot_bytes'])
+
+
 def checkout(name, pin, inputs, destination, *, objects_only=False):
     source = inputs / 'git' / name
     git = ['git', '-C', destination]
