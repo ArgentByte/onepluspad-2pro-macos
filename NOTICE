@@ -147,9 +147,6 @@ Native build inputs
   tools/build-support/openstep_parser-2.0.3-py3-none-any.whl, the PyPI
   release of openstep_parser 2.0.3 by Ignacio Calderon, unchanged; its
   metadata declares MIT and the LICENSE it carries is BSD-2-Clause.
-  Ubuntu device-tree-compiler and libfdt1 1.7.0-2build1 (GPL-2.0-or-later;
-  libfdt GPL-2.0-or-later OR BSD-2-Clause) supply the device tree tools for
-  the boot image; pins/kernel-build.lock.toml records them.
 
   UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
   drivers/soc/usb/patches/erhai-usb.patch (BSD-2-Clause-Patent) adapts the
@@ -256,7 +253,8 @@ UEFI firmware build inputs
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
 BSD-2-Clause-Patent
   boot/select/Entry.S and Selector.ld adapt uefi/handoff/bootselect/Entry.S
-  and BootSelect.ld for a retained pmsg request and direct Linux/UEFI branches.
+  and BootSelect.ld for a retained pmsg request, direct Linux/UEFI branches
+  and a parameter block that boot/select/compose-coexist fills in.
   The request follows fs/pstore/pmsg.c, ram.c and ram_core.c and the
   ramoops node of arch/arm64/boot/dts/qcom/sm8750-erhai.dts in
   yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
@@ -265,18 +263,17 @@ BSD-2-Clause-Patent
   The local reader
   supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.
 
-Ubuntu coexistence kernel
-  boot/linux/0001-rpmh-preserve-inherited-voltage.patch adapts the GPL-2.0
-  qcom-rpmh-regulator.c by The Linux Foundation and Qualcomm Technologies,
-  Inc. and/or its subsidiaries, from yzddmr6/linux-sm8750 at
-  658c139dd9f3f51acd019545febb65f7a7956be2. The kernel configuration,
-  initramfs and DT come from the Erhai kernel package pinned in
-  pins/kernel-build.lock.toml. The release tool versions and prefix maps
-  follow yzddmr6/onepluspad-2pro-mainline at
-  7b862f9066dbc53f8646e7513188c7adb4400280. Ubuntu supplies the pinned
-  GCC and binutils build packages, rust-lang supplies rustc, rust-src and
-  rust-std, and rust-lang/rust-bindgen supplies bindgen-cli. Each external
-  build tool retains its distribution license.
+Ubuntu kernel
+  The RAM installer runs the Linux kernel and device tree of
+  ubuntu-pad2pro-v1.0.1-setup-boot.img, a release asset of
+  yzddmr6/onepluspad-2pro-mainline built from yzddmr6/linux-sm8750
+  923afcd8b90b809a1a2925408b03434fe92df3ce (GPL-2.0-only), and the macOS
+  boot images use that device tree as their bootloader device tree. The
+  build downloads the image from the URL and hash in
+  pins/kernel-build.lock.toml and does not modify the kernel; the macOS boot
+  images name the device tree's splash framebuffer reservation
+  splash_region. The coexistence entry is composed on the tablet from the
+  Ubuntu kernel installed there.
 
 WCN7860 Wi-Fi and macOS network services
   lenzhang/UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent,
@@ -540,8 +537,10 @@ Standalone host installer and RAM environment
   pins/installer.lock.toml.
   It preserves each distribution package's copyright/license notices under
   usr/share/doc. Binaries are generated build outputs, not source-tree files.
-  It also carries the unmodified socinfo.ko (GPL-2.0-only) of the pinned Linux
-  kernel package, to read the SoC identity for the sensor pack.
+  It also carries boot/installer/socinfo.ko (GPL-2.0-only), the unmodified
+  socinfo module of the erhai-kernel 1.0.1 package built from
+  yzddmr6/linux-sm8750 923afcd8b90b809a1a2925408b03434fe92df3ce and pinned
+  in pins/installer.lock.toml, to read the SoC identity for the sensor pack.
   tools/installer/sensors.py (GPL-2.0-only) takes the hw_platform and
   platform_subtype names and the soc0 attribute formats from Qualcomm's Android
   socinfo driver (The Linux Foundation, Linaro Ltd., Qualcomm Innovation
@@ -556,8 +555,9 @@ Disk image tools
   with the patches in image/patches. image/apfs_vm.py runs them in a
   throwaway KVM guest that boots the pinned Ubuntu
   linux-image-6.14.0-29-generic and its headers packages; the packages keep
-  their copyright files. tools/boot-seal-coexist.py uses
-  tools/build-support/avbtool.py, avbtool.py of AOSP platform/external/avb
+  their copyright files. tools/installer-build, tools/boot-build-direct.py
+  and boot/select/compose-coexist use tools/build-support/avbtool.py,
+  avbtool.py of AOSP platform/external/avb
   c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb, unchanged (MIT, The Android
   Open Source Project). The boot selector
   interoperates with erhai-switch from yzddmr6/onepluspad-2pro-mainline

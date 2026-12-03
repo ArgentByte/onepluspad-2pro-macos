@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Package and AVB-seal a direct macOS ESP loader, with no Linux selector."""
+"""Package and AVB-seal a direct macOS ESP loader, with no Linux selector, to fill boot_a."""
 import argparse
 from pathlib import Path
 import runpy
-import struct
-import subprocess
-import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
@@ -19,24 +16,21 @@ def main():
     p.add_argument('--output', type=Path, required=True, help='New directory for sealed boot.img')
     args = p.parse_args()
     build = runpy.run_path(str(REPO / 'tools/build'))
-    coexist = runpy.run_path(str(REPO / 'tools/boot-build-coexist.py'))
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as scratch:
-        work = Path(scratch)
-        pin = build['PIN']['linux_boot']
-        build['stage_file'](pin, args.inputs, work / pin['filename'])
-        _, _, _, _, version, addresses, capacity = coexist['linux_inputs'](work / pin['filename'], work)
-        source = args.macos_image.read_bytes()
-        kernel = coexist['macos_shim'](args.macos_image)
-        # Keep the source ESP loader's ABL splash handoff DTB, not the Linux DTB.
-        dt_size = struct.unpack_from('<I', source, 1648)[0]
-        start = 4096 + coexist['align'](len(kernel))
-        dtb = source[start:start + dt_size]
-        coexist['need'](len(dtb) == dt_size and dt_size > 0, 'Missing ESP loader DTB')
-        image = work / 'direct.img'
-        coexist['write_v2'](image, kernel, b'', dtb, b'', version, addresses, capacity)
-        subprocess.run([sys.executable, REPO / 'tools/boot-seal-coexist.py', '--direct-macos',
-                        '--image', image, '--inputs', args.inputs, '--output', args.output], check=True)
+    composer = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))
+    need = composer['need']
+    output = args.output.resolve()
+    output.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+        # The OS version and load addresses of the released Linux boot header.
+        linux = build['linux_release'](args.inputs.resolve(), Path(scratch))
+    # Keep the source ESP loader's ABL splash handoff DTB.
+    source = composer['read_v2'](args.macos_image.read_bytes())
+    need(source and not source['ramdisk'] and source['dtb'], 'Expected an ESP-loader v2 image with a DTB')
+    kernel = runpy.run_path(str(REPO / 'tools/boot-build-coexist.py'))['macos_shim'](args.macos_image)
+    payload = composer['write_v2'](kernel, b'', source['dtb'], b'', linux['version'], linux['addresses'])
+    composer['seal'](payload, build['boot_board']()['boot_bytes'], 0, 0, REPO / 'tools/build-support/avbtool.py',
+                     output / 'boot.img')
+    print(output / 'boot.img')
 
 
 if __name__ == '__main__':

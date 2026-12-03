@@ -26,17 +26,11 @@ PLACEHOLDER_ECID = "0000000000000001"
 def abl_dtb(path, work, splash_region):
     if not splash_region:
         return path.read_bytes()
-    # The stock display driver looks up this literal path. Preserve the overlay
-    # sink and the rest of the released ABL tree; change its temporary copy.
-    target = work / "erhai-abl-splash.dtb"
-    shutil.copyfile(path, target)
-    node = "/reserved-memory/splash_region"
+    # The stock display driver looks up /reserved-memory/splash_region. Preserve the overlay
+    # sink and the rest of the released ABL tree; the composer names or adds that node.
     gop = tomllib.loads((BOARD / "gop.toml").read_text())["arm-io"]["gop-display"]["u64"]
-    subprocess.run(["fdtput", "-p", "-t", "x", target, node, "reg",
-                    "0", format(gop["framebuffer-base"], "x"),
-                    "0", format(gop["framebuffer-size"], "x")], check=True)
-    subprocess.run(["fdtput", "-t", "s", target, node, "label", "cont_splash_region"], check=True)
-    return target.read_bytes()
+    composer = runpy.run_path(str(ROOT / "boot/select/compose-coexist"))
+    return composer["splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
 
 def stage_adt_sources(work):
     """Patch temporary copies of the imported generator modules (boot/adt/unixnu)."""

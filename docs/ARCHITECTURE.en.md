@@ -62,9 +62,9 @@ The default development configuration resets after five minutes, returning to th
 
 ### Coexistence entry
 
-Follow the [coexistence installation guide](../boot/select/README.en.md) to build the combined image, add AVB metadata, retain the original boot triplet and install the Ubuntu menu entry. The combined entry defaults to Ubuntu; “Restart to macOS” requests macOS once, and the next reset returns to the default selection.
+The host builds only the macOS entry file (selector, BootShim and board values). Ubuntu on the tablet composes the coexistence entry from it and the installed Ubuntu kernel, and `erhai-switch` writes the entry to its switch archive and to `boot_a`; every Ubuntu kernel upgrade composes it again, see the [selector guide](../boot/select/README.en.md). The entry defaults to Ubuntu; “Restart to macOS” requests macOS once, and the next reset returns to the default selection.
 
-When using the existing `erhai-switch` to switch Ubuntu and Android, update its Ubuntu archive. The tool preserves the original boot image, the Android archive and the other two boot components. The coexistence kernel inherits the firmware voltage when the panel is already powered, allowing a normal reboot from macOS directly to the Ubuntu login screen.
+The Ubuntu kernel in the entry keeps the voltages the bootloader set when the panel is already powered (`abl_display_handover` in its kernel manifest), allowing a normal reboot from macOS directly to the Ubuntu login screen.
 
 ### Boot guard
 

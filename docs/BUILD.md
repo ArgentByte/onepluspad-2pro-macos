@@ -63,7 +63,7 @@ tools/esp-image /path/to/build/BOOT.BIN /path/to/build/esp.fat \
 | `erhai-memory.json` | 本机内存表，见[上文](#目标平板的内存表)。 |
 | `CLTools-052-59890.pkg` | 可选，固定版 Apple Command Line Tools 软件包。构建从中提取内核运行库。 |
 | `apple/<构建号>/<文件名>` | 可选，从 Apple 锁文件指定的同版 IPSW 提取的成员。内核集合使用 `26A434/kernelcache.release.vma2` 和 `26C5035r/kernelcache.release.mac17j`。系统卷的 Apple URL 失效时，提供 26C5035r 的三个系统镜像（明文名见锁文件）、静态信任缓存以及 System 和 App 信任缓存。 |
-| `erhai-kernel-image.deb` | 可选，锁定的一加 Linux 内核包。打包器从其中的 v4 vendor boot 镜像提取 ABL 设备树并核对 SHA-256。 |
+| `ubuntu-pad2pro-v1.0.1-setup-boot.img` | 可选，锁定的一加 Ubuntu 发布版 setup boot 镜像。RAM 安装器用其中的 Linux Image 和设备树，macOS 启动镜像用其中的设备树作 ABL 设备树；两者都核对 SHA-256。 |
 
 离线构建可以把其余锁定文件按 `filename` 放入输入目录。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`bootstrap_cmds-linux`、`cctools-port-linux`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`native` 和 `lzfse`。`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。构建器的固定提交和它自己的锁文件确定 Linux 工具适配层、cctools、MIG、平台库和生成的 IIG 头文件。
 
@@ -134,18 +134,6 @@ python3 tools/xnu-tree sync /path/to/xnu
 内核锁文件确定 Apple 提交，补丁序列确定全部补丁及其顺序。已有 XNU 检出时，加 `--reference /path/to/xnu-git` 复用。在生成的树里修改并提交后，运行 `python3 tools/xnu-tree export /path/to/xnu` 导出提交。
 
 追加仅修改实现的 XNU 补丁后，可运行 `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build`，将干净的派生树快进并增量编译改动的内核对象。再运行 `boot` 或 `desktop` 重链集合。存储驱动源码及共用存储头文件的改动会触发对应对象重编。更换工具链、内核头文件、图形源码或账户及卷配方时，使用新的输出目录。
-
-## 共存所用的 Ubuntu 内核
-
-合体镜像打包入口会自动构建 Ubuntu 的 arm64 Image。单独构建或复用缓存时运行：
-
-```sh
-python3 tools/boot-build-linux.py --inputs /path/to/inputs --output /path/to/linux
-```
-
-产物为 `/path/to/linux/Image`。构建从锁定的 Erhai deb 中提取完整 IKCONFIG，在固定的 Ubuntu 24.04 amd64 容器里用 GCC 13、binutils 2.42、Rust 1.85 和 bindgen 0.71.1 编译。源码取自 linux-sm8750 的固定提交，本地补丁使 RPMh 驱动在首次启用已通电的稳压器时保留固件电压。构建核对配置、kernelrelease、导出符号表和 Image 的 SHA-256。Ubuntu 继续使用发行版模块、完整 initramfs 和原始命令行。
-
-首次构建可联网取得输入。离线时预载 `pins/linux-build.lock.toml` 指定的 Ubuntu 容器，将锁定的 deb、Rust 和 bindgen 归档按文件名放入 `--inputs`，并在 `git/linux` 提供含指定提交的 Git 仓。Ubuntu 工具包文件名与 SHA-256 见 `pins/linux-toolchain-debs.sha256`。同一输出目录可增量重建。
 
 ## 在现有 Data 卷上增加 Wi-Fi
 
@@ -245,11 +233,11 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
   --layout dual --serial DEVICE_SERIAL
 ```
 
-`--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令在第一步之前检查主机程序和库、Docker 及 Apple 链接器容器的权限、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后命令依次构建 Linux 内核和 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加共存选择器；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。安装包不带任何一台平板的身份：设备树里的 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）和 Wi‑Fi 地址是占位值，安装时由安装器为每台平板生成，见[安装](INSTALL.md#安装)；同一个安装包可以装多台平板。
+`--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令在第一步之前检查主机程序和库、Docker 及 Apple 链接器容器的权限、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后用发布的 Linux 内核构建 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加 macOS 入口文件（平板上的 Ubuntu 用它生成共存入口）；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。安装包不带任何一台平板的身份：设备树里的 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）和 Wi‑Fi 地址是占位值，安装时由安装器为每台平板生成，见[安装](INSTALL.md#安装)；同一个安装包可以装多台平板。
 
 `--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按[准备](INSTALL.md#准备)装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
 
-在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。Linux 内核按锁定的 SHA-256 复用 `linux/Image`。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及 Data 种子会复用还是重建。
+在已经跑过 `desktop` 的输出目录上，内核、驱动、固件、图形库和系统卷按各自的输入核对后复用，Data 种子只在容量与布局不符时重建，随后重打 BOOT.BIN。RAM 安装器、启动镜像和安装包每次重新生成，共需几分钟。同一输出目录先后打两种布局时，Data 种子和 BOOT.BIN 按后一种重建；先打好的安装包自带 BOOT.BIN，不受影响。加 `--dry-run` 先做上述检查，再只列出将执行的命令，以及 Data 种子会复用还是重建。
 
 `--esp-files /path/to/esp-files` 把其他固件按它们在 ESP 中的相对路径放入安装包，例如上文的硬件视频解码固件。安装包里的文件每台平板都一样：传感器包和身份文件由安装器按每台平板生成，不要放进这里，否则装的每台平板都会用同一台的校准。`--recipe` 的用法与 `desktop` 相同。
 
@@ -266,11 +254,10 @@ python3 tests/installer/test_transport.py -v
 
 ### 分步构建（开发者）
 
-`bundle` 依次执行下面各步；单独修改或排查其中一步时可以手动运行。这些打包在 Linux 构建主机及固定容器里完成。内存安装镜像复用上节钉住的 Linux Image，无已装 Ubuntu 的依赖。BusyBox、发行版 `sgdisk` 及其运行库见 `pins/installer.lock.toml`，所有文件按锁下载和核对，不修改主机软件包。
+`bundle` 依次执行下面各步；单独修改或排查其中一步时可以手动运行。这些打包在 Linux 构建主机及固定容器里完成。内存安装镜像用钉住的发布 Linux Image 和设备树，无已装 Ubuntu 的依赖；`boot/installer/socinfo.ko` 是同一发布的模块，换内核时一起换（见 `pins/installer.lock.toml`）。BusyBox、发行版 `sgdisk` 及其运行库见 `pins/installer.lock.toml`，所有文件按锁下载和核对，不修改主机软件包。
 
 ```sh
-python3 tools/installer-build --inputs /path/to/inputs \
-  --linux-image /path/to/linux/Image --output /path/to/ram-installer
+python3 tools/installer-build --inputs /path/to/inputs --output /path/to/ram-installer
 ```
 
 输出 `installer.img`、`initramfs.cpio.gz`、`initramfs.list`、`root/init` 和 `build.json`。RAM 环境通过 ACM 串口通信，不自动挂载内部文件系统；磁盘先设为只读。主机 900 秒没有发来命令，或一条命令运行满 900 秒时，它普通复位回到 fastboot（可用 `--session-seconds` 调整）；它还带、Gunyah 看门狗喂狗和明确的 `RESTART2("bootloader")` 回程工具。短时维护启动禁用深 idle，避免 hypervisor 在全机 idle 时冻结看门狗。首次用只读检查入口，必要时同时提取本机内存授权图：
@@ -288,7 +275,14 @@ python3 tools/boot-build-direct.py --inputs /path/to/inputs \
   --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/direct
 ```
 
-`direct/boot.img` 保留 ESP-loader 的 kernel 和 DTB，使用钉住的 A 槽容量、OS version、AVB 属性与回滚元数据封装；不含 Linux 或 pmsg 选择器。双系统另外按 [选择器文档](../boot/select/README.md) 生成 `sealed/boot.img`。新启动镜像先临时启动确认，再持久安装。
+`direct/boot.img` 保留 ESP-loader 的 kernel 和 DTB，用发布 Linux 启动头的 OS version 和装载地址，填满 A 槽容量，以 AVB NONE、回滚 0/0 封装；不含 Linux 或 pmsg 选择器。双系统另外生成 macOS 入口文件：
+
+```sh
+python3 tools/boot-build-coexist.py \
+  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/macos-entry.bin
+```
+
+入口文件含 pmsg 选择器、ESP-loader 的 BootShim 和合成所需的板级值，平板上的 Ubuntu 用它和已装的内核生成共存入口，见[选择器文档](../boot/select/README.md)。新启动镜像先临时启动确认，再持久安装。
 
 Data 容量须与目标布局和 root 实际长度一致。`tools/build desktop --layout dual`（或 `macos`）在组装 root 之后、生成 Data 种子之前自动取这个值，容量不符的已有种子会重建。手动指定 `--data-size-mib` 时先查询，打包时复用同一个值；更换 root 长度或布局时重新计算。
 
@@ -301,11 +295,11 @@ data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
 python3 tools/installer-pack --inputs /path/to/inputs \
   --installer-image /path/to/ram-installer/installer.img \
   --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
-  --boot-macos /path/to/direct/boot.img --boot-dual /path/to/sealed/boot.img \
+  --boot-macos /path/to/direct/boot.img --entry /path/to/macos-entry.bin \
   --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
 ```
 
-单系统使用 `--layout macos` 分别查询和打包，省略 `--boot-dual`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件，保持它们在 ESP 中的相对路径；传感器包和身份文件由安装器按每台平板写入，不放进安装包。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
+单系统使用 `--layout macos` 分别查询和打包，省略 `--entry`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件，保持它们在 ESP 中的相对路径；传感器包和身份文件由安装器按每台平板写入，不放进安装包。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像、双系统的 `macos-entry.bin` 与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
 
 安装器的分区布局：GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性；`userdata` 改为 16 GiB，其后按 8 MiB 对齐分配。双系统时 Linux 与 macOS 的总份额相等，差不超过 8 MiB；`linux_rootfs` 为 60 GiB，余下为 `linux_data`。`macos_root` 至少 48 GiB，以后更大的系统卷可以原地刷写，不用重新分区、清空 Data；完整 `root.img` 的逻辑长度更大时按它向上对齐，不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
 

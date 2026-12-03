@@ -44,7 +44,7 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout mac
 | --- | --- |
 | Android 的 `userdata`、`metadata` | 擦除；`userdata` 缩到 16 GiB |
 | `userdata` 之后的空间 | 重新分成 macOS 的分区，双系统时还有 Linux 的分区 |
-| `boot_a` | 换成 macOS 的启动入口；双系统时先放 RAM 安装环境，Linux 装好后再换成共存入口 |
+| `boot_a` | 换成 macOS 的启动入口；双系统时先放 RAM 安装环境，Linux 安装器再写入 Ubuntu，由 Ubuntu 换成共存入口 |
 | `init_boot_a`、`vendor_boot_a` | 只在刷回原厂 Android 三件套时写：恢复 Android，或双系统装 Linux 之前 |
 | 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 安装、升级都不写 |
 
@@ -94,30 +94,13 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 
 2. 装 Linux：按安装器最后打印的命令，先用 fastboot 刷回 `--work/backup/android/` 里的原厂三件套、启动 Android，再依次运行 Linux 项目安装器的 `--phase backup`、`--phase prepare --rootfs …`、`--phase install --erase-linux`。Linux 安装器有自己的前提（root 过的 Android、KernelSU 切换组件、adb 和它的构建环境），按它的安装文档准备；它只装 Linux，不管 macOS。
 
-3. 写共存入口：平板进过一次 Ubuntu 之后，回到 bootloader fastboot，用同一个安装包先预览、再执行。
+3. 在 Ubuntu 里装 macOS 入口：要求 Ubuntu 内核 v1.0.1 及以上。把构建用的这份仓库和安装包里的 `macos-entry.bin` 拷到平板上，在平板的 Ubuntu 里、仓库根目录运行
 
    ```sh
-   python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
-     --work /path/to/private-coexist
-   python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
-     --work /path/to/private-coexist --execute
+   sudo boot/select/launcher/install /path/to/macos-entry.bin
    ```
 
-   只有 `boot_a` 正是这个安装包对应的 Ubuntu（内核、命令行、OS 版本、`init_boot_a`、`vendor_boot_a` 都相同）时才写；否则什么都不写，并逐项列出不同之处，比如 Ubuntu 内核已经升级、或者当前是 Android。写入前把 `boot_a` 备份到 `--work/update-backup/<时间>/`，写入后读回核对，然后重启进 Ubuntu。
-
-4. 在平板的 Ubuntu 里更新切换存档、装“重启到 macOS”菜单：把构建用的这份仓库和安装包里的 `boot-dual.img` 拷到平板上，在平板上、仓库的根目录运行
-
-   ```sh
-   live=$(sudo sha256sum /dev/disk/by-partlabel/boot_a)
-   sudo python3 tools/boot-update-switch-store.py --install /path/to/boot-dual.img \
-     --live-boot-sha256 "${live%% *}"
-   sudo erhai-switch verify --slot _a
-   sudo boot/select/launcher/install
-   ```
-
-   前三条把共存入口存进 `erhai-switch` 的 Ubuntu 存档；不更新存档，从 Android 切回 Ubuntu 时会恢复没有 macOS 的旧入口。最后一条在应用菜单里加上“重启到 macOS”：点一下进一次 macOS，之后再重启就回到 Ubuntu。点击会立即重启，请先保存文件。
-
-   装菜单时，Ubuntu 的内核包 `erhai-kernel` 被固定在当前版本（`apt-mark` 显示为 hold），因为它升级时会用普通 Ubuntu 入口覆盖共存入口，之后就进不了 macOS。不要解除固定；要换内核，先基于新内核重新构建共存入口，见[共存入口](../boot/select/README.md#保留-androidubuntu-与-macos-的切换入口)。
+   Ubuntu 用已装的内核和这个文件生成共存入口，由 `erhai-switch` 写进切换存档和 `boot_a`；从 Android 切回时恢复的也是这个入口。这条命令同时在应用菜单里加上“重启到 macOS”：点一下进一次 macOS，之后再重启就回到 Ubuntu。点击会立即重启，请先保存文件。以后每次升级 Ubuntu 内核，入口都用新内核重新生成，见[选择器文档](../boot/select/README.md)。
 
 ## 升级
 
@@ -126,7 +109,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 | 内容 | 升级时 |
 | --- | --- |
 | ESP 上的 `BOOT.BIN` 和 `VERSION` | 换成新版本：内核、驱动和项目自己的组件都在 `BOOT.BIN` 里 |
-| `boot_a` | 只在新安装包的启动镜像和平板上的不同时才写 |
+| `boot_a` | 只装 macOS 时，新安装包的启动镜像和平板上的不同才写；双系统时只读取，不写 |
 | ESP 上的其他固件、校准文件和身份文件 | 保留；没有身份文件时生成一份补写 |
 | 系统卷（`macos_root`）、Data（你的文件和设置）、Android、分区表 | 不动 |
 
@@ -136,7 +119,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 
 - 新安装包的系统卷和 Data 容量要和已装的一样。安装器核对系统卷的代码身份（全部程序的代码签名哈希）、构建输入（Apple 系统映像、系统卷里的文件和组装脚本）和 Data 长度，不要求镜像逐字节相同，所以重新克隆仓库、换目录重建之后照样能升级。换系统卷或者改 Data 容量要重新安装。
 - ESP 上没有可识别的 `VERSION` 时拒绝，不猜兼容性。
-- 双系统时，只在 `boot_a` 是这个安装包里 Ubuntu 内核的共存入口时才更新它。Ubuntu 的内核升级过、或者当前切到了 Android，就停下；先切回 Ubuntu，或者换用按当前内核构建的安装包。
+- 双系统时，`boot_a` 归 Ubuntu 管，入口由 Ubuntu 生成。`boot_a` 里入口的 macOS 一半和新安装包的不同时，安装器最后打印一行 NEXT：用新的 `macos-entry.bin` 再做一次[双系统](#双系统)第 3 步。
 
 按[准备](#准备)构建新版本的安装包，布局和已装的一致；平板进 fastboot，先预览、再执行：
 
@@ -230,5 +213,4 @@ python3 tools/install restore-android --serial DEVICE_SERIAL \
 ### 双系统时回 Ubuntu
 
 - **从 macOS 回 Ubuntu**：正常重启就行。共存入口默认进 Ubuntu，“重启到 macOS”只管下一次启动。macOS 起不来时，启动守卫也会把平板重启回 Ubuntu。
-- **Ubuntu 里进不了 macOS 了**：内核包 `erhai-kernel` 升级换掉了共存入口，见[双系统](#双系统)第 4 步的内核固定。
-- **从 Android 回 Ubuntu**：用 Linux 项目的 `erhai-switch to-ubuntu`。切换存档没按[双系统](#双系统)第 4 步更新过时，切回来的是没有 macOS 的旧入口。
+- **从 Android 回 Ubuntu**：用 Linux 项目的 `erhai-switch to-ubuntu`，它从切换存档恢复共存入口。

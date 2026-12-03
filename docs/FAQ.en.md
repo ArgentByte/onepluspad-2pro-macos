@@ -73,7 +73,6 @@ Known limitations:
 
 - The installer supports only the 512 GB model.
 - Video and the aerial lock-screen wallpaper are decoded in software and use a lot of power; see [the next question](#why-video-and-the-aerial-lock-screen-use-so-much-power).
-- With dual boot, Ubuntu's kernel package is held at its current version and does not follow Ubuntu upgrades; changing the kernel requires rebuilding the coexistence entry for the new kernel first; see [dual boot](INSTALL.en.md#dual-boot).
 
 Planned, roughly in this order, with no promised version: choosing the system at power-on; the original 67 W fast charging and deep standby; external displays, pairing Bluetooth peripherals and charging the pen.
 

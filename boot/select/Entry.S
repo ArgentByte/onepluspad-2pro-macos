@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Origin: slwyts <slwyts@foxmail.com>, Project-SunUEFI e195e1c7f11a2beb89648abf5c74b72d9071a66d,
- * uefi/handoff/bootselect/Entry.S. Adapted for the Erhai retained-memory request and two direct branches. */
+ * uefi/handoff/bootselect/Entry.S. Adapted for the Erhai retained-memory request and two direct branches.
+ * Placement is data, not code: the composer writes the parameter block below, so one
+ * build serves every Linux Image size without relinking. */
 .section .text.entry,"ax",%progbits
 .global _start
 .type _start,%function
@@ -15,18 +17,18 @@ _start:
     adr x9, __stack_end
     mov sp, x9
     bl selector_consume
-    cbnz w0, .Lmac
     adr x19, _start
-    ldr x9, =SELECTOR_OFFSET
+    cbnz w0, .Lmac
+    ldr x9, selector_image_offset
     sub x19, x19, x9
-    ldr w8, .Llinux_code1
+    ldr w8, selector_linux_code1
     sbfx x8, x8, #0, #26
     add x4, x19, #4
     add x4, x4, x8, lsl #2
     b .Lrestore
 .Lmac:
-    adrp x4, __mac_entry
-    add x4, x4, :lo12:__mac_entry
+    ldr x9, selector_mac_delta
+    add x4, x19, x9
 .Lrestore:
     mov sp, x26
     mov x0, x22
@@ -36,9 +38,25 @@ _start:
     msr daif, x27
     isb
     br x4
-.Llinux_code1:
-    .word LINUX_CODE1
 .size _start, .-_start
+
+/* Written by the composer (boot/select/compose-coexist). Offsets are from the start of the
+ * selector, except image_offset, the selector's offset in the arm64 Image. linux_code1 and
+ * linux_bytes are the first branch and the file length of the Linux Image it was placed behind. */
+    .balign 8
+.global selector_params
+selector_params:
+    .ascii "ERHSEL01"
+selector_stack_end:
+    .quad __stack_end
+selector_image_offset:
+    .quad 0
+selector_mac_delta:
+    .quad 0
+selector_linux_code1:
+    .word 0
+selector_linux_bytes:
+    .word 0
 
 /* Clean and invalidate the range before verifying the consumed request from memory. */
 .global selector_flush

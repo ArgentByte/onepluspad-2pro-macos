@@ -62,9 +62,9 @@ fastboot -s DEVICE_SERIAL boot /path/to/macos-boot.img
 
 ### 共存入口
 
-按[共存安装说明](../boot/select/README.md)生成合体镜像、封装 AVB、保留原启动三件套并安装 Ubuntu 菜单。合体入口默认 Ubuntu，菜单“重启到 macOS”只请求一次，复位后的下一次启动恢复默认选择。
+主机只构建 macOS 入口文件（选择器、BootShim 和板级值）。平板上的 Ubuntu 用它和已装的 Ubuntu 内核合成共存入口，由 `erhai-switch` 写进切换存档和 `boot_a`；Ubuntu 内核每次升级都重新合成，见[选择器文档](../boot/select/README.md)。共存入口默认 Ubuntu，菜单“重启到 macOS”只请求一次，复位后的下一次启动恢复默认选择。
 
-Ubuntu 与 Android 通过已有的 `erhai-switch` 切换时，需要同步更新其 Ubuntu 存档；工具会保留原版 boot，并保持 Android 存档和另外两份启动组件。共存内核在面板已通电时继承固件设置的电压，Ubuntu 可从 macOS 普通重启后直接进入登录界面。
+入口里的 Ubuntu 内核在面板已通电时保留引导程序设置的电压（内核清单中的 `abl_display_handover`），Ubuntu 可从 macOS 普通重启后直接进入登录界面。
 
 ### 启动守卫
 
