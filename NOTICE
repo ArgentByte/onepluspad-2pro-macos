@@ -154,8 +154,8 @@ Native build inputs
   UniXNU-xiaomipad8pro (Leo Zhang), 2438556c77c90c22c7b76e57eb8b40c44b35f1af:
   drivers/soc/usb/patches/erhai-usb.patch (BSD-2-Clause-Patent) adapts the
   retained console reader and USB repeater tuning in package/PianoDwc3;
-  usb-host-repeater.patch sets the repeater's host mode while the
-  controller is lent.
+  usb-host-repeater.patch sets the repeater's host mode and the board's
+  tuning while the controller is lent.
   The build also uses this revision's native driver sources, descriptors,
   ABI checks, object compiler and kernel collection placement patches.
   The GPU kernel driver is the exception: package/PianoA830 and the
