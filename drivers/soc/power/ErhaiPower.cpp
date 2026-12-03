@@ -194,7 +194,7 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     flag("TelemetryValid", false);
     flag("ConnectorStatusKnown", false); flag("AdapterContractKnown", false);
     number("ChannelGeneration", epoch); number("ChargerGeneration", pd);
-    number("BatteryFieldsValid", 0);
+    number("BatteryFieldsValid", 0, 64);
     clearMeasurements(); connector(uptimeMs());
     flag("FirstQueryQueued", false); flag("FirstScalarReply", false);
     runtime.service->removeProperty("LastValidSampleUptimeMS");
@@ -225,10 +225,23 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"USBAdapterType", PbmUsbAdapter, false},
     {"USBRealType", PbmUsbRealType, false},
     {"FirmwareChargeLimitUA", PbmChargeLimit, false},
+    {"PPSStatusRaw", PbmUsbPpsStatus, false},
+    {"PPSGrantMA", PbmUsbPpsMax, false},
 };
 static void clearMeasurements() {
     for (const auto &f : measurements) runtime.service->removeProperty(f.name);
     runtime.service->removeProperty("NetChargeCurrentUA");
+    runtime.service->removeProperty("PPSSourceMV"); runtime.service->removeProperty("PPSSourceMA");
+}
+// USB property 33, the PPS source's status as PD reports it: output voltage in 20 mV (bits 15:0) and current in
+// 50 mA (bits 23:16), all ones when the source does not report it.
+static void ppsStatus(const PbmState &b) {
+    const uint32_t raw = uint32_t(b.value[PbmUsbPpsStatus]);
+    const bool known = pagani_bm_has(&b, PbmUsbPpsStatus) && raw;
+    if (known && (raw & 0xffff) != 0xffff) number("PPSSourceMV", (raw & 0xffff) * 20);
+    else runtime.service->removeProperty("PPSSourceMV");
+    if (known && ((raw >> 16) & 0xff) != 0xff) number("PPSSourceMA", ((raw >> 16) & 0xff) * 50);
+    else runtime.service->removeProperty("PPSSourceMA");
 }
 static void connector(uint64_t now) {
     PianoChargeContract &c = session.contract;
@@ -260,13 +273,14 @@ static void connector(uint64_t now) {
 }
 static void sample(uint64_t now) {
     PbmState &b = session.battery;
-    number("BatteryFieldsValid", b.valid); number("RefreshCycles", b.cycles_done);
+    number("BatteryFieldsValid", b.valid, 64); number("RefreshCycles", b.cycles_done);
     number("BatteryReplies", b.responses); number("BatteryErrors", b.errors);
     number("BatteryTimeouts", b.timeouts); number("IgnoredBatteryMessages", b.ignored);
     flag("NotificationAcknowledged", b.enabled); number("Notifications", b.notifications);
     for (const auto &f : measurements) field(f.name, f.id, f.signedValue);
     if (pagani_bm_has(&b, PbmCurrent)) number("NetChargeCurrentUA", -(int64_t)b.value[PbmCurrent], 64);
     else runtime.service->removeProperty("NetChargeCurrentUA");
+    ppsStatus(b);
     connector(now);
     const ChargeModel &m = session.model;
     const Levers::Applied &enable = m.levers.applied[ChgEn];
@@ -276,7 +290,7 @@ static void sample(uint64_t now) {
     view.modelKnown = usbDecided;
     view.online = m.online && !m.unpowered(clock);
     view.holding = m.holdSince && !m.unpowered(clock);
-    view.pump = m.online && m.supply.path == Supply::Pump;
+    view.pump = m.online && (m.supply.path == Supply::Pump || m.supply.path == Supply::Pps);
     if (view.pump) {
         IOLockLock(runtime.lock);
         view.pumpMv = pumpLink.power.vbusMv; view.pumpMa = pumpLink.power.ibusMa; view.pumpW = pumpLink.power.ratedW;
@@ -286,7 +300,7 @@ static void sample(uint64_t now) {
     view.full = m.full();
     view.enabled = enable.known ? enable.value == 1 : !pagani_bm_has(&b, PbmChargeEnable) || b.value[PbmChargeEnable];
     view.raised = m.raised(facts(now));
-    view.mv = m.fixedMv; view.ma = m.supply.lockedUA / 1000;
+    view.mv = m.supply.raisedMv(m.fixedMv); view.ma = m.supply.lockedUA / 1000;
     bool valid = publish(runtime.service, b, session.contract, view, now);
     flag("TelemetryValid", valid);
     number("LastRefreshUptimeMS", now, 64);
@@ -363,6 +377,9 @@ static Facts facts(uint64_t now) {
     f.usb.ibusKnown = has(PbmUsbCurrent); f.usb.ibusUA = v[PbmUsbCurrent];
     f.usb.realKnown = has(PbmUsbRealType); f.usb.realType = uint32_t(v[PbmUsbRealType]);
     f.usb.cidKnown = has(PbmUsbCid); f.usb.cid = uint32_t(v[PbmUsbCid]);
+    f.usb.maxKnown = has(PbmUsbCurrentMax) && v[PbmUsbCurrentMax] > 0; f.usb.maxUA = uint32_t(v[PbmUsbCurrentMax]);
+    f.usb.ppsMaxKnown = has(PbmUsbPpsMax);
+    f.usb.ppsMaxMa = v[PbmUsbPpsMax] > 0 ? uint32_t(v[PbmUsbPpsMax]) : 0;
     IOLockLock(runtime.lock);
     f.pump = pumpLink.status;
     IOLockUnlock(runtime.lock);
@@ -384,7 +401,7 @@ static void applied(OSDictionary *d, const char *key, Lever lever) {
 }
 static void telemetry(uint64_t clock) {
     const ChargeModel &m = session.model;
-    OSDictionary *d = OSDictionary::withCapacity(14);
+    OSDictionary *d = OSDictionary::withCapacity(32);
     if (!d) return;
     auto put = [&](const char *key, uint64_t value) {
         if (OSNumber *n = OSNumber::withNumber(value, 64)) { d->setObject(key, n); n->release(); }
@@ -395,11 +412,20 @@ static void telemetry(uint64_t clock) {
     d->setObject("Held", m.held ? kOSBooleanTrue : kOSBooleanFalse);
     applied(d, "ChargeEnable", ChgEn); applied(d, "FloatMV", Fv); applied(d, "ChargeUA", Fcc);
     applied(d, "FullPara", FullPara); applied(d, "SetFull", SetFull);
-    applied(d, "InputLimitUA", Icl); applied(d, "PDOMV", Pdo);
+    applied(d, "InputLimitUA", Icl); applied(d, "PDOMV", Pdo); applied(d, "QCMV", Qc);
+    applied(d, "PPSEnable", PpsEn); applied(d, "PPSMV", PpsMv); applied(d, "PPSMA", PpsMa);
+    applied(d, "FastchgAllow", FastAllow); applied(d, "PPSModeInit", CpInit); applied(d, "PPSBypass", Mos);
+    const PumpWant &want = m.pumpWant;
+    put("PumpKind", want.kind);
+    if (want.ppsLimitMa) {
+        put("PPSMinMV", want.ppsMinMv); put("PPSMaxMV", want.ppsMaxMv); put("PPSLimitMA", want.ppsLimitMa);
+    }
     put("BackoffMS", m.supply.backoffUntil > clock ? m.supply.backoffUntil - clock : 0);
     put("Rearms", m.cell.rearms);
     put("PumpOpenTimeouts", m.pumpOpenTimeouts);
     put("PumpCloseTimeouts", m.pumpCloseTimeouts);
+    put("PPSRevertRefusals", m.ppsRevertRefusals);
+    put("LastWriteOpcode", leverAddress[m.last.lever].opcode);
     put("LastWriteProperty", leverAddress[m.last.lever].property);
     put("LastWriteValue", m.last.value);
     put("LastWriteResult", uint32_t(m.lastResult));

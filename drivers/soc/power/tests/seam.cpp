@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The pump session and the charge model run together through ChargePump.h, against a millisecond model of the two
-// pumps, the adapter, the charger firmware and the shell between them. The shell does what the drivers must: it
-// passes the model's want to step(), wakes the pump when the want changes and refreshes the model soon after the
-// status changes. Build:
+// pumps, the adapter (a SUPERVOOC brick, a PD charger with a PPS APDO and a cable, an HVDCP charger), the charger
+// firmware and the shell between them. The shell does what the drivers must: it passes the model's want to step(),
+// wakes the pump when the want changes and refreshes the model soon after the status changes (both compared whole).
+// Build:
 // c++ -std=c++17 -fsanitize=address,undefined -I.. -I../pump -I../protocol seam.cpp
 // Run one scenario by naming it; without an argument all run. Each prints what it expects and what happened.
 #include "PumpSession.h"
@@ -93,9 +94,22 @@ struct World {
     bool needCur = false;
     bool adapterSvooc = true;
     bool cutAtTail = false;                // the adapter cuts VBUS the moment the pump reports its tail
+    // PD list: 5 V, 9 V when fixed9, an APDO when apdoMa (3.3-11 V by default). USB property 36 is ppsGrantMa (0:
+    // unknown). The firmware's PPS contract is USB properties 49, 34 and 35: the source holds the requested voltage
+    // up to the requested current, ppsCeilMv caps what it really gives (0: none), the cable drops lineMohm.
+    bool fixed9 = true;
+    unsigned apdoMa = 0, ppsGrantMa = 0;
+    int apdoMinMv = 3300, apdoMaxMv = 11000, lineMohm = 120, ppsCeilMv = 0;
+    bool ppsEn = false, refusePps = false; int ppsReqMv = 0; unsigned ppsReqMa = 0;
+    unsigned ppsBusMa = 0;                 // into the pumps
+    // A DCP that is HVDCP too: the firmware detects it when asked (BATT_SET_QC 0) and then reports 0x81; a 9 V request
+    // raises VBUS unless qcStuck.
+    bool hvdcp = false, qcStuck = false;
     // observations
     uint64_t overlapMs = 0;
     unsigned pdoWhilePump = 0, tailsTaken = 0, opens = 0, icl2aAfter = 0;
+    unsigned ppsRefusals = 0, qcProbes = 0, outsideApdo = 0, ppsOpens = 0, aicls = 0;
+    uint64_t revertedAt = 0; ep::Write revertWrite;   // the decision that completed a PPS revert, and its write
     uint64_t curveAt = 0, readyAt = 0, deliverAt = 0;
     std::vector<std::string> events;
     bool logModel = false;
@@ -110,14 +124,32 @@ struct World {
     int pumpBusMa(int c) const { return chip[c].on() ? chip[c].ibusMa : 0; }
     bool buckActive() const { return online() && icl != 0 && chgEn; }
     int batteryMa() const { return 2 * (pumpBusMa(0) + pumpBusMa(1)) + (buckActive() ? buckMa : 0); }
+    // At the pumps' input: in 2:1 the bus sits 100 mV + 0.2 mV/mA above twice the cell, below the source by the
+    // cable's drop; the source in current limit sags to it.
+    int busMv() const {
+        const int pumped = 2 * cellMv + 100 + int(ppsBusMa) / 5;
+        return ppsBusMa && pumped < vbusMv ? pumped : vbusMv;
+    }
+    // What a PPS source drives into switching pumps.
+    void ppsLoad() {
+        if (!ppsEn) return;
+        int ma = online() && pumpOn() ? (vbusMv - 2 * cellMv - 100) * 1000 / (200 + lineMohm) : 0;
+        if (ma < 0) ma = 0;
+        if (ma > int(ppsReqMa)) ma = int(ppsReqMa);
+        ppsBusMa = unsigned(ma);
+        const bool s1 = chip[1].on();
+        chip[0].ibusMa = s1 ? ma / 2 : ma;
+        chip[1].ibusMa = s1 ? ma - ma / 2 : 0;
+    }
     uint8_t read(unsigned c, uint8_t reg) {
         Chip &x = chip[c];
         x.lastAccess = now;
         auto code = [&](uint8_t rg) -> unsigned {
             switch (rg) {
             case 0x13: return unsigned(pumpBusMa(c) * 1000 / 1875);
-            case 0x15: return unsigned((online() ? vbusMv : 0) * 100 / 375);
-            case 0x19: case 0x1b: return unsigned((cellMv + cpExtraMv + (x.on() ? 150 : 0)) * 100 / 125);
+            case 0x15: return unsigned((online() ? busMv() : 0) * 100 / 375);
+            case 0x19: case 0x1b:
+                return unsigned((cellMv + cpExtraMv + (x.on() ? (ppsEn ? int(ppsBusMa) / 20 : 150) : 0)) * 100 / 125);
             }
             return 0;
         };
@@ -182,8 +214,13 @@ struct World {
         f.usb.cidKnown = true; f.usb.cid = plugged;
         f.port.known = true; f.port.connected = plugged; f.port.sink = plugged;
         if (pd && online()) {
-            f.port.pd = true; f.port.pdos = 2;
-            f.port.pdo[0] = (5000 / 50) << 10 | 300; f.port.pdo[1] = (9000 / 50) << 10 | 200;
+            f.port.pd = true;
+            f.port.pdo[f.port.pdos++] = (5000 / 50) << 10 | 300;
+            if (fixed9) f.port.pdo[f.port.pdos++] = (9000 / 50) << 10 | 200;
+            if (apdoMa)
+                f.port.pdo[f.port.pdos++] = 0xcu << 28 | uint32_t(apdoMaxMv / 100) << 17 | uint32_t(apdoMinMv / 100) << 8 |
+                    apdoMa / 50;
+            f.usb.ppsMaxKnown = true; f.usb.ppsMaxMa = ppsGrantMa;
         }
         f.pump = st;
         f.limit = limit;
@@ -205,21 +242,56 @@ struct World {
                 if (pd && w.value == 9000 && online()) vbusMv = 9000;
                 if (w.value == 5000 && online()) vbusMv = 5000;
             }
-            m.ack(0, now);
+            // PPS requests: inside the APDO, with PPS on.
+            int result = 0;
+            if (w.lever == ep::PpsEn) ppsEn = w.value;
+            if (w.lever == ep::PpsMv || w.lever == ep::PpsMa) {
+                const bool inside = w.lever == ep::PpsMv ? int(w.value) >= apdoMinMv && int(w.value) <= apdoMaxMv
+                                                          : w.value && w.value <= apdoMa;
+                if (!inside && pd && apdoMa) outsideApdo++;
+                if (!online() || !pd || !apdoMa || !ppsEn || !inside || refusePps) {
+                    result = -22; ppsRefusals++;
+                    ev("fw PPS %s=%u refused", w.lever == ep::PpsMv ? "mV" : "mA", w.value);
+                } else if (w.lever == ep::PpsMv) {
+                    ppsReqMv = int(w.value);
+                    vbusMv = ppsCeilMv && ppsReqMv > ppsCeilMv ? ppsCeilMv : ppsReqMv;
+                    if (logModel) ev("fw PPS %d mV, VBUS %d mV", ppsReqMv, vbusMv);
+                } else {
+                    ppsReqMa = w.value;
+                    if (logModel) ev("fw PPS %u mA", ppsReqMa);
+                }
+            }
+            if (w.lever == ep::QcDetect) {
+                qcProbes++;
+                if (hvdcp && !pd && online()) { adapterType = 0x81; ev("fw HVDCP detected"); }
+            }
+            if (w.lever == ep::Qc) {
+                ev("fw QC=%u", w.value);
+                if (w.value == 9000 && adapterType == 0x81 && online() && !qcStuck) vbusMv = 9000;
+                if (w.value == 5000 && online()) vbusMv = 5000;
+            }
+            if (w.lever == ep::Aicl) aicls++;
+            m.ack(result, now);
             nextModel = now + 150;
             return;
         }
         const ep::Facts f = facts();
-        const bool tail = m.supply.pump.tail;
+        const bool tail = m.supply.pump.tail, dirty = m.supply.ppsDirty;
         const ep::Write w = m.decide(f, now);
         const PumpWant &want = m.pumpWant;
         if (m.supply.pump.tail && !tail) { tailsTaken++; ev("model takes the tail"); }
-        if (want.session != lastWant.session) { opens += want.session; ev("model want.session=%d (path %d)", want.session, m.supply.path); }
+        if (want.session != lastWant.session) {
+            opens += want.session; ppsOpens += want.session && want.kind == PumpWant::Pps;
+            ev("model want.session=%d (path %d)", want.session, m.supply.path);
+        }
+        if (dirty && !m.supply.ppsDirty) {
+            revertedAt = now; revertWrite = w;
+            ev("model PPS reverted, path %d, write lever %d = %u", m.supply.path, w.valid ? w.lever : -1, w.value);
+        }
         if (want.attachment != lastWant.attachment) ev("model attachment %u", want.attachment);
         if (want.online != lastWant.online) ev("model online=%d", want.online);
         // The shell wakes the pump when the want changes.
-        if (want.session != lastWant.session || want.attachment != lastWant.attachment ||
-            want.online != lastWant.online || want.buckSampled) nextPump = now;
+        if (!(want == lastWant) || want.buckSampled) nextPump = now;
         lastWant = want;
         if (w.valid) {
             if (logModel) ev("model write lever %d = %u", w.lever, w.value);
@@ -246,8 +318,7 @@ struct World {
         if (st.delivering != old.delivering) { ev("pump delivering=%d", st.delivering); if (st.delivering) deliverAt = now; }
         nextPump = now + (out.nextMs == Session::kIdle ? 250 : out.nextMs == 0 ? 1 : out.nextMs < 50 ? out.nextMs : 50);
         // A changed status or a recheck refreshes the model after one battery manager round trip.
-        const bool changed = st.end != old.end || st.needsBuckOff != old.needsBuckOff || st.buckReady != old.buckReady ||
-            st.delivering != old.delivering || st.faulted != old.faulted || st.responded != old.responded;
+        const bool changed = !(st == old);
         if ((out.recheck || changed) && nextModel > now + 150) nextModel = now + 150;
     }
     void cutVbus() {
@@ -333,6 +404,7 @@ struct World {
         watchdog();
         if (cutUntil && now >= cutUntil) { cutUntil = 0; ev("VBUS back at 5 V"); }
         adapter();
+        ppsLoad();
         if (now >= nextPump) pumpStep();
         if (now >= nextModel) modelCycle();
         if (pumpOn() && buckActive()) {
@@ -562,6 +634,170 @@ int main(int argc, char **argv) {
                "full after the tail, the session opens again on recharge, the kept tail result not taken twice",
                "full %d, reopened %d, opens %u, tails %u, cell phase %d, pump end %d", full, reopened, w.opens,
                w.tailsTaken, w.m.cell.phase, w.st.end);
+    }
+    // A third-party PD charger with a PPS APDO: no SUPERVOOC answer, then PPS through the pumps. Without what
+    // SUPERVOOC needs besides the primary pump (the secondary, the interrupt, the D+/D- switch), PPS at once.
+    for (int variant = 0; variant < 3; variant++) {
+        const char *name = variant == 2 ? "ppsonly" : variant ? "pps5a" : "pps3a";
+        const unsigned ma = variant == 1 ? 5000 : 3000;
+        if (!want(name)) continue;
+        World w; w.logModel = true;
+        w.pd = true; w.adapterType = 17; w.adapterSvooc = false; w.apdoMa = ma;
+        if (variant == 2) w.readyAfter = ~0ull;
+        unsigned peak = 0, maxMv = 0;
+        const bool delivering = w.until([&] { return w.st.delivering && w.m.supply.path == ep::Supply::Pps; }, 60000);
+        const uint64_t at = w.now;
+        w.until([&] {
+            if (w.ppsBusMa > peak) peak = w.ppsBusMa;
+            if (w.ppsReqMv > int(maxMv)) maxMv = unsigned(w.ppsReqMv);
+            return false;
+        }, 30000);
+        if (verbose) w.dump();
+        report(name, delivering && w.ppsBusMa + 200 >= ma && !w.overlapMs && !w.ppsRefusals && !w.outsideApdo &&
+               w.opens == (variant == 2 ? 1u : 2u),
+               variant == 2 ? "no SUPERVOOC session, PPS delivering at once, the pumps draw 3 A, no overlap, none refused"
+                            : "SUPERVOOC declined, PPS delivering, the pumps draw the APDO's current, no overlap, none refused",
+               "delivering %d at %llu ms, IBUS %u mA (peak %u), request %d mV/%u mA (highest %u mV), overlap %llu ms, "
+               "refused %u, outside the APDO %u, opens %u", delivering, (unsigned long long)at, w.ppsBusMa, peak,
+               w.ppsReqMv, w.ppsReqMa, maxMv, (unsigned long long)w.overlapMs, w.ppsRefusals, w.outsideApdo, w.opens);
+    }
+    // A source whose output stops below the pumps' entry window: three entry timeouts exhaust the APDO, the fixed
+    // contract takes over and PPS stays away with the same capabilities; another APDO clears it and PPS returns from
+    // 9 V in a retry slot.
+    if (want("ppsexh") || want("ppscaps")) {
+        World w; w.logModel = true;
+        w.pd = true; w.adapterType = 17; w.adapterSvooc = false; w.apdoMa = 3000; w.ppsCeilMv = 7900;
+        w.until([&] { return w.st.exhausted && !w.m.supply.ppsDirty && w.vbusMv == 9000; }, 90000);
+        const bool exhausted = w.st.exhausted;
+        const unsigned ppsOpens = w.ppsOpens;
+        w.run(60000);
+        if (want("ppsexh")) {
+            if (verbose) w.dump();
+            report("ppsexh", exhausted && w.st.exhausted && w.ppsOpens == ppsOpens && ppsOpens == 1 &&
+                   w.vbusMv == 9000 && w.m.supply.path == ep::Supply::Fixed9 && !w.overlapMs,
+                   "exhausted after the entry timeouts, 9 V takes over, no PPS session again in 60 s with the same APDO",
+                   "exhausted %d, PPS sessions %u (+%u in 60 s), VBUS %d mV, path %d, overlap %llu ms", exhausted, ppsOpens,
+                   w.ppsOpens - ppsOpens, w.vbusMv, w.m.supply.path, (unsigned long long)w.overlapMs);
+        }
+        if (want("ppscaps")) {
+            const size_t mark = w.events.size();
+            const uint64_t at = w.now;
+            w.apdoMa = 2500; w.ppsCeilMv = 0;
+            const bool back = w.until([&] { return w.ppsOpens > ppsOpens; }, 40000);
+            const uint64_t reopen = w.now - at;
+            const bool pumping = w.until([&] { return w.ppsBusMa >= 2000; }, 40000);
+            if (verbose) w.dump(mark);
+            report("ppscaps", exhausted && back && pumping && !w.st.exhausted && reopen <= 36000 && !w.overlapMs && !w.pdoWhilePump,
+                   "another APDO clears the exhaustion, PPS again from 9 V within the next slot (and one 4 s decision), the pumps draw",
+                   "exhausted before %d, PPS again %d after %llu ms, pumping %d (IBUS %u mA), exhausted now %d, overlap %llu ms, "
+                   "PDO while switching %u", exhausted, back, (unsigned long long)reopen, pumping, w.ppsBusMa, w.st.exhausted,
+                   (unsigned long long)w.overlapMs, w.pdoWhilePump);
+        }
+    }
+    // The first PPS session finds VBUS stuck at 5 V: the fixed 9 V contract takes over, and PPS is tried again in
+    // the first retry slot, 30 s after 9 V is stable.
+    if (want("ppsslot")) {
+        World w; w.logModel = true;
+        w.pd = true; w.adapterType = 17; w.adapterSvooc = false; w.apdoMa = 3000; w.ppsCeilMv = 5000;
+        w.until([&] { return w.ppsOpens && w.vbusMv == 9000 && w.m.supply.risen(w.facts()); }, 60000);
+        const uint64_t nine = w.now;
+        const unsigned ppsOpens = w.ppsOpens;
+        w.ppsCeilMv = 0;
+        const size_t mark = w.events.size();
+        const bool back = w.until([&] { return w.ppsOpens > ppsOpens; }, 60000);
+        const uint64_t slot = w.now - nine;
+        const bool pumping = w.until([&] { return w.ppsBusMa >= 2800; }, 40000);
+        if (verbose) w.dump(mark);
+        report("ppsslot", ppsOpens == 1 && back && slot >= 30000 && slot <= 36000 && pumping && !w.overlapMs && !w.pdoWhilePump,
+               "after a failed PPS session 9 V first, PPS again in the slot 30 s after 9 V (one 4 s decision, the way down), "
+               "the pumps draw 3 A",
+               "PPS sessions before 9 V %u, again %d after %llu ms at 9 V, pumping %d (IBUS %u mA), overlap %llu ms, "
+               "PDO while switching %u", ppsOpens, back, (unsigned long long)slot, pumping, w.ppsBusMa,
+               (unsigned long long)w.overlapMs, w.pdoWhilePump);
+    }
+    // The source lowers its PPS grant mid-session (USB property 36): the same APDO, so the session goes on at the
+    // new current, with no revert and no new session.
+    if (want("ppsgrant")) {
+        World w; w.logModel = true;
+        w.pd = true; w.adapterType = 17; w.adapterSvooc = false; w.apdoMa = 3000;
+        const bool pumping = w.until([&] { return w.ppsBusMa >= 2800; }, 60000);
+        const size_t mark = w.events.size();
+        const unsigned opens = w.ppsOpens;
+        w.ppsGrantMa = 2000;
+        w.run(10000);
+        if (verbose) w.dump(mark);
+        report("ppsgrant", pumping && w.ppsOpens == opens && w.m.supply.path == ep::Supply::Pps && w.st.delivering &&
+               w.ppsReqMa <= 2000 && w.ppsBusMa + 200 >= 2000 && !w.revertedAt && !w.ppsRefusals,
+               "the session follows the lower grant: request at 2000 mA, the pumps draw it, no revert or new session",
+               "pumping %d, PPS sessions +%u, path %d, delivering %d, request %u mA, IBUS %u mA, reverted %d, refused %u",
+               pumping, w.ppsOpens - opens, w.m.supply.path, w.st.delivering, w.ppsReqMa, w.ppsBusMa,
+               w.revertedAt != 0, w.ppsRefusals);
+    }
+    // Another APDO mid-session (new source capabilities): the session ends, the model reverts PPS and the fixed
+    // contract starts in the decision that completes the revert.
+    if (want("ppsexit")) {
+        World w; w.logModel = true;
+        w.pd = true; w.adapterType = 17; w.adapterSvooc = false; w.apdoMa = 3000;
+        const bool pumping = w.until([&] { return w.ppsBusMa >= 2800; }, 60000);
+        const size_t mark = w.events.size();
+        const uint64_t at = w.now;
+        w.apdoMinMv = 5000;
+        const bool nine = w.until([&] { return w.vbusMv == 9000 && !w.m.supply.ppsDirty; }, 20000);
+        const ep::Write first = w.revertWrite;
+        const bool handed = first.valid && (first.lever == ep::Icl || first.lever == ep::Pdo);
+        if (verbose) w.dump(mark);
+        report("ppsexit", pumping && nine && handed && w.revertedAt && !w.ppsEn && w.icl && !w.overlapMs && !w.pdoWhilePump,
+               "PPS ends on the new APDO, reverted, the 9 V contract's first write in the decision that completes it",
+               "pumping %d, 9 V %d after %llu ms, revert done at +%llu ms with write lever %d = %u, PPS on %d, ICL %u, "
+               "overlap %llu ms, PDO while switching %u", pumping, nine, (unsigned long long)(w.now - at),
+               (unsigned long long)(w.revertedAt - at), first.valid ? first.lever : -1, first.value, w.ppsEn, w.icl,
+               (unsigned long long)w.overlapMs, w.pdoWhilePump);
+    }
+    // A firmware that refuses every PPS request from mid-session on: the session ends on the refusal, the revert's
+    // PPS steps are refused too, and after three runs VBUS at 5 V completes it; the fixed contract follows.
+    if (want("ppsrevert")) {
+        World w; w.logModel = true;
+        w.pd = true; w.adapterType = 17; w.adapterSvooc = false; w.apdoMa = 3000;
+        const bool pumping = w.until([&] { return w.ppsBusMa >= 2800; }, 60000);
+        const size_t mark = w.events.size();
+        const uint64_t at = w.now;
+        w.refusePps = true;
+        const bool nine = w.until([&] { return w.vbusMv == 9000 && !w.m.supply.ppsDirty; }, 30000);
+        if (verbose) w.dump(mark);
+        report("ppsrevert", pumping && nine && w.revertedAt && w.m.ppsRevertRefusals == ep::Supply::ppsRevertRuns &&
+               !w.ppsEn && !w.overlapMs && !w.pdoWhilePump,
+               "three refused reverts, then VBUS at 5 V completes it and 9 V follows",
+               "pumping %d, 9 V %d after %llu ms, revert done at +%llu ms, refused reverts %u, PPS on %d, overlap %llu ms, "
+               "PDO while switching %u", pumping, nine, (unsigned long long)(w.now - at),
+               (unsigned long long)(w.revertedAt - at), w.m.ppsRevertRefusals, w.ppsEn, (unsigned long long)w.overlapMs,
+               w.pdoWhilePump);
+    }
+    // A USB-A QC charger: no SUPERVOOC answer, HVDCP detection on request, then 9 V with its input limit and one
+    // AICL rerun; one whose VBUS stays at 5 V is undone within the rise deadline and backs off.
+    for (int stuck = 0; stuck < 2; stuck++) {
+        const char *name = stuck ? "qcfail" : "qc";
+        if (!want(name)) continue;
+        World w; w.logModel = true;
+        w.adapterSvooc = false; w.hvdcp = true; w.qcStuck = stuck;
+        const bool risen = w.until([&] { return w.vbusMv == 9000 || (stuck && w.m.supply.backoffUntil); }, 60000);
+        const uint64_t at = w.now;
+        const unsigned aicls = w.aicls;    // the base path's rerun at 5 V came before
+        w.run(10000);
+        if (verbose) w.dump();
+        if (!stuck)
+            report(name, risen && w.vbusMv == 9000 && w.m.supply.path == ep::Supply::Qc9 && w.icl == 2000000 &&
+                   w.aicls == aicls + 1 && w.qcProbes == 1 && !w.overlapMs,
+                   "SUPERVOOC declined, one HVDCP probe, 9 V at 2 A (no USB property 4), one AICL rerun at 9 V",
+                   "9 V %d at %llu ms, VBUS %d mV, path %d, ICL %u, AICL at 9 V %u, probes %u, SUPERVOOC sessions %u, "
+                   "overlap %llu ms", risen, (unsigned long long)at, w.vbusMv, w.m.supply.path, w.icl, w.aicls - aicls,
+                   w.qcProbes, w.opens, (unsigned long long)w.overlapMs);
+        else
+            report(name, risen && w.vbusMv == 5000 && w.m.supply.path == ep::Supply::Base && w.m.supply.backoffUntil > at &&
+                   w.m.levers.same(ep::Qc, 5000),
+                   "VBUS stays at 5 V: the request undone (QC 5000) within the 350 ms rise deadline, base path, backoff",
+                   "failed %d at %llu ms, VBUS %d mV, path %d, QC lever %u, backoff %llu ms from the failure", risen,
+                   (unsigned long long)at, w.vbusMv, w.m.supply.path, w.m.levers.applied[ep::Qc].value,
+                   (unsigned long long)(w.m.supply.backoffUntil - at));
     }
     if (failed) { printf("FAIL: %u scenario(s)\n", failed); return 1; }
     puts("PASS: pump session and charge model through the seam");

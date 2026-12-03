@@ -18,7 +18,8 @@
  * discharge positive), charge control limit 10 (uA), then by layout: temperature (hundredths of a degree), charge counter (uAh), cycles,
  * design and full capacity (uAh), time to full and to empty (s); OPLUS BATT_CHG_EN 24. USB: online 0, voltage now 1 (uV), current now
  * 3 (uA), current max 4, input current limit 5 (uA), type 6, adapter type 7 (POWER_SUPPLY_USB_TYPE), real type 11; OPLUS USB 21 is
- * the connector's plug detection (CID) and 26 the firmware's fast-charge classification. Battery 11 is the charge current rating (uA);
+ * the connector's plug detection (CID), 26 the firmware's fast-charge classification, 33 the PPS source's status (output voltage in
+ * 20 mV, bits 15:0, and current in 50 mA, bits 23:16) and 36 its PPS current grant (mA, 0 when it gave none). Battery 11 is the charge current rating (uA);
  * OPLUS 30 and 40 are the gauge authentication results (1: genuine). The OPLUS battery properties 25 and 26 are write-only commands
  * there and are never read. */
 static const struct {uint8_t opcode, oplus, qti, flags;} kFields[PbmFields] = {
@@ -53,6 +54,8 @@ static const struct {uint8_t opcode, oplus, qti, flags;} kFields[PbmFields] = {
     [PbmHmac] = {PBM_OP_BATTERY_GET, 40, NA, F_LAYOUT | F_SLOW},
     [PbmUsbCid] = {PBM_OP_USB_GET, 21, NA, F_LAYOUT},
     [PbmUsbFastType] = {PBM_OP_USB_GET, 26, NA, F_LAYOUT},
+    [PbmUsbPpsStatus] = {PBM_OP_USB_GET, 33, NA, F_LAYOUT},
+    [PbmUsbPpsMax] = {PBM_OP_USB_GET, 36, NA, F_LAYOUT},
 };
 
 static void header(uint8_t *out, uint32_t type, uint32_t opcode)
@@ -135,7 +138,7 @@ int pagani_bm_layout_from_probes(int has12, int32_t p12, int has13, int32_t p13)
 static void clear_layout_fields(PbmState *b)
 {
     for (unsigned f = 0; f < PbmFields; ++f)
-        if (kFields[f].flags & F_LAYOUT) b->valid &= ~(1u << f);
+        if (kFields[f].flags & F_LAYOUT) b->valid &= ~pagani_bm_bit((int)f);
 }
 
 /* At the end of a cycle that read the probes: the layout, and a slow cycle at once to read what depends on it. */
@@ -180,11 +183,15 @@ static int set_allowed(const PbmState *b, uint32_t opcode, uint32_t property)
     /* Vendor properties only with the OPLUS layout established by the probes: a wrong number could hit, for instance, the ship mode. */
     const int oplus = b->layout == PbmLayoutOplus && !b->layout_assumed;
     if (opcode == PBM_OP_USB_SET)
-        return property == PbmPropUsbInputLimit || (property == PbmPropOplusRerunAicl && oplus);
+        return property == PbmPropUsbInputLimit ||
+               (oplus && (property == PbmPropOplusRerunAicl || property == PbmPropOplusPpsVolt ||
+                          property == PbmPropOplusPpsCurr || property == PbmPropOplusPpsMosCtrl ||
+                          property == PbmPropOplusPpsCpModeInit || property == PbmPropOplusPpsEnable));
     if (opcode != PBM_OP_BATTERY_SET) return 0;
     if (property == PbmPropFloatVoltage || property == PbmPropChargeControlLimit) return 1;
     return oplus && (property == PbmPropOplusChargeEnable || property == PbmPropOplusSetPdo ||
-                     property == PbmPropOplusFullPara || property == PbmPropOplusSetFull);
+                     property == PbmPropOplusFullPara || property == PbmPropOplusSetFull ||
+                     property == PbmPropOplusSetQc || property == PbmPropOplusFastchgAllow);
 }
 
 int pagani_bm_set(PbmState *b, uint32_t opcode, uint32_t property, uint32_t value, uint32_t tag)
@@ -245,7 +252,7 @@ void pagani_bm_timeout(PbmState *b)
     if (b->cursor == NO_CYCLE || !b->in_flight) return;
     b->timeouts++;
     b->last_timeout = b->cursor;
-    b->valid &= ~(1u << b->cursor);
+    b->valid &= ~pagani_bm_bit(b->cursor);
     advance(b);
     finish(b);
 }
@@ -274,10 +281,10 @@ int pagani_bm_receive(PbmState *b, const uint8_t *data, uint32_t length)
     b->responses++;
     if (result) {
         b->errors++;
-        b->valid &= ~(1u << b->cursor);
+        b->valid &= ~pagani_bm_bit(b->cursor);
     } else {
         b->value[b->cursor] = (int32_t)value;
-        b->valid |= 1u << b->cursor;
+        b->valid |= pagani_bm_bit(b->cursor);
     }
     advance(b);
     return finish(b) ? PbmCycleDone : PbmAnswer;

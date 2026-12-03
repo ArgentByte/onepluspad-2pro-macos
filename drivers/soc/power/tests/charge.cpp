@@ -6,10 +6,14 @@
 #include "BatteryText.h"
 #include <assert.h>
 #include <stdio.h>
+#include <initializer_list>
 #include <vector>
 using namespace erhaipower;
 
 static uint32_t fixed(uint32_t mv, uint32_t ma) { return (mv / 50) << 10 | ma / 10; }
+static uint32_t apdo(uint32_t minMv, uint32_t maxMv, uint32_t ma) {
+    return 0xc0000000u | (maxMv / 100) << 17 | (minMv / 100) << 8 | ma / 50;
+}
 
 struct Sim {
     ChargeModel m;
@@ -22,6 +26,8 @@ struct Sim {
     bool stuckOnOpen = false;     // ... from the first open on
     bool wanted = false;          // the session as the pump last saw it
     uint32_t attachment = 0;
+    uint16_t ppsCell = 6100;      // the cell row a PPS session reports
+    bool ppsOpen = false;
 
     Sim() {
         f.battery.known = true; f.battery.mv = 4000; f.battery.ma = 1000; f.battery.temp = 250;
@@ -33,6 +39,8 @@ struct Sim {
         f.port.pdos = 2; f.port.pdo[0] = fixed(5000, 3000); f.port.pdo[1] = fixed(9000, 5000);
     }
     void dcp() { f.usb.adapterType = 2; f.port.pd = false; f.port.pdos = 0; }
+    // A PD charger with a PPS APDO for the pumps, and the primary pump.
+    void pps(uint32_t ma) { f.port.pdos = 3; f.port.pdo[2] = apdo(3300, 11000, ma); f.pump.ppsReady = true; }
     // A charger without PD whose D+/D- the pump may take, and a pump that is there.
     void brick() { dcp(); f.pump.ready = true; }
     bool step() {
@@ -55,6 +63,18 @@ struct Sim {
         }
         wanted = m.pumpWant.session;
         f.pump.seen = m.pumpWant.sequence;
+        // A PPS session reports its first request and its targets once open.
+        if (m.pumpWant.session && m.pumpWant.kind == PumpWant::Pps && !ppsOpen) {
+            ppsOpen = true;
+            unsigned target = m.pumpWant.ppsLimitMa < ppsCell ? m.pumpWant.ppsLimitMa : ppsCell;
+            if (target > 4000) target = 4000;
+            f.pump.ppsTargetMa = uint16_t(target); f.pump.ppsCellMa = ppsCell;
+            f.pump.ppsWantMv = 8400; f.pump.ppsWantMa = uint16_t(target < 1000 ? target : 1000);
+        }
+        if (!m.pumpWant.session && ppsOpen) {
+            ppsOpen = false;
+            f.pump.ppsWantMv = f.pump.ppsWantMa = f.pump.ppsTargetMa = f.pump.ppsCellMa = 0;
+        }
     written:
         if (!w.valid) return false;
         log.push_back(w);
@@ -94,6 +114,15 @@ struct Sim {
     int lastEnable() const {
         for (size_t i = log.size(); i--;) if (log[i].lever == ChgEn) return int(log[i].value);
         return -1;
+    }
+    // The writes from a position on, in order.
+    bool seq(size_t from, std::initializer_list<Write> want) const {
+        size_t i = from;
+        for (const Write &w : want) {
+            if (i >= log.size() || log[i].lever != w.lever || log[i].value != w.value) return false;
+            ++i;
+        }
+        return true;
     }
     void raise() {
         tick();
@@ -423,10 +452,148 @@ int main() {
         Sim s; s.f.pump.ready = s.f.pump.blocked = true; s.tick(1000);
         assert(!s.m.pumpWant.session && s.find(Pdo, 9000) > s.find(Icl, 500000) && s.m.supply.pump.missing);
     }
+    // QC 9 V (qcom_battmgr_pd_update's QC line) and PPS through the pumps (erhai_pps.c).
+    { // QC: HVDCP detection on a DCP every 30 s; once the firmware names HVDCP: 500 mA, 9 V, then
+      // USB_CURR_MAX capped at 3 A and one AICL at 9 V.
+        Sim s; s.dcp(); s.tick();
+        assert(s.find(QcDetect, 0) > s.find(ChgEn, 1) && s.count(QcDetect) == 1 && s.count(Qc) == 0);
+        size_t at = s.mark(); s.run(24000); assert(s.count(QcDetect, at) == 0);
+        s.run(8000); assert(s.count(QcDetect, at) == 1 && s.m.supply.reason == Supply::NotPd);
+        at = s.mark(); s.f.usb.adapterType = 0x80; s.f.usb.maxKnown = true; s.f.usb.maxUA = 3500000; s.tick(1000);
+        assert(s.seq(at, {{true, Icl, 500000}, {true, Qc, 9000}}) && s.m.supply.path == Supply::Qc9 && s.m.rising(s.f));
+        at = s.mark(); s.f.usb.vbusUV = 8900000; s.tick();
+        assert(s.find(Icl, 3000000, at) >= 0 && s.find(Aicl, 0, at) > s.find(Icl, 3000000, at) && s.m.raised(s.f));
+        assert(s.find(Fcc, 6000000, at) >= 0 && s.m.supply.reason == Supply::InUse);   // the raised envelope
+        at = s.mark(); s.run(120000); assert(s.mark() == at);           // steady: no AICL, QC or detection again
+        // Unknown USB_CURR_MAX: 2 A. A PD source, a computer port or an SVOOC brick: no detection.
+        Sim u; u.dcp(); u.f.usb.realKnown = true; u.f.usb.realType = 0x82; u.tick(1000); u.f.usb.vbusUV = 9000000; u.tick();
+        assert(u.find(Icl, 2000000) > u.find(Qc, 9000) && u.count(QcDetect) == 0);
+        Sim p; p.run(60000); assert(p.count(QcDetect) == 0 && p.count(Qc) == 0);
+        Sim c; c.dcp(); c.f.usb.adapterType = 1; c.run(60000); assert(c.count(QcDetect) == 0);
+        Sim b; b.brick(); b.tick(1000); b.f.pump.responded = true; b.f.pump.end = PumpStatus::Failed; b.run(120000);
+        assert(b.count(QcDetect) == 0 && b.count(Qc) == 0);
+        // An SVOOC brick the firmware names (real type 9) while the pumps are not ready: no detection either.
+        Sim n; n.dcp(); n.f.usb.realKnown = true; n.f.usb.realType = 9; n.run(60000);
+        assert(n.count(QcDetect) == 0 && n.count(Qc) == 0);
+    }
+    { // QC that has not risen 350 ms after the request: 5 V, the saved limit, 15 s back off; at 11 V too.
+        Sim s; s.dcp(); s.f.usb.adapterType = 0x81; s.tick(1000);
+        size_t at = s.mark(); s.tick(1000);
+        const int five = s.find(Qc, 5000, at);
+        assert(five >= 0 && s.find(Icl, 1500000, at) > five && s.m.supply.path == Supply::Base);
+        at = s.mark(); s.run(12000, 1000); assert(s.find(Qc, 9000, at) < 0 && s.m.supply.reason == Supply::BackingOff);
+        for (int i = 0; i < 4 && s.find(Qc, 9000, at) < 0; ++i) s.tick(1000);
+        assert(s.find(Qc, 9000, at) >= 0);
+        at = s.mark(); s.f.usb.vbusUV = 11200000; s.tick(1000);
+        assert(s.seq(at, {{true, Qc, 5000}}) && s.m.supply.path == Supply::Base);
+        s.f.usb.vbusUV = 5000000; at = s.mark(); s.run(28000, 1000); assert(s.find(Qc, 9000, at) < 0);   // 30 s
+        s.run(4000, 1000); assert(s.find(Qc, 9000, at) >= 0);
+    }
+    { // PPS, 3 A source: at 5 V at once, the entry in its order, the request the firmware took for the
+      // session; the buck suspended and released on the session's word; its requests in order.
+        Sim s; s.pps(3000); s.tick(1000);
+        assert(s.m.pumpWant.session && s.m.pumpWant.kind == PumpWant::Pps && s.m.supply.path == Supply::Pps);
+        assert(s.m.pumpWant.ppsMinMv == 3300 && s.m.pumpWant.ppsMaxMv == 11000 && s.m.pumpWant.ppsLimitMa == 3000);
+        assert(s.count(Pdo) == 0 && s.count(Icl) == 0);
+        size_t at = s.mark(); s.tick(1000);
+        assert(s.seq(at, {{true, PpsEn, 1}, {true, PpsMv, 8400}, {true, PpsMa, 1000}, {true, Icl, 3000000},
+                          {true, FastAllow, 1}, {true, ChgEn, 1}, {true, Fcc, 6000000}, {true, CpInit, 1}, {true, Mos, 1}}));
+        assert(s.m.pumpWant.ppsEntered && s.m.pumpWant.ppsMv == 8400 && s.m.pumpWant.ppsMa == 1000 && !s.m.pumpWant.ppsRefused);
+        at = s.mark(); s.f.pump.ppsWantMv = 8800; s.f.pump.ppsWantMa = 2000; s.tick(1000);
+        assert(s.seq(at, {{true, PpsMv, 8800}, {true, PpsMa, 2000}}) && s.mark() == at + 2 && s.m.pumpWant.ppsMa == 2000);
+        at = s.mark(); s.f.pump.needsBuckOff = true; s.f.usb.ibusUA = 300; s.tick(1000);
+        assert(s.seq(at, {{true, Icl, 0}}) && s.m.pumpWant.buckSampled && s.m.pumpWant.buckUA == 300 && s.m.supply.suspended);
+        s.f.pump.buckReady = true; s.tick(1000);
+        at = s.mark(); s.f.pump.needsBuckOff = s.f.pump.buckReady = false; s.tick(1000);
+        assert(s.seq(at, {{true, Icl, 0xffffffffu}}) && !s.m.supply.suspended && s.m.pumpWant.session);
+        // Outside the APDO or above the source's limit: never written, refused.
+        at = s.mark(); s.f.pump.ppsWantMv = 11200; s.tick(1000);
+        assert(s.mark() == at && s.m.pumpWant.ppsRefused && s.m.pumpWant.ppsMv == 8800);
+        // A refused request: refused, not sent again for 4 s; another one at once.
+        s.f.pump.ppsWantMv = 9000; s.f.pump.ppsWantMa = 2500; s.results = {7}; at = s.mark(); s.tick(1000);
+        assert(s.seq(at, {{true, PpsMv, 9000}}) && s.mark() == at + 1 && s.m.pumpWant.ppsRefused);
+        s.tick(1000); s.tick(1000); assert(s.mark() == at + 1);
+        s.run(2000, 1000); assert(s.seq(at + 1, {{true, PpsMv, 9000}, {true, PpsMa, 2500}}) && !s.m.pumpWant.ppsRefused);
+        assert(s.m.supply.reason == Supply::InUse && s.m.rising(s.f));
+    }
+    { // PPS, 5 A source: the limit is the APDO's 5 A, then the grant once read; the entry's input
+      // limit is 3 A at most.
+        Sim s; s.pps(5000); s.tick(1000); s.tick(1000);
+        assert(s.m.pumpWant.ppsLimitMa == 5000 && s.find(Icl, 3000000) >= 0 && s.find(PpsMa, 1000) >= 0);
+        assert(s.f.pump.ppsTargetMa == 4000);
+        s.f.usb.ppsMaxKnown = true; s.f.usb.ppsMaxMa = 4500; s.tick(1000);
+        assert(s.m.pumpWant.ppsLimitMa == 4500);
+        s.f.usb.ppsMaxKnown = false; s.f.port.known = false; s.tick(1000);
+        assert(s.m.pumpWant.ppsLimitMa == 4500 && s.m.pumpWant.ppsMaxMv == 11000);   // a lost read is no change
+        Sim n; n.f.port.pdos = 3; n.f.port.pdo[2] = apdo(3300, 5900, 3000); n.f.pump.ppsReady = true; n.tick(1000);
+        assert(!n.m.pumpWant.session && n.m.supply.path == Supply::Fixed9 && n.m.pumpWant.ppsLimitMa == 0);
+        n.f.usb.vbusUV = 9000000; n.tick(); assert(n.m.supply.reason == Supply::NoApdo);
+    }
+    { // A PPS session that fails: the pumps off first, then the revert in its order, and the fixed
+      // contract in the same tick once VBUS is back at 5 V; PPS again from 9 V in its retry slot.
+        Sim s; s.pps(3000); s.tick(1000); s.tick(1000);
+        s.f.usb.vbusUV = 8400000; s.f.pump.delivering = true; s.tick(1000);
+        s.f.pump.delivering = false; s.f.pump.end = PumpStatus::Failed; size_t at = s.mark(); s.tick(1000);
+        assert(s.mark() == at && !s.m.pumpWant.session && s.m.supply.path == Supply::Pps);   // closing: nothing written
+        s.tick(1000);
+        assert(s.seq(at, {{true, PpsMa, 1000}, {true, PpsMv, 5000}, {true, Mos, 0}, {true, FastAllow, 0}, {true, ChgEn, 1},
+                          {true, PpsEn, 0}, {true, Pdo, 5000}, {true, Fcc, 4000000}, {true, Icl, 0xffffffffu}}));
+        assert(s.mark() == at + 9 && s.m.supply.path == Supply::Pps && s.m.supply.ppsDirty);  // VBUS still 8.4 V
+        at = s.mark(); s.tick(1000); assert(s.find(PpsEn, 0, at) >= 0);   // still high after one PD poll: again
+        at = s.mark(); s.f.usb.vbusUV = 5000000; s.tick(1000);
+        assert(s.seq(at, {{true, Icl, 500000}, {true, Pdo, 9000}}) && s.m.supply.path == Supply::Fixed9 && !s.m.supply.ppsDirty);
+        s.f.usb.vbusUV = 9000000; s.tick(); at = s.mark();
+        assert(s.m.supply.reason == Supply::PumpBackoff && !s.m.pumpWant.session);
+        s.run(20000); assert(s.find(Pdo, 5000, at) < 0);
+        s.run(8000);                                                    // 30 s after it delivered
+        assert(s.find(Icl, 500000, at) >= 0 && s.find(Pdo, 5000, at) > s.find(Icl, 500000, at) &&
+               !s.m.pumpWant.session && s.m.rising(s.f));
+        s.f.usb.vbusUV = 5000000; s.run(2000, 1000);                   // the limit found before 9 V: released
+        assert(s.find(Icl, 0xffffffffu, at) > s.find(Pdo, 5000, at) && s.m.pumpWant.session &&
+               s.m.pumpWant.kind == PumpWant::Pps && !s.m.pumpWant.ppsRefused);
+    }
+    { // A refused entry write ends the session (a refused request is the session's to end), the
+      // revert follows; exhausted keeps PPS off until the session clears it; a withdrawn PPS session
+      // that never reports closed holds the input for 7 s.
+        Sim s; s.pps(3000); s.tick(1000); s.reject = FastAllow; size_t at = s.mark(); s.tick(1000);
+        assert(s.seq(at, {{true, PpsEn, 1}, {true, PpsMv, 8400}, {true, PpsMa, 1000}, {true, Icl, 3000000}, {true, FastAllow, 1}}));
+        assert(!s.m.pumpWant.session && s.find(PpsEn, 0, at) > 0 && s.m.supply.ppsDirty);   // FastAllow 0 refused too
+        const size_t revert = s.mark(); s.reject = -1; s.run(3000, 1000); assert(s.mark() == revert);
+        s.tick(1000);                                                   // the revert again after the lever retry
+        assert(s.find(PpsEn, 0, revert) >= 0 && s.find(Pdo, 9000, revert) > s.find(Icl, 0xffffffffu, revert));
+        Sim r; r.pps(3000); r.tick(1000); r.results = {0, 7}; r.tick(1000);
+        assert(r.m.pumpWant.session && r.m.pumpWant.ppsRefused && !r.m.pumpWant.ppsEntered);
+        Sim e; e.pps(3000); e.f.pump.exhausted = true; e.tick(1000);
+        assert(!e.m.pumpWant.session && e.m.supply.path == Supply::Fixed9);
+        e.f.usb.vbusUV = 9000000; e.tick(); assert(e.m.supply.reason == Supply::PpsExhausted);
+        e.run(60000); assert(!e.m.pumpWant.session);
+        e.f.pump.exhausted = false; at = e.mark(); e.run(4000); e.run(30000);    // cleared: PPS in the next slot
+        assert(e.find(Pdo, 5000, at) >= 0);
+        Sim t; t.pps(3000); t.tick(1000); t.tick(1000); t.stuck = true; t.f.stop = true; at = t.mark(); t.tick(1000);
+        assert(!t.m.pumpWant.session && t.m.supply.pump.closing);
+        t.run(5000, 1000); assert(t.m.supply.pump.closing && t.mark() == at);
+        t.run(2000, 1000); assert(!t.m.supply.pump.closing && t.m.pumpCloseTimeouts == 1 && t.find(PpsEn, 0, at) >= 0);
+    }
+    { // SUPERVOOC first on a charger it may be; declined, PPS at 5 V without 9 V in between. A removal
+      // during a PPS session holds until it closed; the revert then runs offline.
+        Sim s; s.pps(3000); s.f.pump.ready = true; s.tick(1000);
+        assert(s.m.pumpWant.session && s.m.pumpWant.kind == PumpWant::Svooc);
+        s.f.pump.end = PumpStatus::Declined; s.tick(1000); s.tick(1000);
+        assert(s.m.pumpWant.session && s.m.pumpWant.kind == PumpWant::Pps && s.count(Pdo) == 0);
+        s.tick(1000); assert(s.m.pumpWant.ppsEntered);
+        size_t at = s.mark(); s.stuck = true;
+        s.f.usb.online = false; s.f.usb.vbusUV = 0; s.f.port.connected = false; s.run(5000, 1000);
+        assert(s.m.online && s.mark() == at && s.m.supply.pump.closing);    // pumps not yet off
+        s.stuck = false; s.run(3000, 1000);
+        assert(!s.m.online && s.find(PpsEn, 0, at) >= 0 && s.find(Pdo, 5000, at) >= 0 && !s.m.supply.ppsDirty);
+        at = s.mark(); s.run(20000); assert(s.mark() == at);
+    }
     UsbcPanState pan = {1, 0, 0, 0}; uint8_t wire[32] = {};
     assert(usbc_pan_next(&pan, wire) == 24);
     pbat_put32(wire, USBC_PAN_OWNER); pbat_put32(wire + 4, 2); pbat_put32(wire + 8, 0x16);
     assert(usbc_pan_receive(&pan, wire, 32) == UsbcPanNotified);
     puts("PASS: source paths, 9 V fallback and backoff, cell supervision, hold, refused and lost writes, readback, transport and removal, "
-         "pump sessions, retries, protections, buck tail, source reset, guessed sources, close and open timeouts, stale reports");
+         "pump sessions, retries, protections, buck tail, source reset, guessed sources, close and open timeouts, stale reports, "
+         "QC detection, rise and failure, PPS entry, requests, buck, 3 A and 5 A sources, revert and hand-over, retry slot, "
+         "refusals, exhausted, close timeout, SUPERVOOC first, removal");
 }

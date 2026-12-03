@@ -51,14 +51,21 @@ enum {
     PbmPropOplusSetFull = 64,       /* battery, OPLUS layout only: the AP's full decision for the gauge */
     PbmPropUsbInputLimit = 5,       /* usb: input current limit, uA; 0 suspends the input, 0xffffffff lifts the host's limit */
     PbmPropOplusRerunAicl = 67,     /* usb, OPLUS layout only: rerun input current limit detection, value 0 */
+    PbmPropOplusSetQc = 26,         /* battery, OPLUS layout only: QC voltage, mV; 0 asks the firmware to detect HVDCP */
+    PbmPropOplusFastchgAllow = 46,  /* battery, OPLUS layout only: the AP allows the pump path, 0/1 */
+    PbmPropOplusPpsVolt = 34,       /* usb, OPLUS layout only: PPS request voltage, mV */
+    PbmPropOplusPpsCurr = 35,       /* usb, OPLUS layout only: PPS request current, mA */
+    PbmPropOplusPpsMosCtrl = 39,    /* usb, OPLUS layout only: the PPS bypass switch, 0/1 */
+    PbmPropOplusPpsCpModeInit = 40, /* usb, OPLUS layout only: the pumps' PPS mode, 1 */
+    PbmPropOplusPpsEnable = 49,     /* usb, OPLUS layout only: the firmware's PPS path to the pumps, 0/1 */
 };
 
-/* The fields a refresh reads, in order (at most 32: valid has a bit per field). */
+/* The fields a refresh reads, in order (at most 64: valid has a bit per field). */
 enum {
     PbmStatus, PbmPresent, PbmCapacity, PbmVoltage, PbmCurrent, PbmChargeType, PbmChargeLimit, PbmHealth,
     PbmTemperature, PbmChargeCounter, PbmTimeToFull, PbmTimeToEmpty, PbmChargeEnable, PbmCycles, PbmDesign, PbmFull,
     PbmUsbOnline, PbmUsbVoltage, PbmUsbCurrent, PbmUsbCurrentMax, PbmUsbInputLimit, PbmUsbType, PbmUsbAdapter, PbmUsbRealType,
-    PbmProbe12, PbmProbe13, PbmChargeLimitMax, PbmAuth, PbmHmac, PbmUsbCid, PbmUsbFastType,
+    PbmProbe12, PbmProbe13, PbmChargeLimitMax, PbmAuth, PbmHmac, PbmUsbCid, PbmUsbFastType, PbmUsbPpsStatus, PbmUsbPpsMax,
     PbmFields
 };
 
@@ -69,7 +76,7 @@ typedef struct {
 
 typedef struct {
     int32_t value[PbmFields];
-    uint32_t valid;                 /* bit per field: answered without error in the last cycle that read it */
+    uint64_t valid;                 /* bit per field: answered without error in the last cycle that read it */
     uint8_t cursor, in_flight, slow_due, layout, layout_assumed, enabled;
     uint32_t refresh_wanted;        /* a notification or a set asked for a new cycle while one ran (2: a slow one) */
     uint32_t cycles_done, responses, notifications, errors, timeouts, ignored, undecided_cycles;
@@ -109,6 +116,7 @@ uint32_t pagani_bm_property(const PbmState *b, int field);
 /* The layout from the two probe answers (exposed for the tests). */
 int pagani_bm_layout_from_probes(int has12, int32_t p12, int has13, int32_t p13);
 static inline int pagani_bm_has(const PbmState *b, int field) {return (int)((b->valid >> field) & 1u);}
+static inline uint64_t pagani_bm_bit(int field) {return (uint64_t)1 << field;}
 
 #ifdef __cplusplus
 }

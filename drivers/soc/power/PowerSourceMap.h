@@ -12,9 +12,11 @@ struct ChargeView {
     // stands: online through a pump source's reset (VBUS gone for about a
     // second) until 3 s without power, and charging while it holds.
     bool modelKnown = false, online = false, holding = false;
-    // The charge pumps hold the input: the firmware's charge status does not
-    // see their charge. What they draw, 0 before they deliver, and the
-    // adapter's rating, 0 when not known.
+    // The charge pumps hold the input (a SUPERVOOC or a PPS session): the
+    // firmware's charge status does not see their charge. What they draw,
+    // 0 before they deliver, and the adapter's rating (a SUPERVOOC model's,
+    // or the PPS APDO's highest voltage times the source limit), 0 when not
+    // known.
     bool pump = false;
     uint32_t pumpMv = 0, pumpMa = 0, pumpW = 0;
 };

@@ -157,16 +157,18 @@ static void test_oplus(void)
     CHECK(b.value[PbmVoltage] == 3950000 && b.value[PbmCurrent] == 812000 && b.value[PbmChargeLimit] == 3000000);
     CHECK(pagani_bm_property(&b, PbmTemperature) == 12 && pagani_bm_property(&b, PbmChargeEnable) == 24);
     CHECK(pagani_bm_next(&b, request) == 0);
-    /* A plain refresh skips health, cycles, design and full; the USB types and the plug detection are read every cycle. */
+    /* A plain refresh skips health, cycles, design and full; the USB types, the plug detection and the PPS source's
+     * status and grant are read every cycle. */
     clear_asked(&f);
-    f.usb[21] = 1; f.usb[26] = 0x13;
+    f.usb[21] = 1; f.usb[26] = 0x13; f.usb[33] = 0x3c01a4; f.usb[36] = 3000;
     pagani_bm_refresh(&b, 0);
-    CHECK(run_cycle(&b, &f) == 22);   /* 12 battery and 10 USB fields */
+    CHECK(run_cycle(&b, &f) == 24);   /* 12 battery and 12 USB fields */
     CHECK(!f.asked_battery[1] && !f.asked_battery[15] && !f.asked_battery[16] && !f.asked_battery[17]);
     CHECK(f.asked_usb[11] == 1 && b.value[PbmUsbCid] == 1 && b.value[PbmUsbFastType] == 0x13);
+    CHECK(f.asked_usb[33] == 1 && f.asked_usb[36] == 1 && b.value[PbmUsbPpsStatus] == 0x3c01a4 && b.value[PbmUsbPpsMax] == 3000);
     CHECK(pagani_bm_has(&b, PbmFull) && pagani_bm_has(&b, PbmDesign));   /* kept from the slow cycle */
     pagani_bm_refresh(&b, 1);
-    CHECK(run_cycle(&b, &f) == 29);   /* and health, cycles, design, full, rating, authentication */
+    CHECK(run_cycle(&b, &f) == 31);   /* and health, cycles, design, full, rating, authentication */
     CHECK(f.asked_battery[11] && f.asked_battery[30] && f.asked_battery[40] && !f.asked_battery[25] && !f.asked_battery[26]);
 }
 
@@ -182,6 +184,7 @@ static void test_qti(void)
     clear_asked(&f);
     run_cycle(&b, &f);   /* the slow cycle the layout started */
     CHECK(f.asked_battery[13] == 1 && f.asked_battery[12] == 0 && f.asked_battery[24] == 0);
+    CHECK(f.asked_usb[33] == 0 && f.asked_usb[36] == 0);
     CHECK(f.asked_battery[15] && f.asked_battery[16] && f.asked_battery[17] && f.asked_battery[18] && f.asked_battery[20] && f.asked_battery[21]);
     CHECK(b.value[PbmTemperature] == 2950 && b.value[PbmChargeCounter] == 3200000 && b.value[PbmCycles] == 37);
     CHECK(b.value[PbmDesign] == 6260000 && b.value[PbmFull] == 6100000 && b.value[PbmTimeToEmpty] == 21600);
@@ -189,6 +192,8 @@ static void test_qti(void)
     CHECK(pagani_bm_property(&b, PbmChargeEnable) == 0xff);
     /* No vendor write with the Qualcomm layout. */
     CHECK(pagani_bm_set(&b, PBM_OP_BATTERY_SET, PbmPropOplusChargeEnable, 1, 9) == -2);
+    CHECK(pagani_bm_set(&b, PBM_OP_BATTERY_SET, PbmPropOplusSetQc, 9000, 9) == -2);
+    CHECK(pagani_bm_set(&b, PBM_OP_USB_SET, PbmPropOplusPpsVolt, 8400, 9) == -2);
 }
 
 static void test_assumed(void)
@@ -241,6 +246,22 @@ static void test_sets(void)
     run_cycle(&b, &f);
     CHECK(b.layout == PbmLayoutOplus && !b.layout_assumed);
     CHECK(pagani_bm_set(&b, PBM_OP_BATTERY_SET, 27, 1, 1) == -2);
+    /* the PPS and QC writes once the layout is OPLUS; the USB numbers of the battery ones stay refused */
+    {
+        static const uint8_t usb[] = {PbmPropOplusPpsVolt, PbmPropOplusPpsCurr, PbmPropOplusPpsMosCtrl,
+                                      PbmPropOplusPpsCpModeInit, PbmPropOplusPpsEnable};
+        PbmState q = b;
+        for (unsigned i = 0; i < sizeof usb; ++i) {
+            q.queued = 0;
+            CHECK(pagani_bm_set(&q, PBM_OP_USB_SET, usb[i], 1, 1) == 0);
+            CHECK(pagani_bm_set(&q, PBM_OP_BATTERY_SET, usb[i], 1, 1) == -2);
+        }
+        q.queued = 0;
+        CHECK(pagani_bm_set(&q, PBM_OP_BATTERY_SET, PbmPropOplusSetQc, 9000, 1) == 0);
+        CHECK(pagani_bm_set(&q, PBM_OP_BATTERY_SET, PbmPropOplusFastchgAllow, 1, 1) == 0);
+        CHECK(pagani_bm_set(&q, PBM_OP_USB_SET, PbmPropOplusSetQc, 9000, 1) == -2);
+        CHECK(pagani_bm_set(&q, PBM_OP_USB_SET, PbmPropOplusFastchgAllow, 1, 1) == -2);
+    }
     /* a write waits for the field in flight, then goes before the next field */
     pagani_bm_refresh(&b, 0);
     CHECK(pagani_bm_next(&b, request) == 24 && pbat_le32(request + 8) == PBM_OP_BATTERY_GET);
