@@ -154,6 +154,10 @@ Native build inputs
   retained console reader and USB repeater tuning in package/PianoDwc3;
   usb-host-repeater.patch sets the repeater's host mode and the board's
   tuning while the controller is lent.
+  drivers/soc/power/pump/TimedI2c.h derives from
+  package/PianoBacklight/BitI2c.h at this revision: the open-drain software
+  I2C master on two TLMM pins, with the bus timing kept by the counter to
+  the fast-mode and standard-mode minimums of the I2C specification.
   The build also uses this revision's native driver sources, descriptors,
   ABI checks, object compiler and kernel collection placement patches.
   The GPU kernel driver is the exception: package/PianoA830 and the

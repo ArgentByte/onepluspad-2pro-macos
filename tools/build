@@ -250,8 +250,10 @@ def input_version():
 
 
 def power_version(output):
-    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['power']
-    digest = hashlib.sha256(repr(sorted(board.items())).encode())
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    # [power] includes [power.pump]; the pump driver also reads the switch address from [usb.host].
+    digest = hashlib.sha256(repr(sorted(board['power'].items())).encode())
+    digest.update(repr(sorted(board['usb']['host'].items())).encode())
     power = REPO / 'drivers/soc/power'
     files = sorted(p for p in power.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.c', '.h', '.json', '.py'))
     digest.update(audio_tools()['compiler_inputs']())
@@ -527,6 +529,7 @@ def collection(output, inputs, persistent):
         audio_stamp.write_text(audio_version)
     if not power_stamp.is_file() or power_stamp.read_text() != power:
         in_container(output, image, '/project/drivers/soc/power/compile.py')
+        in_container(output, image, '/project/drivers/soc/power/pump/compile.py')
         power_stamp.write_text(power)
     if not sensors_stamp.is_file() or sensors_stamp.read_text() != sensors or not (objects / 'PianoSensors.json').is_file():
         source = tomllib.loads((REPO / 'pins/sensors.lock.toml').read_text())['source']

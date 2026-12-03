@@ -39,4 +39,17 @@ struct PumpWant {
     uint32_t attachment = 0;       // advanced when the model ends an attachment; the session detaches on a change
     uint32_t sequence = 0;         // advanced on each change of session or attachment: a report answers this want once seen matches it
 };
+
+// Field-wise equality: a change on either side wakes the other side.
+inline bool operator==(const PumpStatus &a, const PumpStatus &b) {
+    return a.ready == b.ready && a.responded == b.responded && a.delivering == b.delivering &&
+        a.needsBuckOff == b.needsBuckOff && a.buckReady == b.buckReady && a.blocked == b.blocked &&
+        a.faulted == b.faulted && a.end == b.end && a.seen == b.seen && a.sourceLost == b.sourceLost;
+}
+inline bool operator!=(const PumpStatus &a, const PumpStatus &b) { return !(a == b); }
+inline bool operator==(const PumpWant &a, const PumpWant &b) {
+    return a.session == b.session && a.buckSampled == b.buckSampled && a.buckUA == b.buckUA &&
+        a.online == b.online && a.attachment == b.attachment && a.sequence == b.sequence;
+}
+inline bool operator!=(const PumpWant &a, const PumpWant &b) { return !(a == b); }
 }

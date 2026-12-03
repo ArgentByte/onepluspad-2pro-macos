@@ -8,6 +8,7 @@
 #include "PortEvents.h"
 #include "UsbcPan.h"
 #include "ChargeModel.h"
+#include "PumpLink.h"
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -43,7 +44,22 @@ static IOLock *snapshotLock;
 static PianoUsbcObservation observation;
 static uint32_t observationGeneration;
 static uint32_t observationPD;
-static PumpStatus pumpStatus;      // the charge pump session's report; no session reports yet
+// The charge pump driver's side (PumpLink.h). The wake-up is set without a lock, so the pump can attach before this
+// driver starts; the rest is under runtime.lock.
+struct PumpLinkState {
+    void (*wake)(void *);
+    void *ctx;
+    uint32_t calls;                // wake calls in progress
+    PumpStatus status;             // the session's last report: Facts::pump
+    bool recheck;                  // a report changed or asked for a model run
+    PumpFeed feed;                 // what the pump gets back
+    uint64_t gaugeAt;              // when the oldest of the feed's gauge values was read
+    PumpPower power;
+};
+static PumpLinkState pumpLink;
+// While a pump session is wanted or closing the battery manager is read this often: the session takes the gauge
+// on its 250 ms tick (sc8547a's attach work) and counts a reading older than 1 s as failed.
+constexpr uint64_t pumpPeriodMs = 250;
 
 extern "C" void piano_usbc_observation(PianoUsbcObservation *out) {
     IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
@@ -56,6 +72,25 @@ extern "C" void piano_usbc_observation(PianoUsbcObservation *out) {
     IOLockUnlock(lock);
 }
 
+// Every field, so a change of any reaches the other side: a field added to ChargePump.h is added here too.
+static void wakePump() {
+    __atomic_add_fetch(&pumpLink.calls, 1, __ATOMIC_SEQ_CST);
+    void (*wake)(void *) = __atomic_load_n(&pumpLink.wake, __ATOMIC_SEQ_CST);
+    void *ctx = __atomic_load_n(&pumpLink.ctx, __ATOMIC_SEQ_CST);
+    if (wake) wake(ctx);
+    __atomic_sub_fetch(&pumpLink.calls, 1, __ATOMIC_SEQ_CST);
+}
+extern "C" bool erhai_power_pump_attach(void (*wake)(void *), void *ctx) {
+    if (!wake || __atomic_load_n(&pumpLink.wake, __ATOMIC_SEQ_CST)) return false;
+    __atomic_store_n(&pumpLink.ctx, ctx, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&pumpLink.wake, wake, __ATOMIC_SEQ_CST);
+    return true;
+}
+extern "C" void erhai_power_pump_detach(void) {
+    __atomic_store_n(&pumpLink.wake, nullptr, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&pumpLink.calls, __ATOMIC_SEQ_CST)) IODelay(10);
+}
+
 static uint64_t uptimeMs() {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -64,6 +99,32 @@ static uint64_t uptimeMs() {
 static void signal() {
     runtime.wake = true;
     IOLockWakeup(runtime.lock, &runtime.wake, true);
+}
+extern "C" void erhai_power_pump_sync(const PumpStatus *status, bool recheck, PumpFeed *out) {
+    IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
+    *out = {};
+    out->fastChgType = out->realType = -1;
+    out->gaugeAgeMs = UINT32_MAX;
+    if (!lock) return;
+    const uint64_t now = uptimeMs();
+    IOLockLock(lock);
+    // A changed report or the session's request runs the model at once (a refresh cycle, then a decision).
+    if (recheck || *status != pumpLink.status) {
+        pumpLink.recheck = true;
+        signal();
+    }
+    pumpLink.status = *status;
+    *out = pumpLink.feed;
+    if (out->gaugeKnown)
+        out->gaugeAgeMs = now - pumpLink.gaugeAt < UINT32_MAX ? uint32_t(now - pumpLink.gaugeAt) : UINT32_MAX;
+    IOLockUnlock(lock);
+}
+extern "C" void erhai_power_pump_power(const PumpPower *power) {
+    IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
+    if (!lock) return;
+    IOLockLock(lock);
+    pumpLink.power = *power;
+    IOLockUnlock(lock);
 }
 static void link(void *, int up) {
     IOLockLock(runtime.lock);
@@ -93,12 +154,14 @@ struct Session {
     int32_t cycles, auth, hmac;
     bool ready, subscribe, awaitingSubscription, readingPdos, attemptedPdos, firstQuery;
     uint64_t deadline, refresh, slowRefresh, contractRefresh;
+    uint64_t readAt[PbmFields];    // when each battery manager field was last answered
     PbmState battery;
     PianoChargeContract contract;
     UsbcPanState port;
     ChargeModel model;
 };
 static Session session;
+static bool usbDecided;            // the model has decided on the USB fields: its online stands for the source
 
 static void flag(const char *key, bool value) {
     runtime.service->setProperty(key, value ? kOSBooleanTrue : kOSBooleanFalse);
@@ -207,7 +270,18 @@ static void sample(uint64_t now) {
     connector(now);
     const ChargeModel &m = session.model;
     const Levers::Applied &enable = m.levers.applied[ChgEn];
+    const uint64_t clock = now - asleep;
     ChargeView view;
+    // A source the model holds through its reset stays online until it has been without power for 3 s.
+    view.modelKnown = usbDecided;
+    view.online = m.online && !m.unpowered(clock);
+    view.holding = m.holdSince && !m.unpowered(clock);
+    view.pump = m.online && m.supply.path == Supply::Pump;
+    if (view.pump) {
+        IOLockLock(runtime.lock);
+        view.pumpMv = pumpLink.power.vbusMv; view.pumpMa = pumpLink.power.ibusMa; view.pumpW = pumpLink.power.ratedW;
+        IOLockUnlock(runtime.lock);
+    }
     view.supervised = m.online && m.cell.phase != Cell::Off;
     view.full = m.full();
     view.enabled = enable.known ? enable.value == 1 : !pagani_bm_has(&b, PbmChargeEnable) || b.value[PbmChargeEnable];
@@ -245,7 +319,10 @@ static void dispatch(const Frame &f, uint64_t now) {
     } else {
         PbmState &b = session.battery;
         uint32_t responses = b.responses;
+        const unsigned asked = b.in_flight ? b.cursor : PbmFields;
         int result = erhai_battery_receive(&b, f.bytes, f.size);
+        if (asked < PbmFields && (result == PbmAnswer || result == PbmCycleDone) && pagani_bm_has(&b, asked))
+            session.readAt[asked] = now;
         if (result == PbmEnabled) session.awaitingSubscription = false;
         if (!responses && b.responses) {
             flag("FirstScalarReply", true); number("FirstReplyUptimeMS", now, 64);
@@ -286,7 +363,9 @@ static Facts facts(uint64_t now) {
     f.usb.ibusKnown = has(PbmUsbCurrent); f.usb.ibusUA = v[PbmUsbCurrent];
     f.usb.realKnown = has(PbmUsbRealType); f.usb.realType = uint32_t(v[PbmUsbRealType]);
     f.usb.cidKnown = has(PbmUsbCid); f.usb.cid = uint32_t(v[PbmUsbCid]);
-    f.pump = pumpStatus;
+    IOLockLock(runtime.lock);
+    f.pump = pumpLink.status;
+    IOLockUnlock(runtime.lock);
     f.port.known = piano_contract_status_fresh(&c, now);
     if (f.port.known) {
         f.port.connected = c.connected; f.port.sink = c.sink; f.port.pd = c.pd;
@@ -319,6 +398,8 @@ static void telemetry(uint64_t clock) {
     applied(d, "InputLimitUA", Icl); applied(d, "PDOMV", Pdo);
     put("BackoffMS", m.supply.backoffUntil > clock ? m.supply.backoffUntil - clock : 0);
     put("Rearms", m.cell.rearms);
+    put("PumpOpenTimeouts", m.pumpOpenTimeouts);
+    put("PumpCloseTimeouts", m.pumpCloseTimeouts);
     put("LastWriteProperty", leverAddress[m.last.lever].property);
     put("LastWriteValue", m.last.value);
     put("LastWriteResult", uint32_t(m.lastResult));
@@ -363,6 +444,7 @@ static void charge(uint64_t now) {
     s.decided = b.cycles_done;
     const Facts f = facts(now);
     const Write w = m.decide(f, clock);
+    if (f.usb.known) usbDecided = true;
     if (w.valid) {
         const LeverAddress &a = leverAddress[w.lever];
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, clock);
@@ -376,6 +458,12 @@ static void pump(uint64_t now) {
     PbmState &b = s.battery;
     PianoChargeContract &c = s.contract;
     uint8_t bytes[PIANO_CONTRACT_REQUEST_MAX];
+    IOLockLock(runtime.lock);
+    const bool recheck = pumpLink.recheck;
+    const bool pumping = s.model.pumpWant.session || pumpLink.status.end == PumpStatus::Running;
+    pumpLink.recheck = false;
+    IOLockUnlock(runtime.lock);
+    if (recheck) s.refresh = 0;
     if (portEvents) {
         uint8_t pending = s.port.pending;
         uint8_t enable = s.port.enable;
@@ -401,7 +489,7 @@ static void pump(uint64_t now) {
         // Online, the cell supervisor counts in the vendor's COUNT_TIMELIMIT.
         const bool online = pagani_bm_has(&b, PbmUsbOnline) && b.value[PbmUsbOnline];
         // Waiting for VBUS after the 9 V request, look every second.
-        s.refresh = now + (s.model.rising(facts(now)) ? 1000 : online ? cellPeriodMs : 5000);
+        s.refresh = now + (pumping ? pumpPeriodMs : s.model.rising(facts(now)) ? 1000 : online ? cellPeriodMs : 5000);
         if (slow) s.slowRefresh = now + 60000;
     }
     if (now >= s.contractRefresh) {
@@ -425,8 +513,11 @@ static void pump(uint64_t now) {
         if (s.readingPdos) s.readingPdos = false;
         else if (pagani_bm_busy(&b)) pagani_bm_timeout(&b);
     }
-    if (b.cycles_done != s.completed) { s.completed = b.cycles_done; sample(now); }
+    // Decide first, so what is published is what was decided on this cycle.
+    const bool completed = b.cycles_done != s.completed;
+    s.completed = b.cycles_done;
     charge(now);
+    if (completed) sample(now);
     /* If UCSI lacks GET_PDOS, read the board's source objects between two
      * agreeing connector-status replies. Keep the battery owner serialized. */
     bool verify = c.stage == PianoContractVerify && !c.wire && !c.in_flight && !(c.features & 16u);
@@ -454,6 +545,40 @@ static void pump(uint64_t now) {
             }
         }
     }
+}
+
+/* The pump's side of each pass: the model's want and the gauge as the
+ * Linux pump driver reads it through qcom_battmgr (capacity truncated to a
+ * percent, the temperature rounded to 0.1 C; no voltage, an impossible
+ * capacity or the firmware's invalid current is no reading). A changed want
+ * wakes the pump thread, outside the lock. */
+static void feedPump(uint64_t now) {
+    const PbmState &b = session.battery;
+    const int32_t *v = b.value;
+    auto has = [&](int field) { return pagani_bm_has(&b, field) != 0; };
+    PumpFeed feed = {};
+    feed.want = session.model.pumpWant;
+    feed.gaugeKnown = session.ready && has(PbmCapacity) && has(PbmVoltage) && has(PbmCurrent) &&
+        has(PbmTemperature) && v[PbmVoltage] > 0 && v[PbmCapacity] >= 0 && v[PbmCapacity] <= 10000 &&
+        v[PbmCurrent] != INT32_MIN;
+    uint64_t at = now;
+    if (feed.gaugeKnown) {
+        const int32_t t = v[PbmTemperature];   // 0.01 C
+        feed.soc = v[PbmCapacity] / 100;
+        feed.temp = t >= 0 ? (t + 5) / 10 : (t - 5) / 10;
+        feed.mv = v[PbmVoltage] / 1000;
+        feed.ma = int32_t(-int64_t(v[PbmCurrent]) / 1000);   // the firmware reports discharge positive
+        const int gauge[] = {PbmCapacity, PbmVoltage, PbmCurrent, PbmTemperature};
+        for (int g : gauge) if (session.readAt[g] < at) at = session.readAt[g];
+    }
+    feed.fastChgType = has(PbmUsbFastType) ? v[PbmUsbFastType] : -1;
+    feed.realType = has(PbmUsbRealType) ? v[PbmUsbRealType] : -1;
+    IOLockLock(runtime.lock);
+    const bool changed = feed.want != pumpLink.feed.want;
+    pumpLink.feed = feed;
+    pumpLink.gaugeAt = at;
+    IOLockUnlock(runtime.lock);
+    if (changed) wakePump();
 }
 
 static void worker(void *, wait_result_t) {
@@ -494,6 +619,7 @@ static void worker(void *, wait_result_t) {
         }
         uint64_t now = uptimeMs();
         if (ready) pump(now);
+        feedPump(now);
         IOLockLock(runtime.lock);
         if (portEvents && runtime.epoch == session.epoch) {
             observation = piano_usbc_observe(&session.contract, true, ready, now);
@@ -503,6 +629,10 @@ static void worker(void *, wait_result_t) {
         if (!runtime.count && !runtime.wake) {
             uint64_t deadline;
             unsigned delay = !ready ? 1000 : session.contract.stage != PianoContractIdle ? 100 : 1000;
+            // A pump session's refresh comes on time.
+            if (ready && (session.model.pumpWant.session || pumpLink.status.end == PumpStatus::Running) &&
+                session.refresh > now && session.refresh - now < delay)
+                delay = unsigned(session.refresh - now);
             uint64_t sleepStart = uptimeMs();
             clock_interval_to_deadline(delay, kMillisecondScale, &deadline);
             IOLockSleepDeadline(runtime.lock, &runtime.wake, deadline, THREAD_UNINT);
@@ -563,6 +693,7 @@ static bool start(IOService *service) {
     IOLockUnlock(runtime.lock);
     if (!ch) return false;
     __atomic_store_n(&snapshotLock, runtime.lock, __ATOMIC_RELEASE);
+    wakePump();   // a pump that attached before this start hands its report over now
     service->registerService();
     return true;
 }

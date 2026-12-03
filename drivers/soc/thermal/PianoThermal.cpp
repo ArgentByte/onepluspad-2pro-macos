@@ -80,6 +80,19 @@ struct Region {
     }
     void close() { OSSafeReleaseNULL(map); base=nullptr; }
 };
+// The connector thermistors' last good readings, for the charge pump driver (piano_thermal_connector). The lock lives
+// as long as the kernel: a reader may come at any time.
+struct ConnectorReading { int32_t milliC; uint64_t atMs; bool valid; };
+constexpr unsigned kConnectors=sizeof(adc::connectors)/sizeof(adc::connectors[0]);
+IOSimpleLock *connectorLock;
+ConnectorReading connectorReadings[kConnectors];
+void storeConnector(unsigned i,const ConnectorReading &r) {
+    IOSimpleLock *lock=__atomic_load_n(&connectorLock,__ATOMIC_ACQUIRE);
+    if (!lock) return;
+    IOSimpleLockLock(lock);
+    connectorReadings[i]=r;
+    IOSimpleLockUnlock(lock);
+}
 void halt(thread_call_param_t, thread_call_param_t) {
     static char reason[]="Critical TSENS temperature";
     reboot_kernel(RB_HALT,reason);
@@ -120,6 +133,24 @@ bool gpuCeiling(unsigned khz) {
     return ret == kIOReturnSuccess;
 }
 }
+// The last good reading of the connector thermistor `name` (board.toml [thermal]) and its uptime in ms: 0, or -61 for
+// a channel without one (not read yet, or failed for the boot), -2 for a name that is not a connector.
+extern "C" int piano_thermal_connector(const char *name,int32_t *milliC,uint64_t *atMs) {
+    IOSimpleLock *lock=__atomic_load_n(&connectorLock,__ATOMIC_ACQUIRE);
+    for (unsigned i=0; name && i<kConnectors; ++i) {
+        if (strcmp(adc::connectors[i].name,name)) continue;
+        if (!lock) return -61;
+        IOSimpleLockLock(lock);
+        const ConnectorReading r=connectorReadings[i];
+        IOSimpleLockUnlock(lock);
+        if (!r.valid) return -61;
+        *milliC=r.milliC;
+        *atMs=r.atMs;
+        return 0;
+    }
+    return -2;
+}
+
 class PianoThermal : public IOService {
     OSDeclareDefaultStructors(PianoThermal)
     Region tm[4], shm, mbox, spmi[4];
@@ -220,6 +251,7 @@ void PianoThermal::readConnectors() {
         snprintf(key,sizeof(key),"%s-status",c.name);
         setProperty(key,adc::errName(connectorErr[i]));
         snprintf(key,sizeof(key),"%s-mC",c.name);
+        storeConnector(i,{reading.milliC,nowUs(nullptr)/1000,connectorErr[i]==adc::Err::none});
         if (connectorErr[i]==adc::Err::none) setProperty(key,uint64_t(uint32_t(reading.milliC)),32);
         else {
             removeProperty(key);
@@ -432,6 +464,7 @@ void PianoThermal::cleanup() {
 
 bool PianoThermal::start(IOService *provider) {
     if (!IOService::start(provider)) return false;
+    if (!connectorLock) __atomic_store_n(&connectorLock,IOSimpleLockAlloc(),__ATOMIC_RELEASE);
     for (unsigned c=0; c<4; ++c) {
         if (!tm[c].open(erhai::tsens[c].tm,4096))
             IOLog("PianoThermal: cannot map TSENS%u\n",c);

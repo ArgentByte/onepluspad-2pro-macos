@@ -18,7 +18,7 @@ KEEP = Path('/project/kernel/config/desktop-kc-keep.txt')
 MODULES = ('ARMPlatformStandIn', 'NativeUfs', 'NativeRamBlock', 'NativeGopDisplay', 'PianoNullEthernet',
            'SoftwareAES', 'ErhaiTouch', 'PianoA830', 'PianoVideo', 'PianoDpu', 'PianoInput', 'PianoThermal',
            'PianoPolicy', 'PianoDwc3', 'PianoWifi', 'PianoWifiEthernet', 'PianoBluetooth', 'ErhaiAdsp',
-           'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'PianoBacklight', 'ErhaiKeyboard',
+           'ErhaiAudio', 'ErhaiAudioOutput', 'ErhaiPower', 'ErhaiPump', 'PianoBacklight', 'ErhaiKeyboard',
            'PianoSensors', 'PianoUsbHost', 'PianoUsbHostStackA2', 'PianoXhciHost', 'PianoTorch', 'PianoDp', 'PianoCamera')
 
 

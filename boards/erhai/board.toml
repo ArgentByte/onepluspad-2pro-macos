@@ -242,6 +242,24 @@ pump_source_5v_input_ua = 2000000
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 
+[power.pump]
+# Linux sm8750-erhai.dts: SC8547A charge pumps at 0x6f, the primary on i2c_hub_8 (gpio206/207,
+# i2chub0_se8) and the secondary on i2c_hub_2 (gpio68/69, i2chub0_se2); the primary's interrupt
+# is gpio163, falling edge (pps_cp_irq_default: function gpio, bias-pull-up).
+tlmm = 0x0f100000
+address = 0x6f
+primary_pins = [206, 207]
+secondary_pins = [68, 69]
+irq_gpio = 163
+# The D+/D- switch (WCD939x USB subsystem) on i2c3 (gpio44/45, qup1_se3); its address is
+# [usb.host] sbu_i2c_address.
+usbss_pins = [44, 45]
+# Both pump nodes: southchip,battery-overvoltage-microvolt and southchip,input-overcurrent-microamp.
+battery_overvoltage_uv = 4850000
+input_overcurrent_ua = 4500000
+# The primary pump's io-channel-names, in that order (battery, then USB): [thermal] connector names.
+connectors = ["battery-connector", "usb-connector"]
+
 [thermal]
 # Linux sm8750-erhai.dts pmk8550_vadc channel@747 and channel@74c: the connector NTCs on PMIH0108
 # (SID 7), qcom,adc5-gen4, ratiometric (100 kOhm pull-up), hw-settle-time 200 us and no
