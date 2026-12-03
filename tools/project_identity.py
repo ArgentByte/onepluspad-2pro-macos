@@ -40,7 +40,9 @@ def version():
 
 
 def revision():
-    return subprocess.check_output(['git', '-C', ROOT, 'rev-parse', '--short=12', 'HEAD'], text=True).strip()
+    # The builder passes the revision into its containers, which cannot read a worktree's git directory.
+    return os.environ.get('PROJECT_REVISION') or subprocess.check_output(
+        ['git', '-C', ROOT, 'rev-parse', '--short=12', 'HEAD'], text=True).strip()
 
 
 def firmware():

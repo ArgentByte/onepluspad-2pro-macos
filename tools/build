@@ -811,10 +811,11 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         args += ' piano-boot-guard=180 piano-boot-guard-exec=WindowServer piano-reset-to=normal'
     command += ['--boot-args', args]
     jobs = build_jobs()
+    revision = runpy.run_path(str(REPO / 'tools/project_identity.py'))['revision']()
     run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
         '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '-v', f'{output}:/build',
         '-v', f'{REPO}:/project:ro', *mounts, '-w', '/build', '-e', 'HOME=/build',
-        '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin',
+        '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', '-e', f'PROJECT_REVISION={revision}',
         '-e', 'PYTHONDONTWRITEBYTECODE=1', PIN['container']['image'], *command)
     print(output / filename)
 
