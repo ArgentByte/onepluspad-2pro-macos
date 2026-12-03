@@ -196,4 +196,47 @@ struct SvoocLcf {
         return false;
     }
 };
+
+// The PPS temperature ranges. Origin: the same commit,
+// drivers/power/supply/erhai_charge_curve.h erhai_curve_temp_region and
+// erhai_curve_temp (from Oplus oplus_chg_pps.c, OnePlus cc463675855a).
+// tempRegion is the temperature column of select(); 7 is above the table.
+static constexpr unsigned kTempWarm = 6;   // 44-51 C
+inline unsigned tempRegion(int temp) {
+    static const int tempEnd[] = {50, 120, 160, 210, 350, 440, 510};
+    unsigned i;
+    for (i = 0; i < 7; i++)
+        if (temp < tempEnd[i]) break;
+    return i;
+}
+// A range is left on the second sample beyond its boundary. The first such
+// sample moves that boundary one degree back into the range, and entering a
+// range moves the boundary just crossed one degree into the range that was
+// left; the other boundary keeps its table value. dir is how the range was
+// entered (+1 from below, -1 from above, 0 at session entry) and pending the
+// direction counted so far. Returns the temperature that selects the curve;
+// the caller still applies the live temperature's tighter limits at once.
+inline int curveTemp(int last, int temp, int *dir, int *pending, unsigned *samples) {
+    static const int tempEnd[] = {50, 120, 160, 210, 350, 440, 510};
+    const unsigned cur = tempRegion(last);
+    // Outside the table the live temperature ends the session anyway.
+    if (cur == 7) return temp;
+    int step = 0;
+    if (cur && temp < tempEnd[cur - 1] + (*pending < 0 ? 10 : *dir > 0 ? -10 : 0))
+        step = -1;
+    else if (temp >= tempEnd[cur] + (*pending > 0 ? -10 : *dir < 0 ? 10 : 0))
+        step = 1;
+    if (!step) return last;
+    if (*pending != step) {
+        *pending = step;
+        *samples = 0;
+    }
+    if (++*samples < 2) return last;
+    *pending = 0;
+    *samples = 0;
+    *dir = step;
+    // A sample just inside the moved boundary still enters the next range.
+    return step > 0 ? (temp > tempEnd[cur] ? temp : tempEnd[cur])
+                    : (temp < tempEnd[cur - 1] - 1 ? temp : tempEnd[cur - 1] - 1);
+}
 }

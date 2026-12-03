@@ -3,19 +3,26 @@
 //   drivers/power/supply/sc8547a.c (Copyright (C) 2020-2023 Oplus; ported to Linux from OnePlusOSS
 //   android_kernel_modules_and_devicetree_oneplus_sm8750 e888579, vendor/oplus/kernel/charger/v2/voocphy/phy/
 //   oplus_sc8547a.c and oplus_ap_voocphy.c, GPL-2.0-only): the SUPERVOOC session of the primary and secondary
-//   SC8547A: PHY arming, the VOOC frame ladder, the delivery monitor, the connector-temperature gate and the exits.
-//   The PPS and UFCS paths are not ported.
+//   SC8547A: PHY arming, the VOOC frame ladder, the delivery monitor, the connector-temperature gate and the exits;
+//   and its PPS functions: the 2:1 engage, feed and disengage with the 5 s watchdog, and the two-pump share (the
+//   dual PPS sequence of TheMojoMan/oneplus-erhai-linux 110b27276c22);
+//   drivers/power/supply/erhai_pps.c (the PPS logic ported from the charger PPS handling of the same OnePlusOSS
+//   commit, Copyright (C) 2020-2022 Oplus, GPL-2.0-only; the pump window recovery after Oosl's analysis and draft):
+//   the pump side of the PPS engine (the cell table, the entry walk, the 2:1 servo, full, tail and the exits). The
+//   ADSP writes of the PPS engine belong to the charge model; the UFCS path is not ported.
 // The threaded interrupt, the two delayed works and the battery manager's calls of the Linux driver become entry
 // points that the caller serialises:
 //   step()     the charge model's want (a new attachment detaches first, then the edges of sc8547a_serial_session,
 //              sc8547a_serial_buck_sample and the wired_online of sc8547a_probe_status), then whatever of
-//              sc8547_btb_work and sc8547_attach_work is due; it returns the status (sc8547a_probe_status) and the
-//              delay until it wants to run again,
+//              sc8547_btb_work and sc8547_attach_work (for PPS, erhai_pps_update) is due; it returns the status
+//              (sc8547a_probe_status, and the PPS request for the model to write) and the delay until it wants to
+//              run again,
 //   irq()      sc8547_irq_handler and sc8547_voocphy_isr, for a falling edge of the primary's interrupt line,
 //   detached() the stop of the serial session followed by sc8547a_detached,
 //   suspend()  sc8547a_suspend for both chips.
-// Jiffies and nanoseconds are milliseconds. All hardware access goes through Hardware; nothing here locks, sleeps
-// or allocates. Module parameters are their Linux defaults.
+// A session is SUPERVOOC or PPS (PumpWant::kind at the open). Jiffies and nanoseconds are milliseconds. All hardware
+// access goes through Hardware; nothing here locks, sleeps or allocates. Module parameters are their Linux defaults
+// except the PPS request ceiling and the PPS VBUS limits (kPpsCeilingMv, kPpsVbusOvp, kPpsVbusSoftMv).
 #pragma once
 #include <stdint.h>
 #include "ChargeEnvelope.h"
@@ -27,7 +34,10 @@ using erhaipower::PumpStatus;
 using erhaipower::PumpWant;
 
 // Negative results, with the Linux errno values.
-enum : int { kEPERM = -1, kEIO = -5, kEAGAIN = -11, kERANGE = -34, kENODATA = -61 };
+enum : int {
+    kEPERM = -1, kEIO = -5, kEAGAIN = -11, kEBUSY = -16, kERANGE = -34, kENODATA = -61, kENOLINK = -67,
+    kETIMEDOUT = -110,
+};
 
 struct Hardware {
     void *ctx;
@@ -80,6 +90,12 @@ public:
     const char *lastExit = nullptr, *lastRetry = nullptr;
     unsigned exits = 0, rehandshakes = 0, rxErrors = 0, txErrors = 0, missedAsks = 0;
     int model() const { return modelReceived_ ? modelVer_ : -1; }
+    // The adapter's rated watts: a SUPERVOOC model's rating once its model id arrived, a PPS session's APDO maximum
+    // voltage times the source limit the model gave; 0 when unknown.
+    unsigned adapterWatts() const {
+        if (kind_ == PumpWant::Pps) return unsigned(pps_.maxMv) * pps_.limitMa / 1000000u;
+        return modelReceived_ ? adapterRating(modelVer_) : 0;
+    }
     unsigned requestCode() const { return serialRequest_; }
 
     // The range checks of sc8547a_probe on the device tree values (L3962-3973).
@@ -95,16 +111,17 @@ public:
         }
     }
 
-    // sc8547a_probe for both chips: the device id, the register reset and the base configuration. A session can be
-    // opened only when both answered and the caller holds the primary's interrupt and the D+/D- switch.
+    // sc8547a_probe for both chips: the device id, the register reset and the base configuration. A SUPERVOOC
+    // session can be opened only when both answered and the caller holds the primary's interrupt and the D+/D-
+    // switch (the return value, status ready); a PPS session needs the primary only (status ppsReady).
     // An invalid Config fails before any chip access, as the device tree checks precede it in Linux.
     bool probe(bool irqAttached, bool switchPresent) {
         now_ = hw_.nowMs(hw_.ctx);
-        ready_ = false;
+        ready_ = primary_ = secondary_ = false;
         if (!configOk_) return false;
-        bool ok = true;
-        for (Chip &c : chip_) ok = ok && checkDeviceId(c) && !hardwareInit(c);
-        ready_ = ok && irqAttached && switchPresent;
+        primary_ = checkDeviceId(chip_[0]) && !hardwareInit(chip_[0]);
+        secondary_ = primary_ && checkDeviceId(chip_[1]) && !hardwareInit(chip_[1]);
+        ready_ = secondary_ && irqAttached && switchPresent;
         return ready_;
     }
 
@@ -112,6 +129,13 @@ public:
         now_ = hw_.nowMs(hw_.ctx);
         // Every report says which want it answers, also one cut short by a pending detach.
         seen_ = in.want.sequence;
+        // What the frames left for here, in the order irq() met it.
+        if (deferredWhy_) {
+            const char *why = deferredWhy_;
+            deferredWhy_ = nullptr;
+            if (deferredReservo_) autoReservo(why);
+            else autoFinish(why);
+        }
         // The model ended the attachment (battmgr's offline: the serial stop, then sc8547a_detached). Nothing else
         // runs until the detach is complete.
         if (in.want.attachment != attachment_) {
@@ -123,25 +147,35 @@ public:
             btb_.online = true;
             btb_.due = btb_.tripped ? now_ + kBtbTripMs : now_;
         }
-        // sc8547a_serial_session: open on the rising edge, close until closed while not wanted.
-        if (in.want.session && !wanted_) opening_ = true;
+        // sc8547a_serial_session, or the PPS engine's start and stop: open on the rising edge (a new kind counts as
+        // one), close until closed while not wanted.
+        if (in.want.session && (!wanted_ || in.want.kind != wantedKind_)) opening_ = true;
         if (!in.want.session) opening_ = false;
         wanted_ = in.want.session;
-        if (started_ && (!wanted_ || state_ == Off)) close();
+        wantedKind_ = in.want.kind;
+        if (started_ && (!wanted_ || state_ == Off || kind_ != wantedKind_)) close();
         if (opening_ && !started_) {
             opening_ = false;
-            result_ = open() ? PumpStatus::Failed : PumpStatus::Idle;
+            kind_ = wantedKind_;
+            if (kind_ == PumpWant::Pps) result_ = openPps(in.want, in.gauge);
+            else result_ = open() ? PumpStatus::Failed : PumpStatus::Idle;
         }
         // A session that ended itself with the stop unconfirmed finishes it when the fence is over.
-        if (started_ && state_ == Done && stopping_ && !fenced()) finishStop();
+        if (started_ && state_ == Done && stopping_ && !fenced()) {
+            if (kind_ == PumpWant::Pps) ppsTeardown();
+            else finishStop();
+        }
         if (in.want.buckSampled) buckSample(in.want.buckUA);
+        ppsWant(in.want);
         if (btb_.online && now_ >= btb_.due) btbWork();
         if (attachScheduled_ && now_ >= attachAt_) attachWork(in);
         return output();
     }
 
     // The threaded handler of the primary's falling edge; arrivedMs is when the edge was seen. Returns true when
-    // step() should run now (a timed-out exchange for the monitor, or a curve for the charge model).
+    // step() should run now (a timed-out exchange for the monitor, an end or a re-arm the frames asked for, or a
+    // curve for the charge model). Only the frame exchange and the pump registers run here: the PHY reset and the
+    // D+/D- switch wait for that step(), and no frame is handled until it ran.
     // Nothing touches the chips while a stop is pending: during its fence (as in Linux) and until step() finished it.
     bool irq(uint64_t arrivedMs) {
         now_ = hw_.nowMs(hw_.ctx);
@@ -149,13 +183,14 @@ public:
         if (!stopping_) {
             collectFaults(chip_[0]);
             bool handled = false;
-            if (started_ && armed_ && (state_ == Identify || state_ == Deliver)) handled = voocphyIsr(arrivedMs);
+            if (started_ && armed_ && !deferredWhy_ && (state_ == Identify || state_ == Deliver))
+                handled = voocphyIsr(arrivedMs);
             if (!handled) {
                 uint8_t state;
                 read8(chip_[0], sc8547a::kConverterStatus, &state);
             }
         }
-        return immediate_ || recheck_;
+        return immediate_ || recheck_ || deferredWhy_;
     }
 
     // The serial stop and sc8547a_detached: the attachment ended. Nonzero while the pumps cannot be stopped yet;
@@ -170,6 +205,7 @@ public:
         btbOffline();
         btb_.tripped = false;
         responded_ = false;
+        exhausted_ = false;   // erhai_pps_detached
         rehandshakes = missedAsks = rxErrors = txErrors = 0;
         protection_ = false;
         chip_[0].faults = chip_[1].faults = 0;
@@ -189,7 +225,9 @@ public:
         btbOffline();
         state_ = Off;
         deliver_ = enable_ = false;
-        const int primary = resetVoocphy(chip_[0]), secondary = resetVoocphy(chip_[1]);
+        // A chip that did not probe has no suspend in Linux.
+        const int primary = primary_ ? resetVoocphy(chip_[0]) : 0;
+        const int secondary = secondary_ ? resetVoocphy(chip_[1]) : 0;
         return primary ? primary : secondary;
     }
 
@@ -219,6 +257,43 @@ private:
     static constexpr unsigned kBtbRunMs = 800, kBtbTripMs = 10000, kBtbEntryMs = 10;
     static constexpr int kTempRangeHyst = 10, kTempRangeHigh = 20;
 
+    // The PPS profile: sc8547a.c (SC8547_PPS_WATCHDOG_REG, SC8547_PPS_WATCHDOG_MS) and the erhai_pps.c parameters.
+    static constexpr uint8_t kPpsWatchdog = 0x14;      // REG09: 2:1, watchdog 5 s (L168)
+    static constexpr uint64_t kPpsWatchdogMs = 5000;
+    // VBUS_OVP is 6 V + 50 mV a step (0x50 is the 10 V of init_device). The PPS profile writes the vendor's 0x71,
+    // 11.65 V (oplus_hal_sc8547a.c sc8547a_cp_enable): a PPS source may be 5 % above a 10.5 V request. A SUPERVOOC
+    // arm and a reset write 10 V again.
+    static constexpr uint8_t kBaseVbusOvp = 0x50, kPpsVbusOvp = 0x71;
+    static constexpr int kPpsVbusSoftMv = 11000;       // the vendor's software VBUS threshold (vbus_ov_thr), below it
+    // The request ceiling, min(APDO maximum, this): the vendor's pump PPS ceiling (pps_cp_max_volt_mv's note).
+    // Linux keeps 9900 under its 10 V VBUS_OVP.
+    static constexpr int kPpsCeilingMv = 10500;
+    static constexpr uint64_t kPpsPollMs = 500;        // pps_poll_ms, pps_cp_feed_ms
+    static constexpr int kPpsStartMv = 5500;           // pps_start_volt_mv: VBUS has left 5 V
+    static constexpr int kPpsTargetMv = 8400;          // pps_target_volt_mv: the first request
+    static constexpr unsigned kPpsStartMa = 1000;      // pps_start_curr_ma
+    static constexpr unsigned kPpsMaxMa = 5000;        // pps_target_curr_ma, pps_max_curr_ma
+    static constexpr int kPpsVbatMinMv = 3300, kPpsCollapseMv = 3800;
+    static constexpr int kPpsEntryMarginMv = 450;      // pps_cp_entry_margin_mv
+    static constexpr uint64_t kPpsLiftMs = 2000;       // pps_cp_lift_ms, also the ramp limit
+    // Linux writes the buck off and the lift request synchronously and then gives the source pps_cp_lift_ms. Here
+    // the model writes them, each acknowledged after its next refresh, so the window runs from both
+    // acknowledgements; the model answers or refuses within its session close timeout, which bounds the wait.
+    static constexpr uint64_t kPpsAckMs = 7000;
+    static constexpr unsigned kPpsRearmMax = 3;        // pps_cp_rearm_max
+    static constexpr int kPpsStepMv = 40, kPpsStepOverMv = 100, kPpsBandMa = 100, kPpsDiffMaxMv = 650;
+    static constexpr int kPpsIbatMaxMa = 13600, kPpsMinIbusMa = 300;
+    static constexpr unsigned kPpsLegMa = 4000;        // vendor virtual_cp input_curr_max_ma per pump
+    static constexpr int kPpsLegTripMa = 4500;         // the IBUS_OCP of the board
+    static constexpr unsigned kPpsShareOpenMa = 1900, kPpsShareCloseMa = 1600;
+    static constexpr int kPpsShareMarginMv = 200;
+    static constexpr uint64_t kPpsIbatOverMs = 8000, kPpsCurveStepMs = 2500;
+    // pps_cell_full: the vendor's third-party PPS full thresholds.
+    static constexpr int kPpsFullCoolTemp = 120, kPpsFullOverHighTemp = 510;
+    static constexpr int kPpsFullCoolMv = 4490, kPpsFullSwMv = 4490, kPpsFullHwMv = 4540, kPpsFullWarmMv = 4130;
+    static constexpr unsigned kPpsFullCounts = 6, kPpsFullHwCounts = 3;
+    static constexpr uint8_t kVbusOvpFlag = 0x10;      // REG0F
+
     // VOOC frame protocol.
     enum : uint8_t {
         kGetBattVol = 0x01, kIsVbusOk = 0x02, kAskCurrentLevel = 0x03, kAskFastchgOrNot = 0x04, kTellModel = 0x05,
@@ -234,7 +309,9 @@ private:
     static constexpr uint8_t kTx1Bit0 = 0x01, kTx1Bit1 = 0x02;
     static constexpr uint8_t kVooc2CircuitRL = 0x04, kSvoocCircuitRL = 0x06, kNoVooc3CircuitRL = 0x0c;
 
-    enum State : uint8_t { Off, Identify, Deliver, Declined, Done };
+    // The PPS session: PpsWait for the model's entry sequence, PpsRise for VBUS to leave 5 V (Linux PPS_RAMP),
+    // PpsCharge for the current ramp, the entry walk and the 2:1 delivery (Linux PPS_CHARGING and PPS_TAPER).
+    enum State : uint8_t { Off, Identify, Deliver, Declined, Done, PpsWait, PpsRise, PpsCharge };
     enum Adapter : uint8_t { AdapterUnknown, Vooc20, Vooc30, Svooc };
     enum Vbus : uint8_t { VbusLow, VbusNormal, VbusHigh };
 
@@ -251,12 +328,33 @@ private:
         unsigned hotCount = 0;
         uint64_t due = 0;
     };
+    // The pump side of struct erhai_pps, and the PPS flags of sc8547a.c.
+    struct Pps {
+        uint16_t minMv = 0, maxMv = 0, limitMa = 0;   // the source the session was opened for
+        int capMv = 0;                                 // the request ceiling
+        unsigned setMv = 0, setMa = 0;                 // the request: set_volt_mv, set_curr_ma
+        unsigned sourceMa = 0, cellMa = 0, targetMa = 0, pumpLimitMa = 0;
+        bool held = false;                             // adc_held, pps_adc_hold
+        bool engaged = false, slaveEngaged = false;    // pps_cp_engaged, pps_slave_engaged
+        bool buckOff = false, buckAcked = false;       // buck_off; the model acknowledged ICL = 0
+        bool ovpQuiet = false;                         // a leg was switched off since the last fault read
+        unsigned highBus = 0, lowCount = 0, rearms = 0, entryFailures = 0, slaveFailures = 0;
+        uint64_t rampSince = 0, liftSince = 0, windowSince = 0, fedAt = 0, ibatOverSince = 0, slaveRetryAt = 0;
+        int vbat = 0, ibat = 0, soc = 0, temp = 0;     // the gauge of this poll
+        const erhaipower::envelope::Curve *curve = nullptr;
+        unsigned idx = 0, curveMa = 0, samples = 0;
+        int curveTemp = 0, curveSoc = 0, dir = 0, pending = 0;
+        uint64_t overSince = 0;
+        unsigned fullCool = 0, fullSw = 0, fullHw = 0, fullWarm = 0;
+        bool cellFull = false;
+    };
 
     Hardware hw_;
     Chip chip_[2];
     Btb btb_;
     uint64_t now_ = 0;
     bool configOk_ = false, ready_ = false;
+    bool primary_ = false, secondary_ = false;   // the chip answered its probe
 
     // The caller's side of the seam.
     uint32_t attachment_ = 0;
@@ -265,9 +363,13 @@ private:
     bool sourceLost_ = false;       // the last session ended with VBUS gone
     PumpStatus::End result_ = PumpStatus::Idle;   // of the last closed session, or of a refused open
     bool wanted_ = false, opening_ = false, tail_ = false;
+    PumpWant::Kind kind_ = PumpWant::Svooc, wantedKind_ = PumpWant::Svooc;   // of the session, of the want
     bool recheck_ = false, immediate_ = false, gaugeReading_ = false;
     bool attachScheduled_ = false;
     uint64_t attachAt_ = 0;
+    // An end (with the pumps already stopped) or a re-arm the frame handler asked of the next step().
+    const char *deferredWhy_ = nullptr;
+    bool deferredReservo_ = false;
 
     // Watchdog fence after a failed pump stop (pump_stopping, pump_off_at).
     bool stopping_ = false;
@@ -326,9 +428,15 @@ private:
     uint64_t slaveNextSample_ = 0, slaveOnSince_ = 0;
     unsigned slaveLowCount_ = 0;
 
+    // PPS.
+    Pps pps_;
+    bool exhausted_ = false;                 // exhausted_apdo: three entry timeouts with the source below
+    uint16_t exhaustedSig_[3] = {};          // its ppsMinMv, ppsMaxMv, ppsLimitMa
+
     static int imin(int a, int b) { return a < b ? a : b; }
     static int imax(int a, int b) { return a > b ? a : b; }
     static unsigned umin(unsigned a, unsigned b) { return a < b ? a : b; }
+    static int clampi(int v, int lo, int hi) { return imin(imax(v, lo), hi); }
 
     // ---- the seam ----
 
@@ -347,6 +455,20 @@ private:
             s.delivering = true;
             s.needsBuckOff = curveSent_;
             s.buckReady = buckReady_;
+        }
+        s.ppsReady = primary_;
+        s.exhausted = exhausted_;
+        // PPS: the buck stays suspended until the pumps are confirmed off; the request is there while it runs.
+        if (started_ && kind_ == PumpWant::Pps) {
+            s.needsBuckOff = pps_.buckOff;
+            s.buckReady = pps_.buckAcked;
+            if (ppsRunning()) {
+                s.delivering = state_ == PpsCharge;
+                s.ppsWantMv = uint16_t(pps_.setMv);
+                s.ppsWantMa = uint16_t(pps_.setMa);
+                s.ppsCellMa = uint16_t(pps_.cellMa);
+                s.ppsTargetMa = uint16_t(pps_.targetMa);
+            }
         }
         if (!started_) s.end = result_;
         else if (!stopping_ && (state_ == Declined || state_ == Done)) s.end = ended();
@@ -405,13 +527,20 @@ private:
         return 0;
     }
 
-    // sc8547a_serial_session(false).
+    // sc8547a_serial_session(false), or the PPS engine's policy stop.
     int close() {
         attachScheduled_ = false;
+        deferredWhy_ = nullptr;
         if (state_ == Identify || state_ == Deliver) serialEnd("route-released");
+        else if (ppsRunning()) serialEnd("policy-stop");
         if (state_ != Off) result_ = ended();   // kept once closed
         state_ = Off;
         enable_ = deliver_ = cpEnabled_ = false;
+        if (kind_ == PumpWant::Pps) {
+            const int ret = ppsTeardown();
+            if (!ret) started_ = false;
+            return ret;
+        }
         const int ret = serialOff();
         if (ret) return ret;
         resetVoocphy(chip_[0]);
@@ -547,7 +676,7 @@ private:
         Chip &m = chip_[0];
         Seq s;
         s(write8(m, kVacOvp, 0x01));
-        s(write8(m, kVbusOvp, 0x50));
+        s(write8(m, kVbusOvp, vbusOvp()));
         s(write8(m, kIbusOcpUcp, uint8_t(0x10 | (m.ocp & 0x0f))));
         s(write8(m, kAdcCtrl, 0x80));                       // ADC enable
         s(write8(m, kReg0d, 0x70));
@@ -594,15 +723,18 @@ private:
         const int ret = collectFaults(m);
         if (m.monitorFaults) flags = m.faults;
         m.faults = 0;
-        collectFaults(s);   // a missing secondary sample cannot erase a real primary fault
-        if (s.monitorFaults) flags |= s.faults;
-        s.faults = 0;
+        if (secondary_) {
+            collectFaults(s);   // a missing secondary sample cannot erase a real primary fault
+            if (s.monitorFaults) flags |= s.faults;
+            s.faults = 0;
+        }
         return flags ? flags : ret;
     }
     // A failed pump-off transfer may have taken effect: no register access for a full watchdog period, counted
-    // from after the failed transfers (L1252), not from the start of this entry.
+    // from after the failed transfers (L1252), not from the start of this entry; the period of the profile the
+    // pumps run (L1249-1250).
     void waitForWatchdog() {
-        offAt_ = hw_.nowMs(hw_.ctx) + kWatchdogMs + 1;
+        offAt_ = hw_.nowMs(hw_.ctx) + (pps_.engaged || pps_.slaveEngaged ? kPpsWatchdogMs : kWatchdogMs) + 1;
         stopping_ = true;
     }
 
@@ -611,7 +743,7 @@ private:
         Chip &s = chip_[1];
         s.ucpArmed = false;
         int ret = write8(s, kVacOvp, 0x01);
-        if (!ret) ret = write8(s, kVbusOvp, 0x50);
+        if (!ret) ret = write8(s, kVbusOvp, vbusOvp());
         if (!ret) ret = write8(s, kIbusOcpUcp, uint8_t(0x10 | (s.ocp & 0x0f)));
         if (!ret) ret = write8(s, kModeWatchdog, 0x03);    // watchdog 1000 ms
         if (!ret) ret = write8(s, kSecondaryVoocCtrl, 0x40);
@@ -625,7 +757,7 @@ private:
     int slaveCpEnable(bool on) {
         Chip &s = chip_[1];
         if (on) {
-            int ret = write8(s, sc8547a::kModeWatchdog, sc8547a::kSvoocWatchdog);
+            int ret = write8(s, sc8547a::kModeWatchdog, pps_.engaged ? kPpsWatchdog : sc8547a::kSvoocWatchdog);
             if (!ret) ret = write8(s, sc8547a::kAdcCtrl, 0x80);
             if (ret) return ret;
         }
@@ -645,6 +777,7 @@ private:
         return master ? master : slave;
     }
     int slaveEnabled() {
+        if (!secondary_) return 0;
         uint8_t v;
         const int ret = read8(chip_[1], sc8547a::kChgCtrl, &v);
         return ret ? ret : !!(v & sc8547a::kChgEn);
@@ -923,6 +1056,11 @@ private:
         }
         return valid;
     }
+    void defer(const char *why, bool reservo) {
+        deferredWhy_ = why;
+        deferredReservo_ = reservo;
+        immediate_ = true;
+    }
     bool serialTimedOut(uint64_t t) const {
         return state_ == Deliver && frameSeen_ && t >= lastFrameMs_ + kCommuTimeoutMs;
     }
@@ -959,8 +1097,9 @@ private:
         }
         const bool valid = replyAdapterMesg();
         if (askCmd_ == kTellUsbBad) {
-            // The peer has withdrawn permission even if our reply missed.
-            autoFinish("adapter-reported-bad-connection");
+            // The peer has withdrawn permission even if our reply missed: the pumps stop now.
+            serialOff();
+            defer("adapter-reported-bad-connection", false);
             return true;
         }
         if (valid) {
@@ -976,12 +1115,12 @@ private:
             }
             if (gaugeReading_ && cpEnabled_ && now_ >= fedAt_ + kAttachPollMs) {
                 if (serialFeed()) {
-                    autoReservo("watchdog-feed-io");
+                    defer("watchdog-feed-io", true);
                     return true;
                 }
                 const int master = getIbus(chip_[0]), slave = getIbus(chip_[1]);
                 if (master < 0 || slave < 0) {
-                    autoReservo("pump-adc-io");
+                    defer("pump-adc-io", true);
                     return true;
                 }
             }
@@ -994,7 +1133,7 @@ private:
 
     // SUPERVOOC model ids and rated watts (OnePlusOSS sm8750 cc463675855a, oplus_chg_vooc.c adapter_id_table), as
     // a 100 mA bus current code at 11 V.
-    static unsigned adapterCap(uint8_t model) {
+    static unsigned adapterRating(uint8_t model) {
         static const struct { uint8_t first, last, watts; } ratings[] = {
             {0x11, 0x12, 50}, {0x14, 0x14, 65}, {0x1a, 0x1b, 33}, {0x1c, 0x1c, 45}, {0x1d, 0x1e, 44},
             {0x21, 0x21, 50}, {0x22, 0x22, 44}, {0x23, 0x23, 50}, {0x24, 0x27, 55}, {0x28, 0x28, 65},
@@ -1005,8 +1144,12 @@ private:
             {0x67, 0x68, 125}, {0x69, 0x6a, 100}, {0x6b, 0x6b, 120}, {0x6c, 0x6d, 67}, {0x6e, 0x6e, 65},
         };
         for (const auto &r : ratings)
-            if (model >= r.first && model <= r.last) return r.watts >= 67 ? kCodeCeiling : r.watts * 10u / 11u;
+            if (model >= r.first && model <= r.last) return r.watts;
         return 0;
+    }
+    static unsigned adapterCap(uint8_t model) {
+        const unsigned watts = adapterRating(model);
+        return watts >= 67 ? kCodeCeiling : watts * 10u / 11u;
     }
     // oplus_chg_vooc temperature ranges: hysteresis only on the reverse transition, kept across a re-arm.
     int curveTemperature(int temp, int soc, bool entering) {
@@ -1304,6 +1447,10 @@ private:
     void attachWork(const Input &in) {
         attachScheduled_ = false;
         if (!started_) return;
+        if (kind_ == PumpWant::Pps) {
+            ppsUpdate(in);
+            return;
+        }
         if (serialFeed()) autoReservo("watchdog-feed-io");
         else attachTick(in);
         if (state_ == Identify || state_ == Deliver) {
@@ -1476,6 +1623,515 @@ private:
         }
     }
 
+    // ---- PPS (erhai_pps.c and the PPS functions of sc8547a.c) ----
+    //
+    // The charge model writes every request (USB properties 34 and 35, VOLT then CURR) and the buck suspension
+    // (ICL 0); the session publishes them in the status and reads the acknowledged values back from the want. A
+    // poll moves the request only from an acknowledged one; a lower current applies at once.
+
+    bool ppsRunning() const {
+        return started_ && kind_ == PumpWant::Pps && (state_ == PpsWait || state_ == PpsRise || state_ == PpsCharge);
+    }
+    uint8_t vbusOvp() const { return kind_ == PumpWant::Pps ? kPpsVbusOvp : kBaseVbusOvp; }
+    // The end of the entry window (kPpsLiftMs from both acknowledgements), or of the wait for them.
+    uint64_t liftDeadline() const {
+        return pps_.windowSince ? pps_.windowSince + kPpsLiftMs : pps_.liftSince + kPpsAckMs;
+    }
+    static bool sameSource(const PumpWant &w, uint16_t minMv, uint16_t maxMv, uint16_t limitMa) {
+        return w.ppsMinMv == minMv && w.ppsMaxMv == maxMv && w.ppsLimitMa == limitMa;
+    }
+    // Linux reads the battery afresh on every poll; an older reading counts as a failed read.
+    bool ppsGauge(const Gauge &g) {
+        if (!g.known || g.ageMs > kGaugeMaxAgeMs) return false;
+        pps_.vbat = g.mv;
+        pps_.ibat = g.ma;
+        pps_.soc = g.soc;
+        pps_.temp = g.temp;
+        return true;
+    }
+    // pps_pdo_set: both values, inside the ceiling and 5 A.
+    int request(int mv, unsigned ma) {
+        if (mv < 5000 || mv > pps_.capMv || !ma || ma > kPpsMaxMa) return kERANGE;
+        pps_.setMv = unsigned(mv);
+        pps_.setMa = ma;
+        return 0;
+    }
+
+    // The IDLE and NEGOTIATE steps of pps_poll for the source the model chose; the model's entry sequence follows.
+    PumpStatus::End openPps(const PumpWant &w, const Gauge &g) {
+        lastVbusMv_ = -1;
+        sourceLost_ = false;
+        tail_ = false;
+        if (!btbAllows() || protection_ || !primary_) return PumpStatus::Failed;
+        pps_ = Pps{};
+        pps_.minMv = w.ppsMinMv;
+        pps_.maxMv = w.ppsMaxMv;
+        pps_.limitMa = w.ppsLimitMa;
+        pps_.capMv = imin(w.ppsMaxMv, kPpsCeilingMv);
+        if (!ppsGauge(g)) {
+            lastExit = "gauge-unavailable";
+            return PumpStatus::Failed;
+        }
+        const unsigned cell = ppsCellLimit(true);
+        if (!cell) {
+            lastExit = "battery-limit";
+            return PumpStatus::Failed;
+        }
+        // The pump floor 2 * pps_vbat_min_mv + 100 and the first request must be inside the APDO.
+        if (!w.ppsLimitMa || w.ppsMinMv > 2 * kPpsVbatMinMv + 100 || pps_.capMv < kPpsTargetMv) {
+            lastExit = "no-usable-apdo";
+            return PumpStatus::Declined;
+        }
+        if (setAdcEnable(chip_[0], true)) {
+            lastExit = "pump-adc-io";
+            return PumpStatus::Failed;
+        }
+        pps_.held = true;
+        pps_.sourceMa = umin(w.ppsLimitMa, kPpsMaxMa);
+        pps_.cellMa = cell;
+        pps_.pumpLimitMa = kPpsLegMa;
+        pps_.targetMa = umin(umin(pps_.sourceMa, cell), pps_.pumpLimitMa);
+        pps_.setMv = kPpsTargetMv;
+        pps_.setMa = umin(kPpsStartMa, pps_.targetMa);
+        state_ = PpsWait;
+        started_ = true;
+        return PumpStatus::Idle;
+    }
+
+    // The model's side of the session on every step: the buck acknowledgement, a changed source (erhai_pps_update
+    // with caps_changed), a refused request, and the end of the entry sequence (PPS_RAMP).
+    void ppsWant(const PumpWant &w) {
+        // erhai_pps_available: another APDO or grant clears the exhaustion.
+        if (exhausted_ && w.ppsLimitMa &&
+            !sameSource(w, exhaustedSig_[0], exhaustedSig_[1], exhaustedSig_[2]))
+            exhausted_ = false;
+        if (!ppsRunning()) return;
+        if (w.buckSampled && pps_.buckOff) pps_.buckAcked = true;
+        // Another APDO ends the session (erhai_pps_update with caps_changed); a new grant on the same APDO
+        // (property 36 is read once the firmware chose it, and may change) only moves the servo's target.
+        if (w.ppsMinMv != pps_.minMv || w.ppsMaxMv != pps_.maxMv || !w.ppsLimitMa) {
+            ppsExit("source-changed", Done);
+            return;
+        }
+        pps_.limitMa = w.ppsLimitMa;
+        pps_.sourceMa = umin(w.ppsLimitMa, kPpsMaxMa);
+        if (w.ppsRefused) {
+            ppsExit("request-refused", state_ == PpsWait ? Declined : Done);
+            return;
+        }
+        if (state_ == PpsWait && w.ppsEntered) {
+            state_ = PpsRise;
+            pps_.rampSince = now_;
+            attachScheduled_ = true;
+            attachAt_ = now_ + kPpsPollMs;
+        }
+    }
+
+    // erhai_pps_update and pps_cp_backstop.
+    void ppsUpdate(const Input &in) {
+        if (pps_.engaged && now_ > pps_.fedAt + kPpsWatchdogMs) ppsExit("pump-watchdog-deadline", Done);
+        else ppsPoll(in);
+        // A suspended buck needs a pump fed within its watchdog, or an entry inside its window.
+        if (ppsRunning() && pps_.buckOff &&
+            (pps_.engaged ? now_ > pps_.fedAt + kPpsWatchdogMs
+                          : !pps_.liftSince || now_ > liftDeadline()))
+            ppsExit("buck-off-without-pump", Done);
+        if (ppsRunning()) {
+            attachScheduled_ = true;
+            attachAt_ = now_ + kPpsPollMs;
+        }
+    }
+
+    // pps_poll from PPS_RAMP on. VBUS is the primary pump's ADC.
+    void ppsPoll(const Input &in) {
+        const bool applied = in.want.ppsMv == pps_.setMv && in.want.ppsMa == pps_.setMa;
+        if (!in.want.online || !ppsGauge(in.gauge)) {
+            ppsExit("source-or-battery-unavailable", Done);
+            return;
+        }
+        const int vbus = getVbus(chip_[0]);
+        if (vbus < 0) {
+            ppsExit("pump-adc-io", Done);
+            return;
+        }
+        const int faults = ppsFaults();
+        // Only a pump fault latches, and in the SUPERVOOC latch: the pump path is in question, so neither profile
+        // uses it again in this attachment.
+        if (faults > 0) {
+            protection_ = true;
+            ppsExit("pump-ovp-ocp", Done);
+            return;
+        }
+        // One servo cycle above the ceiling for the 100 mV step down (or the lift's lower request); at the
+        // vendor's 11 V, out at once. Linux leaves unengaged at once too, with 100 mV between its 9.9 V ceiling
+        // and its 10 V VBUS_OVP; here 0.5 V lies between the ceiling and 11 V, and 1.15 V below VBUS_OVP.
+        pps_.highBus = vbus <= pps_.capMv ? 0 : pps_.highBus + 1;
+        if (faults < 0 || vbus >= kPpsVbusSoftMv || pps_.highBus > 1 ||
+            vbus < kPpsCollapseMv) {
+            ppsExit("vbus-outside-limits", Done);
+            return;
+        }
+        const unsigned cell = ppsCellLimit(false);
+        if (!cell) {
+            if (pps_.cellFull) ppsExit("cell-full", Done, true);
+            else ppsExit("battery-limit", Done);
+            return;
+        }
+        if (pps_.ibat > kPpsIbatMaxMa) {
+            if (!pps_.ibatOverSince) {
+                pps_.ibatOverSince = now_ | 1;
+            } else if (now_ >= pps_.ibatOverSince + kPpsIbatOverMs) {
+                ppsExit("battery-overcurrent", Done);
+                return;
+            }
+        } else {
+            pps_.ibatOverSince = 0;
+        }
+        pps_.cellMa = cell;
+        pps_.targetMa = umin(umin(pps_.sourceMa, cell), pps_.pumpLimitMa);
+        if (pps_.setMa > pps_.targetMa && request(int(pps_.setMv), pps_.targetMa)) {
+            ppsExit("request-range", Done);
+            return;
+        }
+        if (state_ == PpsRise) {
+            // Did VBUS leave 5 V in time?
+            if (now_ >= pps_.rampSince + kPpsLiftMs && vbus < kPpsStartMv) ppsExit("vbus-not-rising", Declined);
+            else if (vbus >= kPpsStartMv) state_ = PpsCharge;
+            return;
+        }
+        // The current ramp toward the target, then the pump step.
+        if (applied && pps_.setMa < pps_.targetMa &&
+            request(int(pps_.setMv), ppsNextCurrent(pps_.setMa, pps_.targetMa))) {
+            ppsExit("request-range", Done);
+            return;
+        }
+        const int rc = ppsCpStep(applied);
+        if (rc == kENODATA) ppsExit("cell-taper-complete", Done, true);
+        else if (rc == kETIMEDOUT && exhausted_) ppsExit("entry-exhausted", Declined);
+        else if (rc == kETIMEDOUT) ppsExit("rearm-exhausted", Done);
+        else if (rc) ppsExit(rc == kERANGE ? "pump-range" : "pump-io", Done);
+    }
+
+    // pps_cp_step: engaged, feed, share and servo the request on the pumps' IBUS; not engaged, suspend the buck,
+    // request floor100(2 * vbat) + 450 mV and engage inside [that, that + 200 mV], walking the request toward it.
+    int ppsCpStep(bool applied) {
+        Chip &m = chip_[0];
+        unsigned target = pps_.targetMa;
+        const int cvbus = getVbus(m), cvbat = getVbat(m);
+        int cibus = getIbus(m);
+        if (cvbus < 0 || cvbat < 0 || cibus < 0) return kEIO;
+        if (cvbat >= kCpOvpCeilingMv) return kERANGE;
+        if (cvbat < kPpsVbatMinMv || cvbus < kPpsCollapseMv) return kERANGE;
+        const int diff = cvbus - cvbat * 2;
+
+        if (pps_.engaged) {
+            int slaveMa = 0;
+            const int fed = ppsFeed();
+            if (fed) return fed == kEAGAIN ? ppsRelease(true) : fed;
+            if (!pps_.slaveFailures || now_ >= pps_.slaveRetryAt) {
+                if (ppsShare(cibus, diff, umin(pps_.sourceMa, pps_.cellMa), &slaveMa)) {
+                    // Remove any uncertain enable; retry on the next observation.
+                    ppsShare(cibus, diff, 0, &slaveMa);
+                    slaveMa = 0;
+                    pps_.slaveRetryAt = now_ + kPpsPollMs;
+                    pps_.slaveFailures = umin(pps_.slaveFailures + 1, 6);
+                } else {
+                    pps_.slaveFailures = 0;
+                }
+            }
+            // Until the ADC shows sharing, budget one pump.
+            pps_.pumpLimitMa = umin(kPpsLegMa + unsigned(imin(cibus, slaveMa)), kPpsMaxMa);
+            target = umin(target, pps_.pumpLimitMa);
+            if (pps_.setMa > target && request(int(pps_.setMv), target)) return kERANGE;
+            const int leg = imax(cibus, slaveMa);
+            if (leg > int(kPpsLegMa)) target = umin(target, unsigned(imax(0, cibus + slaveMa - 500)));
+            cibus += slaveMa;
+            // A working converter with measured input ends the failure episode.
+            if (cibus >= kPpsMinIbusMa) pps_.rearms = 0;
+            pps_.fedAt = now_;
+            if (cibus < kPpsMinIbusMa) {
+                if (++pps_.lowCount >= 4) {
+                    if (pps_.curve->steps[pps_.idx].last) return kENODATA;
+                    return ppsRelease(true);
+                }
+            } else {
+                pps_.lowCount = 0;
+            }
+            if (!applied) return 0;
+            int nv = int(pps_.setMv);
+            if (cibus > int(target) + 500 || cvbus > pps_.capMv || leg >= kPpsLegTripMa)
+                nv -= kPpsStepOverMv;
+            else if (cibus > int(target) + kPpsBandMa || pps_.ibat > kPpsIbatMaxMa)
+                nv -= kPpsStepMv;
+            else if (cibus < int(target) - kPpsBandMa && diff < kPpsDiffMaxMv)
+                nv += kPpsStepMv;
+            nv = clampi(nv, cvbat * 2 + 100, pps_.capMv);
+            return nv != int(pps_.setMv) ? request(nv, pps_.setMa) : 0;
+        }
+
+        if (pps_.rearms >= kPpsRearmMax) return kETIMEDOUT;
+        if (pps_.setMa < pps_.targetMa) return 0;
+        const int entry = (cvbat * 2 / 100) * 100 + kPpsEntryMarginMv;
+        if (!pps_.liftSince) {
+            pps_.buckOff = true;
+            pps_.liftSince = now_ | 1;
+            return request(imin(entry, pps_.capMv), pps_.setMa);
+        }
+        // The window runs from, and is judged on, an acknowledged request with the buck acknowledged off.
+        if (applied && pps_.buckAcked) {
+            if (!pps_.windowSince) pps_.windowSince = now_ | 1;
+            const int rc = cvbus < entry || cvbus > entry + 200 ? kEAGAIN : ppsEngage();
+            if (!rc) {
+                pps_.liftSince = pps_.windowSince = 0;
+                pps_.fedAt = now_;
+                pps_.lowCount = 0;
+                pps_.entryFailures = 0;
+                return 0;
+            }
+            if (rc != kEAGAIN) return rc;
+            const int nv = ppsStartVoltage(int(pps_.setMv), cvbus, cvbat);
+            if (nv != int(pps_.setMv) && request(nv, pps_.setMa)) return kERANGE;
+        }
+        if (now_ >= liftDeadline()) {
+            if (++pps_.entryFailures >= kPpsRearmMax) {
+                exhausted_ = true;
+                exhaustedSig_[0] = pps_.minMv;
+                exhaustedSig_[1] = pps_.maxMv;
+                exhaustedSig_[2] = pps_.limitMa;
+            }
+            return ppsRelease(true);
+        }
+        return 0;
+    }
+
+    // pps_start_voltage: the largest stock step no greater than the error to the entry target.
+    int ppsStartVoltage(int mv, int vbus, int vbat) const {
+        const int target = (vbat * 2 / 100) * 100 + kPpsEntryMarginMv;
+        const int error = vbus > target ? vbus - target : target - vbus;
+        const int step = error >= 2000 ? 2000 : error >= 1000 ? 1000 : error >= 500 ? 500 : error >= 200 ? 200 : 100;
+        return clampi(vbus < target ? mv + step : mv - step, vbat * 2 + 100, pps_.capMv);
+    }
+    // pps_next_current: 500/300/100/50 mA by the remaining error.
+    static unsigned ppsNextCurrent(unsigned now, unsigned target) {
+        const unsigned delta = now > target ? now - target : target - now;
+        const unsigned step = delta >= 500 ? 500 : delta >= 300 ? 300 : delta >= 100 ? 100 : 50;
+        if (delta < step) return target;
+        return now > target ? now - step : now + step;
+    }
+
+    // pps_cp_release: the pumps off, the buck back. Nonzero when the pumps could not be stopped.
+    int ppsRelease(bool count) {
+        if (pps_.engaged && ppsDisengage()) return kEIO;
+        pps_.pumpLimitMa = kPpsLegMa;
+        pps_.liftSince = pps_.windowSince = 0;
+        if (count) pps_.rearms++;
+        pps_.buckOff = pps_.buckAcked = false;
+        return 0;
+    }
+
+    // pps_exit for the pump side: the session ends with end; the pumps stop now or after the fence.
+    void ppsExit(const char *why, State end, bool tail = false) {
+        serialEnd(why);
+        attachScheduled_ = false;
+        state_ = end;
+        tail_ = tail;
+        ppsTeardown();
+    }
+    // pps_revert's pump part: both pumps off (the fence included), then the buck back and the ADC hold released.
+    int ppsTeardown() {
+        const int ret = ppsDisengage();
+        if (ret) return ret;
+        pps_.buckOff = pps_.buckAcked = false;
+        pps_.liftSince = pps_.windowSince = 0;
+        // ADC power is diagnostic: a failed disable does not hold the hand-over.
+        if (pps_.held) setAdcEnable(chip_[0], false);
+        pps_.held = false;
+        return 0;
+    }
+
+    // sc8547_pps_disengage.
+    int ppsDisengage() {
+        if (stopping_) {
+            if (fenced()) return kEAGAIN;
+            // No register access since the failed stop.
+            stopping_ = false;
+            pps_.engaged = pps_.slaveEngaged = false;
+            chip_[0].monitorFaults = chip_[1].monitorFaults = false;
+            return 0;
+        }
+        int master = 0;
+        if (pps_.engaged) {
+            pps_.ovpQuiet = true;
+            master = setChgEnable(chip_[0], false);
+        }
+        const int slave = ppsSlaveOff();
+        if (master || slave) {
+            waitForWatchdog();
+            return kEAGAIN;
+        }
+        pps_.engaged = false;
+        return 0;
+    }
+    // sc8547_pps_slave_off.
+    int ppsSlaveOff() {
+        if (!pps_.slaveEngaged) return 0;
+        pps_.ovpQuiet = true;
+        int ret = slaveCpEnable(false);
+        if (!ret) ret = setAdcEnable(chip_[1], false);
+        if (!ret) pps_.slaveEngaged = false;
+        return ret;
+    }
+    // sc8547a_pps_cp_engage: inside the 2:1 window, the shared pump profile, the 5 s watchdog, then CHG_EN.
+    int ppsEngage() {
+        Chip &m = chip_[0];
+        if (slaveEnabled()) return kEBUSY;
+        const int vbus = getVbus(m), vbat = getVbat(m);
+        if (vbus < 0 || vbat < 0) return kEIO;
+        const int diff = vbus - vbat * 2;
+        if (diff < kRestartMarginMv || diff > kRestartMarginCeilMv) return kEAGAIN;
+        int ret = svoocHwSetting();
+        if (!ret) ret = write8(m, sc8547a::kModeWatchdog, kPpsWatchdog);
+        if (!ret) {
+            pps_.engaged = true;   // an enable with a lost acknowledgement may have switched
+            ret = setChgEnable(m, true);
+        }
+        if (ret) ppsDisengage();
+        return ret;
+    }
+    // sc8547a_pps_cp_feed: CHG_EN still set and inside the window, then the watchdog and CHG_EN again. Leaving the
+    // window is EAGAIN; any other drop EIO.
+    int ppsFeed() {
+        Chip &m = chip_[0];
+        uint8_t control = 0;
+        bool window = false;
+        int ret = read8(m, sc8547a::kChgCtrl, &control);
+        if (!ret) {
+            const int vbus = getVbus(m), vbat = getVbat(m);
+            if (vbus < 0 || vbat < 0) {
+                ret = kEIO;
+            } else {
+                const int diff = vbus - vbat * 2;
+                window = diff < kRestartMarginMv || diff > kRestartMarginCeilMv;
+                if (window || !(control & sc8547a::kChgEn)) ret = kEIO;
+            }
+        }
+        if (!ret) ret = write8(m, sc8547a::kModeWatchdog, kPpsWatchdog);
+        if (!ret) ret = setChgEnable(m, true);
+        if (!ret) return 0;
+        if (ppsDisengage()) return kEIO;
+        return window ? kEAGAIN : kEIO;
+    }
+    // sc8547a_pps_share: the secondary opens at 1900 mA of demand and master IBUS with 200 mV of margin, and
+    // closes at 1600 mA; while it runs, it is fed and its IBUS read.
+    int ppsShare(int masterMa, int marginMv, unsigned demandMa, int *slaveMa) {
+        Chip &s = chip_[1];
+        *slaveMa = 0;
+        if (!secondary_ || !pps_.engaged) return 0;
+        if (demandMa <= kPpsShareCloseMa) return ppsSlaveOff();
+        if (!pps_.slaveEngaged) {
+            if (demandMa < kPpsShareOpenMa || masterMa < int(kPpsShareOpenMa) || marginMv < kPpsShareMarginMv)
+                return 0;
+            const int ret = slaveHwSetting();
+            if (ret) return ret;
+            pps_.slaveEngaged = true;   // a failed enable acknowledgement can still have switched
+            return slaveCpEnable(true);
+        }
+        uint8_t control;
+        int ret = read8(s, sc8547a::kChgCtrl, &control);
+        if (ret) return ret;
+        if (!(control & sc8547a::kChgEn)) {
+            ret = ppsSlaveOff();
+            return ret ? ret : kENOLINK;
+        }
+        ret = write8(s, sc8547a::kModeWatchdog, kPpsWatchdog);
+        if (!ret) ret = setAdcEnable(s, true);
+        if (ret) return ret;
+        ret = getIbus(s);
+        if (ret < 0) return ret;
+        *slaveMa = ret;
+        return 0;
+    }
+    // sc8547a_pps_faults. A VBUS_OVP right after a leg was switched off is the load step of that stop (the bus
+    // rises toward the request), not a fault of the source.
+    int ppsFaults() {
+        int flags = takeFaults();
+        if (flags > 0 && pps_.ovpQuiet) flags &= ~kVbusOvpFlag;
+        pps_.ovpQuiet = false;
+        return flags;
+    }
+
+    // pps_cell_limit: the SOC row fixed at the entry, the temperature with hysteresis, the entry refused at the
+    // cell CV, one row on after 2500 ms above it, the current never raised within a table.
+    unsigned ppsCellLimit(bool entering) {
+        using namespace erhaipower::envelope;
+        Pps &p = pps_;
+        const int lastTemp = p.curveTemp;
+        if (entering || !p.curve) {
+            p.curveTemp = p.temp;
+            p.curveSoc = p.soc;
+            p.dir = p.pending = 0;
+            p.samples = 0;
+            p.fullCool = p.fullSw = p.fullHw = p.fullWarm = 0;
+            p.cellFull = false;
+        } else {
+            p.curveTemp = curveTemp(p.curveTemp, p.temp, &p.dir, &p.pending, &p.samples);
+        }
+        const Curve *raw = select(p.curveSoc, p.temp), *curve = select(p.curveSoc, p.curveTemp);
+        if (!raw || !curve || p.vbat < kPpsVbatMinMv ||
+            ((entering || lastTemp != p.curveTemp) && p.vbat >= imin(cellCv(p.temp), cellCv(p.curveTemp))))
+            return 0;
+        const bool newTable = entering || !p.curve || p.curve->steps != curve->steps || lastTemp != p.curveTemp;
+        if (newTable) {
+            p.curve = curve;
+            p.idx = start(curve, p.vbat);
+            p.overSince = 0;
+        } else {
+            const Step &step = curve->steps[p.idx];
+            if (!step.last && p.vbat > step.mv) {
+                if (!p.overSince) {
+                    p.overSince = now_ | 1;
+                } else if (now_ > p.overSince + kPpsCurveStepMs) {
+                    p.idx++;
+                    p.overSince = 0;
+                }
+            } else {
+                p.overSince = 0;
+            }
+        }
+        if (!entering && ppsCellFull()) {
+            p.cellFull = true;
+            return 0;
+        }
+        unsigned limit = curve->steps[p.idx].ma;
+        if (raw->steps != curve->steps) limit = umin(limit, raw->steps[start(raw, p.vbat)].ma);
+        p.curveMa = newTable ? limit : umin(p.curveMa, limit);
+        return p.curveMa;
+    }
+    // pps_cell_full, on the gauge every poll.
+    bool ppsCellFull() {
+        Pps &p = pps_;
+        const bool last = p.curve->steps[p.idx].last;
+        const int temp = p.temp, mv = p.vbat;
+        if (temp < kPpsFullCoolTemp && mv > kPpsFullCoolMv) {
+            if (++p.fullCool >= kPpsFullCounts) return true;
+        } else {
+            p.fullCool = 0;
+        }
+        if (temp >= kPpsFullCoolTemp && temp < kPpsFullOverHighTemp) {
+            if (last && mv > kPpsFullSwMv && ++p.fullSw >= kPpsFullCounts) return true;
+            if (mv > kPpsFullHwMv && ++p.fullHw >= kPpsFullHwCounts) return true;
+        } else {
+            p.fullSw = p.fullHw = 0;
+        }
+        if (erhaipower::envelope::tempRegion(p.curveTemp) == erhaipower::envelope::kTempWarm &&
+            mv > kPpsFullWarmMv) {
+            if (++p.fullWarm >= kPpsFullCounts) return true;
+        } else {
+            p.fullWarm = 0;
+        }
+        return false;
+    }
+
     // ---- connector temperature (sc8547_btb_*) ----
 
     // Clipped table endpoints are open or short circuits.
@@ -1518,6 +2174,8 @@ private:
         const bool changed = allowed != btbAllows() || tripped != btb_.tripped;
         if (!btbAllows() && started_ && (state_ == Identify || state_ == Deliver))
             autoFinish(btb_.tripped ? "connector-hot" : "connector-adc");
+        else if (!btbAllows() && started_ && ppsRunning())
+            ppsExit(btb_.tripped ? "connector-hot" : "connector-adc", Done);
         btb_.due = started + delay;
         if (changed) recheck_ = true;
     }

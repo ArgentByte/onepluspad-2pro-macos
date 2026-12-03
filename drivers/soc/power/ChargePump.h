@@ -29,6 +29,13 @@ struct PumpStatus {
     // tail follows. Failed: this session failed; it may be tried again.
     uint32_t seen = 0;             // PumpWant::sequence of the want the last step() ran with
     bool sourceLost = false;       // the session that gave end its result ended after VBUS had gone (the source's reset)
+    // PPS through the pumps. ready above is the SUPERVOOC readiness; PPS needs
+    // neither the interrupt nor the D+/D- switch.
+    bool ppsReady = false;         // the primary pump is there; without the secondary the session keeps IBUS at 4 A
+    uint16_t ppsWantMv = 0, ppsWantMa = 0;   // the request the servo wants written, 0 before it has one
+    bool exhausted = false;        // entering timed out three times with these source capabilities
+    uint16_t ppsCellMa = 0;        // the cell row's current; the model limits FCC to twice it
+    uint16_t ppsTargetMa = 0;      // the bus current the session aims at; the entry input limit
 };
 // What the model wants from the pump session each tick.
 struct PumpWant {
@@ -37,19 +44,30 @@ struct PumpWant {
     int32_t buckUA = 0;            // USB_CURR_NOW read after that acknowledgement
     bool online = false;           // the model still sees this attachment (reset hold included)
     uint32_t attachment = 0;       // advanced when the model ends an attachment; the session detaches on a change
-    uint32_t sequence = 0;         // advanced on each change of session or attachment: a report answers this want once seen matches it
+    uint32_t sequence = 0;         // advanced on each change of session, attachment, online or kind: a report answers this want once seen matches it
+    enum Kind : uint8_t { Svooc, Pps } kind = Svooc;   // the session the model wants
+    uint16_t ppsMinMv = 0, ppsMaxMv = 0;   // the chosen PPS APDO's voltage range
+    uint16_t ppsLimitMa = 0;       // the source's limit: min(APDO current, USB property 36 when known, 5 A)
+    bool ppsEntered = false;       // every write of the entry sequence was acknowledged
+    uint16_t ppsMv = 0, ppsMa = 0; // the request the firmware acknowledged last
+    bool ppsRefused = false;       // the last request was refused
 };
 
 // Field-wise equality: a change on either side wakes the other side.
 inline bool operator==(const PumpStatus &a, const PumpStatus &b) {
     return a.ready == b.ready && a.responded == b.responded && a.delivering == b.delivering &&
         a.needsBuckOff == b.needsBuckOff && a.buckReady == b.buckReady && a.blocked == b.blocked &&
-        a.faulted == b.faulted && a.end == b.end && a.seen == b.seen && a.sourceLost == b.sourceLost;
+        a.faulted == b.faulted && a.end == b.end && a.seen == b.seen && a.sourceLost == b.sourceLost &&
+        a.ppsReady == b.ppsReady && a.ppsWantMv == b.ppsWantMv && a.ppsWantMa == b.ppsWantMa &&
+        a.exhausted == b.exhausted && a.ppsCellMa == b.ppsCellMa && a.ppsTargetMa == b.ppsTargetMa;
 }
 inline bool operator!=(const PumpStatus &a, const PumpStatus &b) { return !(a == b); }
 inline bool operator==(const PumpWant &a, const PumpWant &b) {
     return a.session == b.session && a.buckSampled == b.buckSampled && a.buckUA == b.buckUA &&
-        a.online == b.online && a.attachment == b.attachment && a.sequence == b.sequence;
+        a.online == b.online && a.attachment == b.attachment && a.sequence == b.sequence &&
+        a.kind == b.kind && a.ppsMinMv == b.ppsMinMv && a.ppsMaxMv == b.ppsMaxMv &&
+        a.ppsLimitMa == b.ppsLimitMa && a.ppsEntered == b.ppsEntered && a.ppsMv == b.ppsMv &&
+        a.ppsMa == b.ppsMa && a.ppsRefused == b.ppsRefused;
 }
 inline bool operator!=(const PumpWant &a, const PumpWant &b) { return !(a == b); }
 }

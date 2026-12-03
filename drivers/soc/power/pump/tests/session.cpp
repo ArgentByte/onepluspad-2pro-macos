@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The SUPERVOOC session against a register model of the two SC8547A and a scripted adapter. Build:
+// The SUPERVOOC session against a register model of the two SC8547A and a scripted adapter, and the PPS session
+// against the same pumps behind a PPS source. Build:
 // c++ -std=c++17 -fsanitize=address,undefined -I.. -I../.. session.cpp
 // Expected values come from drivers/power/supply/sc8547a.c at yzddmr6/linux-sm8750@923afcd8b90b; "L1234" is a
 // line there. The adapter encodes its frames and decodes the replies from the protocol definition, not from the
@@ -7,6 +8,7 @@
 #include "PumpSession.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <functional>
 #include <vector>
@@ -645,6 +647,400 @@ void fence() {
     assert(sim.log[quiet].t == offAt && sim.in.want.session);
     assert(sim.out.status.end == PumpStatus::Failed && !sim.routed && !sim.pump[0].on());
 }
+
+// ---- PPS ----
+// "P1234" is a line of drivers/power/supply/erhai_pps.c at the same commit. The source is a PPS supply with a
+// cable and the 2:1 pumps; the charge model writes every request the session publishes and acknowledges it on its
+// next run, and acknowledges the buck suspension the same way (Sim::stepNow).
+struct Source {
+    bool on = false;              // the model's entry sequence moved the source to its PPS output
+    int stuckMv = 0;              // the output ignores the request
+    int cableMohm = 100, pumpMohm = 120;   // the loop: the cable and one pump's input
+    int acceptMa = 0;             // the most the cell takes through the pumps, 0 no limit
+};
+
+struct Bench {
+    Sim sim;
+    Source src;
+    std::vector<std::pair<unsigned, unsigned>> requests;   // every request the firmware acknowledged
+    bool holdAck = false, holdBuck = false;                // the model has not answered yet
+
+    explicit Bench(bool secondary = true) {
+        if (!secondary) {
+            sim.pump[1].r[0x36] = 0;
+            assert(!sim.s.probe(true, true));
+            sim.log.clear();
+        }
+    }
+    // The bus for the request the firmware holds: unloaded, the source's output; with the pumps on, the loop
+    // current, limited at the requested current (then the source's voltage folds back).
+    void settle() {
+        Pump &m = sim.pump[0], &s = sim.pump[1];
+        const int legs = m.on() + s.on();
+        const int vsrc = !src.on ? 5000 : src.stuckMv ? src.stuckMv : sim.in.want.ppsMv;
+        int ma = 0, vbus = vsrc;
+        if (legs) {
+            const int rpump = src.pumpMohm / legs, vbat2 = 2 * m.vbatMv;
+            ma = (vsrc - vbat2) * 1000 / (src.cableMohm + rpump);
+            if (ma < 0) ma = 0;
+            if (src.acceptMa && ma > src.acceptMa) ma = src.acceptMa;
+            vbus = vsrc - ma * src.cableMohm / 1000;
+            if (src.on && !src.stuckMv && ma > sim.in.want.ppsMa) {
+                ma = sim.in.want.ppsMa;
+                vbus = vbat2 + ma * rpump / 1000;
+            }
+        }
+        m.vbusMv = s.vbusMv = vbus;
+        m.ibusMa = legs == 2 ? ma / 2 : ma;
+        s.ibusMa = ma / 2;
+    }
+    void step() {
+        settle();
+        sim.stepNow();
+        if (holdBuck) sim.in.want.buckSampled = false;
+        const PumpStatus &st = sim.out.status;
+        if (!holdAck && st.ppsWantMv && (st.ppsWantMv != sim.in.want.ppsMv || st.ppsWantMa != sim.in.want.ppsMa)) {
+            requests.push_back({st.ppsWantMv, st.ppsWantMa});
+            sim.in.want.ppsMv = st.ppsWantMv;
+            sim.in.want.ppsMa = st.ppsWantMa;
+        }
+    }
+    void run(uint64_t ms) {
+        const uint64_t end = sim.now + ms;
+        while (sim.nextStep <= end) {
+            sim.now = sim.nextStep > sim.now ? sim.nextStep : sim.now;
+            step();
+        }
+        if (sim.now < end) sim.now = end;
+    }
+    // The model opens a PPS session for the chosen APDO, then reports its entry sequence done.
+    void open(uint16_t limitMa, uint16_t maxMv = 11000) {
+        PumpWant &w = sim.in.want;
+        w.kind = PumpWant::Pps;
+        w.ppsMinMv = 3300;
+        w.ppsMaxMv = maxMv;
+        w.ppsLimitMa = limitMa;
+        w.session = true;
+        step();
+        w.ppsEntered = true;
+        src.on = true;
+        step();
+    }
+    void reopen() {
+        sim.in.want.session = false;
+        step();
+        sim.in.want.session = true;
+        step();
+    }
+    int total() const {
+        return (sim.pump[0].on() ? sim.pump[0].ibusMa : 0) + (sim.pump[1].on() ? sim.pump[1].ibusMa : 0);
+    }
+    bool chip1() const {
+        for (const Access &a : sim.log)
+            if (a.chip == 1) return true;
+        return false;
+    }
+};
+
+// 14. Entry to the 2:1 delivery (P1063-1353, P855-1028, L1147-1193, L1491-1532): the first request 8.4 V at
+// 1 A, the current ramp 500 mA a poll to the one-pump target 4 A, then the buck off and floor100(2 * vbat) + 450 mV;
+// the primary engages inside the window with the 11.65 V VBUS_OVP and the 5 s watchdog, the secondary opens at 1.9 A
+// of measured IBUS. D+/D-, the VOOC PHY and the interrupt are not used. The session engages only after the model
+// acknowledged the buck suspension, and moves the request only from an acknowledged one.
+void ppsEntry() {
+    Bench b;
+    b.holdBuck = true;
+    b.open(5000);
+    const PumpStatus &st = b.sim.out.status;
+    assert(st.ppsReady && st.end == PumpStatus::Running && !st.delivering && !st.needsBuckOff);
+    assert(b.sim.find(0, 0, 0x11, [](uint16_t v) { return v == 0x80; }) != SIZE_MAX);   // the ADC hold
+    // The model's entry input limit and FCC: the one-pump target and the cell row (little_cool_high_soc20).
+    assert(st.ppsTargetMa == 4000 && st.ppsCellMa == 6100 && b.sim.s.adapterWatts() == 55);
+    while (!st.needsBuckOff) b.run(100);
+    b.run(1400);
+    assert(!b.sim.pump[0].on() && !st.buckReady);
+    b.holdBuck = false;
+    for (int i = 0; i < 6 && !b.sim.pump[0].on(); i++) b.run(100);
+    const std::vector<std::pair<unsigned, unsigned>> entry = {
+        {8400, 1000}, {8400, 1500}, {8400, 2000}, {8400, 2500}, {8400, 3000}, {8400, 3500}, {8250, 4000}};
+    assert(b.requests == entry);
+    assert(st.delivering && st.needsBuckOff && st.buckReady);
+    const size_t ovp = b.sim.find(0, 0, 0x04, [](uint16_t v) { return v == 0x71; });
+    const size_t wdt = b.sim.find(ovp, 0, 0x09, [](uint16_t v) { return v == 0x14; });
+    const size_t en = b.sim.find(wdt, 0, 0x07, chgOn);
+    assert(ovp != SIZE_MAX && wdt != SIZE_MAX && en != SIZE_MAX);
+    assert(!b.sim.log[en - 1].write && b.sim.log[en - 1].reg == 0x0f);   // REG0F drained right before CHG_EN
+    while (!b.sim.pump[1].on()) b.run(100);
+    b.holdAck = true;
+    b.run(2000);
+    assert(abs(int(st.ppsWantMv) - int(b.sim.in.want.ppsMv)) <= 100 && st.ppsWantMa - b.sim.in.want.ppsMa <= 500);
+    b.holdAck = false;
+    const size_t sovp = b.sim.find(0, 1, 0x04, [](uint16_t v) { return v == 0x71; });
+    const size_t swdt = b.sim.find(sovp, 1, 0x09, [](uint16_t v) { return v == 0x14; });
+    assert(sovp != SIZE_MAX && swdt != SIZE_MAX);
+    assert(b.sim.find(swdt, 1, 0x07, [](uint16_t v) { return v == 0x81; }) != SIZE_MAX);
+    assert(b.sim.routes(true) == 0 && b.sim.routes(false) == 0);
+    assert(b.sim.find(0, 0, 0x2b, [](uint16_t) { return true; }) == SIZE_MAX);
+    b.run(20000);
+    assert(st.end == PumpStatus::Running && b.sim.pump[0].on() && b.sim.pump[1].on());
+    // Both pumps fed every poll (L1201-1242, L1520-1531): no gap of 5 s in either watchdog.
+    for (int chip = 0; chip < 2; chip++) {
+        uint64_t last = 0;
+        for (const Access &a : b.sim.log)
+            if (a.write && a.chip == chip && a.reg == 0x09 && a.value == 0x14) {
+                assert(!last || a.t - last <= 500);
+                last = a.t;
+            }
+        assert(b.sim.now - last <= 500);
+    }
+    printf("  entry: 7 requests to 8250 mV, engage 0x71/0x14/REG0F/CHG_EN, secondary 0x81, %d mA\n", b.total());
+}
+
+// 15. 3 A and 5 A sources: the target is min(source, cell row, pumps) (P1131-1133, P938-943); the source's current
+// limit holds the bus at the target.
+void ppsSources() {
+    for (uint16_t limit : {uint16_t(3000), uint16_t(5000)}) {
+        Bench b;
+        b.open(limit);
+        b.run(30000);
+        const int total = b.total();
+        assert(b.sim.out.status.end == PumpStatus::Running && b.sim.pump[1].on());
+        assert(total >= limit - 100 && total <= limit);
+        printf("  %u mA source: %d mA through both pumps at %u mV\n", limit, total, b.sim.in.want.ppsMv);
+    }
+}
+
+// 16. Without the secondary (its device id wrong): no SUPERVOOC, PPS on the primary at 4 A (P938-943), and the
+// secondary never touched again.
+void ppsSingle() {
+    Bench b(false);
+    b.open(5000);
+    assert(!b.sim.out.status.ready && b.sim.out.status.ppsReady);
+    b.run(30000);
+    const int total = b.total();
+    assert(b.sim.out.status.end == PumpStatus::Running && b.sim.pump[0].on() && !b.sim.pump[1].on());
+    assert(total >= 3900 && total <= 4000 && !b.chip1());
+    printf("  single pump: %d mA, no secondary access\n", total);
+}
+
+// 17. A source that stays at 5 V: Declined 2 s after the entry sequence (P1259-1278), nothing engaged, the ADC hold
+// released.
+void ppsRise() {
+    Bench b;
+    b.open(5000);
+    b.src.on = false;
+    const uint64_t entered = b.sim.now;
+    b.run(1999);
+    assert(b.sim.out.status.end == PumpStatus::Running);
+    b.run(1);
+    const PumpStatus &st = b.sim.out.status;
+    assert(st.end == PumpStatus::Declined && !strcmp(b.sim.s.lastExit, "vbus-not-rising"));
+    assert(!st.faulted && !st.needsBuckOff && !st.exhausted && b.sim.now == entered + 2000);
+    assert(b.sim.find(0, 0, 0x07, chgOn) == SIZE_MAX && b.sim.pump[0].r[0x11] == 0);
+    printf("  rise: Declined at +%llu ms\n", (unsigned long long)(b.sim.now - entered));
+}
+
+// 18. A bus the walk cannot bring into the window: three entry timeouts of 2 s (P997-1010) mark the source
+// exhausted and end the session Declined (P1003-1005, P960-961); each timeout gives the buck back. Another grant
+// for the same APDO clears it (P1513-1532).
+void ppsExhausted() {
+    Bench b;
+    b.src.stuckMv = 9000;
+    b.open(5000);
+    unsigned buckOffs = 0;
+    bool off = false;
+    while (b.sim.out.status.end == PumpStatus::Running) {
+        b.run(100);
+        if (b.sim.out.status.needsBuckOff && !off) buckOffs++;
+        off = b.sim.out.status.needsBuckOff;
+    }
+    const PumpStatus &st = b.sim.out.status;
+    assert(st.end == PumpStatus::Declined && st.exhausted && !st.needsBuckOff && buckOffs == 3);
+    assert(!strcmp(b.sim.s.lastExit, "entry-exhausted") && b.sim.find(0, 0, 0x07, chgOn) == SIZE_MAX);
+    b.sim.in.want.session = false;
+    b.step();
+    assert(b.sim.out.status.exhausted);
+    b.sim.in.want.ppsLimitMa = 3000;
+    b.step();
+    assert(!b.sim.out.status.exhausted);
+    printf("  exhausted: 3 entry timeouts, Declined, cleared by a new grant\n");
+}
+
+// 18b. The buck suspension acknowledged late (the model's write and the refresh after it): the 2 s entry window
+// runs from the acknowledgement, so a lift acknowledged 4 s after its request still engages; one never acknowledged
+// gives the buck back at the first poll 7 s after its request.
+void ppsSlowAck() {
+    Bench b;
+    b.holdBuck = true;
+    b.open(5000);
+    const PumpStatus &st = b.sim.out.status;
+    while (!st.needsBuckOff) b.run(100);
+    b.run(4000);
+    assert(!b.sim.pump[0].on() && st.needsBuckOff && st.end == PumpStatus::Running);
+    b.holdBuck = false;
+    for (int i = 0; i < 6 && !b.sim.pump[0].on(); i++) b.run(100);
+    assert(b.sim.pump[0].on() && st.delivering);
+    Bench n;
+    n.holdBuck = true;
+    n.open(5000);
+    while (!n.sim.out.status.needsBuckOff) n.run(100);
+    const uint64_t lift = n.sim.now;
+    while (n.sim.out.status.needsBuckOff) n.run(100);
+    const uint64_t held = n.sim.now - lift;
+    assert(held >= 7000 && held <= 7000 + 600 && !n.sim.pump[0].on());   // judged at the next 500 ms poll
+    printf("  slow acknowledgement: engaged after 4 s; unacknowledged, the buck back after %llu ms\n",
+           (unsigned long long)held);
+}
+
+// 19. The servo at the ceiling: at 4.2 V a 370 mOhm cable needs more than the ceiling for 5 A, so the request stays
+// at min(APDO maximum, 10.5 V) and the pumps carry what that gives (P978-981).
+void ppsCeiling() {
+    for (uint16_t apdo : {uint16_t(11000), uint16_t(9900)}) {
+        Bench b;
+        b.sim.in.gauge.mv = 4200;
+        b.sim.pump[0].vbatMv = b.sim.pump[1].vbatMv = 4200;
+        b.src.cableMohm = 370;
+        b.src.pumpMohm = 140;
+        b.open(5000, apdo);
+        b.run(60000);
+        const unsigned cap = apdo < 10500 ? apdo : 10500;
+        unsigned highest = 0;
+        for (const auto &r : b.requests) highest = r.first > highest ? r.first : highest;
+        assert(b.sim.out.status.end == PumpStatus::Running && b.sim.in.want.ppsMv == cap && highest == cap);
+        printf("  ceiling: APDO %u mV, request %u mV, %d mA\n", apdo, b.sim.in.want.ppsMv, b.total());
+    }
+}
+
+// 20. A pump-side fault latches (P1085-1089): VBUS_OVP with the primary's stop unanswered waits out the 5 s
+// watchdog (L1244-1254) with no access, then the session is Failed and faulted, and refused until detached().
+void ppsOvp() {
+    Bench b;
+    b.open(5000);
+    b.run(20000);
+    b.sim.failChip = 0;
+    b.sim.failReg = 0x07;
+    b.sim.pump[0].r[0x0f] = 0x10;
+    while (!b.sim.out.status.faulted) b.run(100);
+    const uint64_t failed = b.sim.log.back().t;
+    assert(b.sim.out.status.end == PumpStatus::Running && !strcmp(b.sim.s.lastExit, "pump-ovp-ocp"));
+    b.sim.failChip = -2;
+    while (b.sim.out.status.end == PumpStatus::Running) b.run(1);
+    for (const Access &a : b.sim.log) assert(a.t <= failed || a.t >= failed + 5001);
+    assert(b.sim.out.status.end == PumpStatus::Failed && b.sim.out.status.faulted && b.sim.now == failed + 5001);
+    assert(!b.sim.out.status.needsBuckOff && !b.sim.pump[1].on());
+    b.reopen();
+    assert(b.sim.out.status.end == PumpStatus::Failed && b.sim.out.status.faulted);
+    assert(b.sim.s.detached() == 0);
+    b.step();
+    b.reopen();
+    assert(b.sim.out.status.end == PumpStatus::Running && !b.sim.out.status.faulted);
+    printf("  pump OVP: latched, fence %llu ms\n", (unsigned long long)(b.sim.now - failed));
+}
+
+// 21. VBUS_OVP in the first fault read after a leg was switched off is the load step of that stop: not latched.
+// The next one is. The cell row 2 A -> 1.5 A (P570-583) closes the secondary at 1.6 A of demand (L1502-1503).
+void ppsOvpOnStop() {
+    Bench b;
+    b.sim.in.gauge = {true, 95, 250, 4500, 500, 0};
+    b.sim.pump[0].vbatMv = b.sim.pump[1].vbatMv = 4500;
+    b.open(5000);
+    while (!b.sim.pump[1].on()) b.run(100);
+    b.sim.in.gauge.mv = 4538;
+    while (b.sim.pump[1].on()) b.run(100);
+    b.sim.pump[0].r[0x0f] = 0x10;
+    b.run(600);
+    assert(b.sim.out.status.end == PumpStatus::Running && !b.sim.out.status.faulted && b.sim.pump[0].on());
+    b.sim.pump[0].r[0x0f] = 0x10;
+    b.run(600);
+    assert(b.sim.out.status.end == PumpStatus::Failed && b.sim.out.status.faulted);
+    printf("  OVP after the secondary's stop: not latched; the next one latched\n");
+}
+
+// 22. The source collapses under load (P1099-1103): Failed, not latched, the pumps off and the buck back.
+void ppsCollapse() {
+    Bench b;
+    b.open(5000);
+    b.run(20000);
+    b.src.stuckMv = 3500;
+    b.run(600);
+    const PumpStatus &st = b.sim.out.status;
+    assert(st.end == PumpStatus::Failed && !st.faulted && !st.needsBuckOff);
+    assert(!strcmp(b.sim.s.lastExit, "vbus-outside-limits") && !b.sim.pump[0].on() && !b.sim.pump[1].on());
+    b.src.stuckMv = 0;
+    b.reopen();
+    assert(b.sim.out.status.end == PumpStatus::Running);
+    printf("  collapse: Failed, not latched, reopened\n");
+}
+
+// 23. Full above 4540 mV three times in a row at 12-51 C (P497-529), and the taper: under 300 mA for four polls on
+// the last row (P951-957): both Tail, the pumps off.
+void ppsFull() {
+    Bench b;
+    b.open(5000);
+    b.run(20000);
+    b.sim.in.gauge.mv = 4545;
+    b.run(1600);
+    assert(b.sim.out.status.end == PumpStatus::Tail && !strcmp(b.sim.s.lastExit, "cell-full"));
+    assert(!b.sim.pump[0].on() && !b.sim.pump[1].on() && !b.sim.out.status.needsBuckOff);
+
+    Bench t;
+    t.sim.in.gauge = {true, 70, 450, 4000, 200, 0};   // warm_soc75: one last row of 1 A
+    t.sim.pump[0].vbatMv = t.sim.pump[1].vbatMv = 4000;
+    t.src.acceptMa = 200;
+    t.open(5000);
+    while (!t.sim.pump[0].on()) t.run(100);
+    const uint64_t engaged = t.sim.now;
+    while (t.sim.out.status.end == PumpStatus::Running) t.run(100);
+    assert(t.sim.out.status.end == PumpStatus::Tail && !strcmp(t.sim.s.lastExit, "cell-taper-complete"));
+    assert(!t.sim.pump[0].on() && t.sim.now - engaged <= 2100);
+    printf("  full: Tail cell-full; taper: Tail after %llu ms under 300 mA\n",
+           (unsigned long long)(t.sim.now - engaged));
+}
+
+// 24. irq() runs the frame exchange and the pump registers only (L2101-2160 for the frames): an adapter's bad
+// connection report stops the pumps in irq() and leaves the PHY reset and D+/D- to the step() it asks for; a feed
+// failure during a blocking gauge read leaves the whole re-arm to it. No frame is handled in between. The rated
+// watts of the adapter come from its model id.
+void irqDefers() {
+    Sim sim;
+    sim.deliver();
+    assert(sim.s.adapterWatts() == 67);
+    size_t mark = sim.log.size();
+    sim.pump[0].r[0x2e] = svooc(9);   // TELL_USB_BAD
+    sim.pump[0].r[0x2f] = 0x02;
+    assert(sim.s.irq(sim.now));
+    assert(!sim.pump[0].on() && !sim.pump[1].on() && sim.routed && sim.routes(false) == 0);
+    assert(sim.find(mark, 0, 0x2b, zero) == SIZE_MAX);
+    mark = sim.log.size();
+    sim.pump[0].r[0x2e] = svooc(GetBattVol);
+    sim.pump[0].r[0x2f] = 0x02;
+    assert(sim.s.irq(sim.now) && sim.find(mark, 0, 0x2c, [](uint16_t) { return true; }) == SIZE_MAX);
+    sim.stepNow();
+    assert(!sim.routed && sim.find(mark, 0, 0x2b, zero) != SIZE_MAX);
+    assert(sim.out.status.end == PumpStatus::Failed && !strcmp(sim.s.lastExit, "adapter-reported-bad-connection"));
+
+    // The step thread blocks in a gauge read; frames every 50 ms keep the pumps fed until a feed fails.
+    Sim feed;
+    feed.deliver();
+    feed.s.gaugeBusy(true);
+    feed.failChip = 0;
+    feed.failReg = 0x09;
+    mark = feed.log.size();
+    bool asked = false;
+    for (int i = 0; i < 10 && !asked; i++) {
+        feed.now += 50;
+        feed.pump[0].r[0x2e] = svooc(GetBattVol);
+        feed.pump[0].r[0x2f] = 0x02;
+        asked = feed.s.irq(feed.now);
+    }
+    assert(asked && feed.routes(true) == 1 && feed.find(mark, 0, 0x2b, zero) == SIZE_MAX);
+    feed.failChip = -2;
+    feed.s.gaugeBusy(false);
+    feed.stepNow();
+    assert(feed.routes(true) == 2 && !strcmp(feed.s.lastRetry, "watchdog-feed-io") && feed.s.rehandshakes == 1);
+    assert(feed.out.status.end == PumpStatus::Running && !feed.pump[0].on());
+    printf("  irq: bad connection and feed failure finished in the next step\n");
+}
 }  // namespace
 
 int main() {
@@ -661,5 +1057,17 @@ int main() {
     staleGauge();
     config();
     fence();
-    puts("pump session: 13 scenarios ok");
+    ppsEntry();
+    ppsSources();
+    ppsSingle();
+    ppsRise();
+    ppsExhausted();
+    ppsSlowAck();
+    ppsCeiling();
+    ppsOvp();
+    ppsOvpOnStop();
+    ppsCollapse();
+    ppsFull();
+    irqDefers();
+    puts("pump session: 25 scenarios ok");
 }

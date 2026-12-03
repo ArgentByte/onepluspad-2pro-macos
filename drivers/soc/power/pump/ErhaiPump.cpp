@@ -241,7 +241,7 @@ int scaled(const sc8547a::Adc &a, const uint8_t d[2])
 
 // What PumpSession publishes; compared as a whole, so it is built from zero every time.
 struct Telemetry {
-    bool ready, held, irqLive;
+    bool ready, ppsReady, held, irqLive;
     uint8_t end;
     bool responded, delivering, needsBuckOff, buckReady, blocked, faulted;
     const char *lastExit, *lastRetry;
@@ -265,6 +265,7 @@ class ErhaiPump : public IOService {
     volatile uint32_t *word = nullptr;   // the thread's wake-up word: the pin's while it has one
     Session *session = nullptr;
     bool ready = false, irqAttached = false, switchPresent = false, held = false;
+    bool usable = false;         // a session of either kind can open: SUPERVOOC (ready) or PPS (the primary pump)
     PumpStatus status{};
     uint32_t attachment = 0;     // of the last step()
     uint64_t random = 0;
@@ -479,8 +480,11 @@ void ErhaiPump::setUp()
     if (pumpsMapped) {
         session = new Session(hardware(), kSessionConfig);
         ready = session && session->probe(irqAttached, switchPresent);
+        // The first report says whether the primary pump answered: a PPS session needs nothing else.
+        if (session) status = session->step(Input{}).status;
     }
-    // A session needs the interrupt; without one the line stays latched-not-enabled.
+    usable = ready || status.ppsReady;
+    // Only a SUPERVOOC session needs the interrupt; without one the line stays latched-not-enabled.
     if (ready) {
         irqPin.clear();
         irqPin.arm();
@@ -497,8 +501,10 @@ void ErhaiPump::setUp()
     probe.put("switch", sw);
     probe.put("irq", irq);
     probe.flag("ready", ready);
+    probe.flag("ppsReady", status.ppsReady);
     probe.publish(this, "PumpProbe");
-    IOLog("ErhaiPump: %s (pumps %s, interrupt %s, switch %s)\n", ready ? "ready" : "not ready",
+    IOLog("ErhaiPump: %s (pumps %s, interrupt %s, switch %s)\n",
+          ready ? "ready" : status.ppsReady ? "ready for PPS only" : "not ready",
           pumpsMapped ? (session ? "probed" : "no memory") : "unmapped", irqAttached ? "attached" : "none",
           switchPresent ? "present" : "absent");
 }
@@ -535,7 +541,7 @@ void ErhaiPump::sleepRequest(uint64_t now, uint64_t &retryAt)
         return;
     }
     if (retryAt && now < retryAt) return;
-    const int ret = ready && status.end == PumpStatus::Running ? session->suspend() : 0;
+    const int ret = usable && status.end == PumpStatus::Running ? session->suspend() : 0;
     if (ret && message == kIOMessageSystemWillSleep && !retryAt) {
         retryAt = now + kSleepRetryMs;
         return;
@@ -609,6 +615,7 @@ void ErhaiPump::publishTelemetry(const Telemetry &t)
 {
     Props p;
     p.flag("Ready", t.ready);
+    p.flag("PpsReady", t.ppsReady);
     p.flag("SleepHeld", t.held);
     p.flag("InterruptLive", t.irqLive);
     p.num("End", t.end);   // PumpStatus::End: 0 running, 1 idle, 2 declined, 3 tail, 4 failed
@@ -653,6 +660,7 @@ void ErhaiPump::telemetry(uint64_t now)
     Telemetry t;
     bzero(&t, sizeof t);
     t.ready = status.ready;
+    t.ppsReady = status.ppsReady;
     t.held = held;
     t.irqLive = irqPin.live();
     t.end = status.end;
@@ -695,10 +703,11 @@ void ErhaiPump::telemetry(uint64_t now)
     published = t;
     publishedAt = now;
     publishPending = false;
-    // The adapter details while the pump holds the input. The session does not report the adapter's rating, so the
-    // adapter power is VBUS x IBUS.
+    // The adapter details while the pump holds the input: the rating of a SUPERVOOC model or of the PPS source
+    // (its APDO's highest voltage times the source limit); unknown, the adapter power is VBUS x IBUS.
     const PumpPower power = {status.delivering && vbusMv > 0 ? uint32_t(vbusMv) : 0,
-                             status.delivering && ibus[0] + ibus[1] > 0 ? uint32_t(ibus[0] + ibus[1]) : 0, 0};
+                             status.delivering && ibus[0] + ibus[1] > 0 ? uint32_t(ibus[0] + ibus[1]) : 0,
+                             status.delivering && session ? session->adapterWatts() : 0};
     erhai_power_pump_power(&power);
 }
 
@@ -735,7 +744,7 @@ void ErhaiPump::run()
         }
         sleepRequest(uptimeMs(), sleepRetryAt);
         erhai_power_pump_sync(&status, false, &feed);
-        if (ready && !held && (stepDue || (nextAt && mach_absolute_time() >= nextAt))) {
+        if (usable && !held && (stepDue || (nextAt && mach_absolute_time() >= nextAt))) {
             Input in;
             in.want = feed.want;
             in.gauge = {feed.gaugeKnown, feed.soc, feed.temp, feed.mv, feed.ma, feed.gaugeAgeMs};
@@ -753,7 +762,7 @@ void ErhaiPump::run()
             erhai_power_pump_sync(&status, out.recheck, &feed);
         }
         telemetry(uptimeMs());
-        if (ready && !held && stepDue) continue;
+        if (usable && !held && stepDue) continue;
         uint64_t deadline = held ? 0 : nextAt;
         const uint64_t nowAbs = mach_absolute_time(), nowMs = uptimeMs();
         auto sooner = [&](uint64_t atMs) {
@@ -781,7 +790,7 @@ void ErhaiPump::run()
 // model loses the pump, and the lines go back as found.
 void ErhaiPump::tearDown()
 {
-    if (ready) {
+    if (usable) {
         Input in;
         in.want.attachment = attachment + 1;
         for (unsigned i = 0; i < 4; ++i) {
