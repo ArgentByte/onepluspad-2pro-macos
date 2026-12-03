@@ -82,7 +82,7 @@ def build(output, inputs, recipe, size):
     # fetch-inputs records verified digests. Keep that mutable state beside the output.
     fetch_lock = work / 'apple.lock.toml'
     shutil.copyfile(source_lock, fetch_lock)
-    images = {}
+    images, digests = {}, []
     for m in lock['member']:
         if m['source'] != version or m['component'] not in COMPONENTS:
             continue
@@ -108,6 +108,7 @@ def build(output, inputs, recipe, size):
                     raise ValueError(f'Wrong {name} digest; supply the pinned input at {local}')
             stamp.write_text(seen)
         images[m['component']] = path
+        digests.append(want)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
     for name in ('apfsprogs', 'linux-apfs-rw'):
@@ -136,9 +137,14 @@ def build(output, inputs, recipe, size):
         if volume == 'Data':
             command += ['--size-mib', str(mib)]
         subprocess.run(command, check=True, env=env)
-    if not (work / 'apple.trustcache').is_file():
+    # The Apple trust cache is cut from the pinned members: a new pin makes it again.
+    stamp = work / 'apple.trustcache.sha256'
+    key = hashlib.sha256('\0'.join([version, *sorted(digests)]).encode()).hexdigest() + '\n'
+    if not (work / 'apple.trustcache').is_file() or not stamp.is_file() or stamp.read_text() != key:
+        (work / 'apple.trustcache').unlink(missing_ok=True)
         subprocess.run([sys.executable, IMAGE / 'apple_trust.py', cache, work / 'apple.trustcache'],
                        check=True, env=env)
+        stamp.write_text(key)
     print(f'{work / "root.img"}\n{work / "scratch-data.img"}\n{work / "apple.trustcache"}')
     if (work / 'scratch-project.img').is_file():
         print(work / 'scratch-project.img')
