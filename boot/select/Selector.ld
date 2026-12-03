@@ -8,6 +8,5 @@ SECTIONS {
     .data : ALIGN(16) { *(.data*) }
     .bss (NOLOAD) : ALIGN(16) { *(.bss*) *(COMMON) }
     .stack (NOLOAD) : ALIGN(16) { . += 8192; __stack_end = .; }
-    __mac_entry = ALIGN(SELECTOR_IMAGE_OFFSET + ., 0x200000) - SELECTOR_IMAGE_OFFSET;
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }
