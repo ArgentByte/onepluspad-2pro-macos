@@ -26,8 +26,8 @@ The repository holds XNU patches, kernel extensions, board UEFI, boot tooling an
 
 ## Before you hand the change back
 
-1. Run the hard checks of "Before you submit" in CONTRIBUTING and fix every failure.
-2. Run the adversarial self-review in a fresh session with [.github/review-prompt.md](.github/review-prompt.md); revise until ACCEPT, or record why an objection stands.
+1. Run `tools/pr-check --pr-body <description file>` and fix every FAIL, rewriting the commits, until none is left; make sure each commit builds.
+2. Give the whole output of `tools/pr-check --review --pr-body <description file>` to a fresh session; revise until ACCEPT, or record why an objection stands.
 3. Write the pull request description from the template, naming the AI tools and models used.
 
 ## Never

@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Check a branch against CONTRIBUTING.en.md before a pull request.
+
+  tools/pr-check [--base REF] [--pr-body FILE] [--no-tests]
+  tools/pr-check --review [--base REF] [--pr-body FILE]
+
+The first form checks the commits in merge-base(BASE, HEAD)..HEAD (BASE: upstream/main if it exists, else
+origin/main). A "FAIL <gate> <where>: <what is wrong>; <what to do>" line is a rule broken in a way that always has
+one mechanical fix, and any FAIL makes the exit status 1; a "CHECK <gate> <where>: <observation>" line is a pattern
+that may or may not be a defect, does not affect the exit status, and goes to the review instead. Fix every FAIL,
+rewrite the commits and run it again until none is left; NOTE lines name host tests skipped for missing inputs
+(the "needs" of tests/host-tests.toml, whose entries run per commit in a temporary worktree).
+
+The second form prints the prompt of the adversarial self-review: the rules of CONTRIBUTING.en.md, the prompt of
+.github/review-prompt.md, the pull request description, the CHECK lines, the commits and the diff. Give its whole
+output to a model in a new session with no other context, and address every objection before you open the pull
+request. The rule files are read from BASE, so a branch cannot change the rules it is checked against.
+"""
+import argparse
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+GATES = ('merge', 'message', 'hygiene', 'dead', 'template', 'tests', 'source', 'history', 'pins', 'board', 'size')
+LEVELS = ('FAIL', 'NOTE', 'CHECK')
+CODE = {'.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm', '.py', '.sh', '.S', '.swift'}
+HASH_COMMENT = {'.py', '.sh'}
+REVIEW_SECTIONS = ('What the maintainer expects', 'Design principles', 'Prohibited')
+TEST_DIRS = {'tests', 'Test', 'test'}
+
+SUBJECT = re.compile(r'[a-z][a-z0-9_.+-]*(?:(?:/|, )[a-z][a-z0-9_.+-]*)*: \S')
+BAD_SUBJECT = re.compile(r'\bwip\b|\bfixup!|\bsquash!|address(?:ed|es|ing)? (?:the )?review|review comments|'
+                         r'fix(?:ed|es)? typo|\boops\b', re.I)
+TRAILER = re.compile(r'^[A-Za-z][A-Za-z0-9-]*: \S')
+# The patterns below are spelled so that this file's own lines do not match them.
+SLEEP_CALL = re.compile(r'\b(?:IOSleep\w*|IODelay|IOPause|usleep|nanosleep|t?msleep\w*|[unm]delay|delay|delay_for_interval'
+                        r'|sleep|sleep_for|sleep_until|assert_wait_deadline\w*|assert_wait_timeout\w*|clock_delay_until)'
+                        r'\s*[(]')
+WAIT_NAME = re.compile(r'(?i:timeout|retry|retries|delay|sleep|poll|backoff|deadline|wait)|[a-z0-9_](?:Ms|Us|Ns)$|'
+                       r'_(?:ms|us|ns|MS|US|NS)$')
+NUMBER = r"(?:0[xX][0-9a-fA-F]+|\d[\d']*(?:\.\d+)?(?:[eE][-+]?\d+)?)[uUlLfF]*\b"
+LITERAL = re.compile(r'(?<![\w.])' + NUMBER)
+ZERO = re.compile(r"(?:0[xX]0+|[0']+(?:\.0*)?(?:[eE][-+]?\d+)?)[uUlLfF]*")
+ASSIGN = re.compile(r'#\s*define\s+(\w+)\s+[(]?\s*-?(' + NUMBER + r')|\b([A-Za-z_]\w*)\s*(?::\s*[\w:.\[\]]+\s*)?'
+                    r'(?:(?<![=!<>+\-*/%&|^])=(?!=)|[{])\s*[(]?\s*-?(' + NUMBER + ')')
+CODE_COMMENT = re.compile(r'^[A-Za-z_][\w.:\[\]>-]*(?:[(]|\s*=(?!=)).*;$')
+CITE = re.compile(r'[\w./-]+\.(?:c|h|dts|dtsi)\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|'
+                  r'\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b|'
+                  r'\b(?:linux|vendor|stock|datasheet|data sheet|spec|specification|manual|section)s?\b|§', re.I)
+DEAD = re.compile(r'^\s*#\s*if\s+0\b|\b(?:TO[D]O|FIX[M]E|X[X]X|HA[C]K)\b|-W[n]o-|#\s*pragma\s+\S+\s+diagnostic\s+ignored')
+ASSERTION = re.compile(r'assert|EXPECT|REQUIRE|CHECK[(]')
+LONG_HEX = re.compile(r'\b0[xX][0-9a-fA-F]{5,}\b')
+URL = re.compile(r'https?://[^\s"\'<>()\[\]{}`\\]+')
+COMMENT_BLOCK = re.compile(r'<!--.*?-->', re.S)
+
+ROOT = Path(subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+            or Path(__file__).resolve().parents[1])
+findings = []
+
+
+def git(*args, check=True):
+    result = subprocess.run(['git', '-C', ROOT, *args], capture_output=True, text=True, errors='replace')
+    if check and result.returncode:
+        sys.exit(f'pr-check: git {" ".join(args)}: {result.stderr.strip()}')
+    return result.stdout if result.returncode == 0 else None
+
+
+def report(level, gate, where, text):
+    findings.append((LEVELS.index(level), GATES.index(gate), level, gate, where, text))
+
+
+def is_test(path):
+    parts = path.split('/')
+    return bool(TEST_DIRS & set(parts[:-1])) or re.match(r'test[_-]', parts[-1]) is not None
+
+
+def is_patch(path):
+    return path.endswith(('.patch', '.diff'))
+
+
+def show(rev, path):
+    text = git('show', f'{rev}:{path}', check=False)
+    return text.split('\n') if text is not None else []
+
+
+def rule_file(base, path):
+    """A rule file as BASE has it, or the working tree's copy before BASE has one."""
+    text = git('show', f'{base}:{path}', check=False)
+    if text is None and (ROOT / path).is_file():
+        text = (ROOT / path).read_text(encoding='utf-8')
+    return text
+
+
+class File:
+    def __init__(self, old, new):
+        self.old, self.new, self.status, self.binary = old, new, 'M', False
+        self.lines = []     # (kind, old line, new line, text); kind is '+', '-' or ' '
+
+
+def parse_diff(text):
+    files, current, left = [], None, None
+    for line in text.split('\n'):
+        if left and current is not None and line[:1] in (' ', '+', '-', '\\'):
+            kind = line[:1]
+            if kind == '\\':
+                continue
+            o, n = left[2], left[3]
+            current.lines.append((kind, o if kind != '+' else None, n if kind != '-' else None, line[1:]))
+            left = [left[0] - (kind != '+'), left[1] - (kind != '-'), o + (kind != '+'), n + (kind != '-')]
+            if left[0] <= 0 and left[1] <= 0:
+                left = None
+            continue
+        left = None
+        match = re.match(r'diff --git a/(.*) b/(.*)$', line)
+        if match:
+            current = File(match[1], match[2])
+            files.append(current)
+        elif current is None:
+            continue
+        elif line.startswith('new file mode'):
+            current.status = 'A'
+        elif line.startswith('deleted file mode'):
+            current.status = 'D'
+        elif line.startswith('rename from '):
+            current.old, current.status = line[12:], 'R'
+        elif line.startswith('rename to '):
+            current.new = line[10:]
+        elif line.startswith('Binary files '):
+            current.binary = True
+        elif (match := re.match(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', line)):
+            old_n = int(match[2]) if match[2] is not None else 1
+            new_n = int(match[4]) if match[4] is not None else 1
+            left = [old_n, new_n, int(match[1]), int(match[3])]
+            if old_n == 0 and new_n == 0:
+                left = None
+    return files
+
+
+def scan(lines, hash_comment):
+    """(code, comment) of each line: the code with strings and comments blanked, the comments' text."""
+    out, block = [], False
+    for line in lines:
+        code, comment, i, n = [], [], 0, len(line)
+        while i < n:
+            if block:
+                j = line.find('*/', i)
+                comment.append(line[i:] if j < 0 else line[i:j])
+                i, block = (n, True) if j < 0 else (j + 2, False)
+            elif hash_comment and line[i] == '#' and (i == 0 or line[i - 1].isspace()):
+                comment.append(line[i + 1:])
+                i = n
+            elif not hash_comment and line.startswith('//', i):
+                comment.append(line[i + 2:])
+                i = n
+            elif not hash_comment and line.startswith('/*', i):
+                block, i = True, i + 2
+            elif line[i] in '"\'' and not (line[i] == "'" and i and line[i - 1].isalnum()):
+                quote, j = line[i], i + 1
+                while j < n and line[j] != quote:
+                    j += 2 if line[j] == '\\' else 1
+                code.append(quote * 2)
+                i = j + 1
+            else:
+                code.append(line[i])
+                i += 1
+        out.append((''.join(code), ' '.join(c.strip().lstrip('*').strip() for c in comment).strip()))
+    return out
+
+
+class Source:
+    """A file at a commit as the line gates see it: for a patch file, the lines of the files it patches."""
+
+    def __init__(self, rev, path):
+        self.patch = is_patch(path)
+        raw = show(rev, path)
+        if not self.patch:
+            self.scanned = scan(raw, Path(path).suffix in HASH_COMMENT)
+            return
+        self.scanned, inner = [], ''
+        for line in raw:
+            if line.startswith('+++ '):
+                inner = line[4:]
+            body = line[1:] if line[:1] in ' +' else ''
+            self.scanned.append(scan([body], Path(inner).suffix in HASH_COMMENT)[0])
+
+    def added(self, text):
+        """The line's own text if it adds code: for a patch file, only a line its patch adds."""
+        if not self.patch:
+            return text
+        return text[1:] if text.startswith('+') and not text.startswith('+++') else None
+
+    def cited(self, number):
+        window = ' '.join(comment for _, comment in self.scanned[max(0, number - 4):number])
+        return CITE.search(window) is not None
+
+
+def check_message(rev, short, subject, body, changed):
+    where = short
+    if BAD_SUBJECT.search(subject):
+        report('FAIL', 'message', where, f'subject "{subject}" is a work-in-progress or review-fix message; fold this commit '
+               'into the commit it fixes (git rebase -i, "fixup") so the history reads as if it was right the first time')
+    if not SUBJECT.match(subject):
+        report('FAIL', 'message', where, f'subject "{subject}" is not "area: summary"; reword it as a lower-case area, a colon, '
+               'a space and a summary, e.g. "power: request 9 V once the input limit reads back"')
+    if not subject.isascii():
+        report('FAIL', 'message', where, f'subject "{subject}" is not English; write the subject in English')
+    if len(subject) > 80:
+        report('FAIL', 'message', where, f'subject is {len(subject)} characters; shorten it to at most 80')
+    if subject.endswith('.'):
+        report('FAIL', 'message', where, 'subject ends with a period; remove the period')
+    paragraphs = [p for p in re.split(r'\n\s*\n', body.strip()) if p.strip()]
+    if paragraphs and all(TRAILER.match(l) for l in paragraphs[-1].splitlines()):
+        paragraphs.pop()
+    if changed > 20 and not paragraphs:
+        report('FAIL', 'message', where, f'changes {changed} non-test lines but has no body; reword the commit with a body '
+               'that states the problem, its root cause with the evidence, and why the change is at this layer')
+
+
+def arguments(code, start):
+    """The text of a call's arguments, from just after its opening parenthesis to the matching one."""
+    depth = 1
+    for i in range(start, len(code)):
+        depth += {'(': 1, ')': -1}.get(code[i], 0)
+        if depth == 0:
+            return code[start:i]
+    return code[start:]
+
+
+def nonzero(text):
+    return any(not ZERO.fullmatch(m[0]) for m in LITERAL.finditer(text))
+
+
+def check_lines(rev, short, files, pins):
+    sources = {}
+    for f in files:
+        path = f.new
+        if f.binary:
+            continue
+        code = Path(path).suffix in CODE or (is_patch(path) and path.startswith(('kernel/', 'drivers/')))
+        markdown = path.endswith('.md')
+        if f.status == 'D':
+            if is_test(f.old):
+                report('FAIL', 'dead', f'{short}:{f.old}', 'deletes a test file; keep the test, and change what it checks '
+                       'only together with the behaviour it checks, saying why in the commit message')
+            continue
+        if is_test(f.old) and f.status != 'A':
+            removed = sum(1 for kind, _, _, text in f.lines if kind == '-' and ASSERTION.search(text))
+            added = sum(1 for kind, _, _, text in f.lines if kind == '+' and ASSERTION.search(text))
+            if removed > added:
+                report('FAIL', 'dead', f'{short}:{path}', f'removes {removed} assertion lines and adds {added}; keep every '
+                       'assertion, or replace each one in the same commit by one that checks the new behaviour')
+        if not any(kind == '+' for kind, _, _, _ in f.lines):
+            continue
+        source = sources.setdefault(path, Source(rev, path))
+        for kind, _, number, text in f.lines:
+            if kind != '+':
+                continue
+            text = source.added(text)
+            if text is None:
+                continue
+            where = f'{short}:{path}:{number}'
+            if not markdown and DEAD.search(text):
+                report('FAIL', 'dead', where, f'"{text.strip()}" is a leftover (disabled code, a to-do marker or a silenced '
+                       'warning); remove it and fix the cause instead')
+            if (not markdown and not path.startswith(('pins/', 'LICENSES/')) and not path.endswith('.license')
+                    and not re.search(r'<!DOCTYPE|\bxmlns\b', text)):
+                for url in URL.findall(text):
+                    key = url.rstrip('.,;:').removesuffix('.git').rstrip('/')
+                    if key not in pins:
+                        report('CHECK', 'pins', where, f'URL {key} is not in any pins/*.toml')
+            if path.startswith('drivers/soc/') and not is_test(path) and LONG_HEX.search(text):
+                report('CHECK', 'board', where, f'hex literal {LONG_HEX.search(text)[0]} in SoC code (a board value would '
+                       'belong in boards/<board>/board.toml)')
+            if not code:
+                continue
+            body, comment = source.scanned[number - 1]
+            if not body.strip() and CODE_COMMENT.match(comment.rstrip('*/ ')):
+                report('CHECK', 'dead', where, f'comment "{comment}" reads like commented-out code')
+            hits = [m[0].rstrip('( ') for m in SLEEP_CALL.finditer(body) if nonzero(arguments(body, m.end()))]
+            hits += [m[1] or m[3] for m in ASSIGN.finditer(body)
+                     if WAIT_NAME.search(m[1] or m[3]) and not ZERO.fullmatch(m[2] or m[4])]
+            if hits and not is_test(path) and not source.cited(number):
+                report('CHECK', 'source', where, f'{", ".join(dict.fromkeys(hits))} with a literal value and no source '
+                       '(Linux file or function, datasheet section, commit) in a comment on this line or the 3 above')
+
+
+def check_history(commits, diffs):
+    added = defaultdict(dict)       # path -> {stripped line: commit}
+    seen = set()
+    for rev, short, subject in commits:
+        files = diffs[rev]
+        for f in files:
+            if f.status == 'R' and f.old in added:
+                added[f.new].update(added.pop(f.old))
+        for f in files:
+            plus = [t.strip() for k, _, _, t in f.lines if k == '+']
+            minus = [t.strip() for k, _, _, t in f.lines if k == '-']
+            moved = set(plus) & set(minus)
+            earlier = defaultdict(list)
+            for text in minus:
+                if len(re.sub(r'\s', '', text)) >= 8 and text not in moved and text in added[f.old]:
+                    earlier[added[f.old][text]].append(text)
+            for (first, first_subject), lines in earlier.items():
+                if (first, rev, f.new) in seen:
+                    continue
+                seen.add((first, rev, f.new))
+                report('CHECK', 'history', f'{short}:{f.new}', f'removes or rewrites {len(lines)} line(s) that {first} '
+                       f'("{first_subject}") added, e.g. "{lines[0][:80]}"')
+            for text in plus:
+                added[f.new][text] = (short, subject)
+
+
+def check_hygiene(base, head, files_added):
+    out = git('diff', '--check', f'{base}...{head}', check=False) or ''
+    for line in out.splitlines():
+        match = re.match(r'(.+?):(\d+): (.+?)\.?$', line)
+        if match:
+            report('FAIL', 'hygiene', f'{match[1]}:{match[2]}', f'{match[3]}; remove it (git diff --check)')
+    for path, binary in files_added:
+        if path.startswith('LICENSES/'):
+            continue
+        licensed = git('cat-file', '-e', f'{head}:{path}.license', check=False) is not None
+        if binary and not licensed:
+            report('FAIL', 'hygiene', path, f'binary file without a licence; add {path}.license with an '
+                   '"SPDX-License-Identifier:" line (and "SPDX-FileCopyrightText:" for third-party data)')
+        elif not binary and not licensed and not any('SPDX-License-Identifier' in l for l in show(head, path)[:5]):
+            report('FAIL', 'hygiene', path, 'no SPDX-License-Identifier in the first 5 lines; add one as a comment in the '
+                   f'file\'s syntax, or add {path}.license if the format has no comments')
+    if not (ROOT / 'tools/check-docs.py').is_file():
+        return
+    docs = subprocess.run([sys.executable, ROOT / 'tools/check-docs.py'], cwd=ROOT, capture_output=True, text=True)
+    if docs.returncode:
+        errors = [l[6:] for l in docs.stdout.splitlines() if l.startswith('ERROR ')]
+        if not errors:
+            errors = ['tools/check-docs.py: ' + ((docs.stdout + docs.stderr).strip().splitlines() or ['failed'])[-1]]
+        for error in errors:
+            where, _, what = error.partition(': ')
+            report('FAIL', 'hygiene', where, f'{what}; fix the Markdown until tools/check-docs.py passes')
+
+
+def check_template(base, body_path):
+    template = rule_file(base, '.github/pull_request_template.md')
+    if template is None:
+        report('NOTE', 'template', '.github/pull_request_template.md', 'skipped: the base has no template')
+        return
+    sections = re.split(r'^(## .*?)[ \t]*$', template, flags=re.M)
+    placeholder = {sections[i].strip(): ' '.join(COMMENT_BLOCK.sub('', sections[i + 1]).split())
+                   for i in range(1, len(sections) - 1, 2)}
+    body = Path(body_path).read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n')
+    parts = re.split(r'^(#{1,2} .*?)[ \t]*$', body, flags=re.M)
+    given = {parts[i].strip(): ' '.join(COMMENT_BLOCK.sub('', parts[i + 1]).split()) for i in range(1, len(parts) - 1, 2)}
+    for heading, empty in placeholder.items():
+        if heading not in given:
+            report('FAIL', 'template', heading, 'section missing from the pull request description; copy the heading '
+                   'from .github/pull_request_template.md and fill it in')
+        elif not given[heading] or given[heading] == empty:
+            report('FAIL', 'template', heading, 'section is empty (only the template\'s comment); write its content, or '
+                   '"N/A" with the reason')
+
+
+def check_tests(commits, diffs):
+    jobs, skipped = [], defaultdict(list)
+    for rev, short, _ in commits:
+        text = git('show', f'{rev}:tests/host-tests.toml', check=False)
+        if text is None:
+            continue
+        changed = {p for f in diffs[rev] for p in (f.old, f.new)}
+        for test in tomllib.loads(text).get('test', []):
+            if not any(p.startswith(tuple(test['paths'])) for p in changed):
+                continue
+            missing = [v for v in test.get('needs', []) if not os.environ.get(v)]
+            if missing:
+                skipped[test['name'], ', '.join(missing)].append(short)
+            else:
+                jobs.append((rev, short, test))
+    for (name, missing), shorts in skipped.items():
+        report('NOTE', 'tests', name, f'skipped at {", ".join(shorts)}: set {missing} to run it (see tests/host-tests.toml)')
+    if not jobs:
+        return
+    temp = Path(tempfile.mkdtemp(prefix='pr-check.'))
+    trees = {}
+    try:
+        for rev, short, _ in jobs:
+            if rev not in trees:
+                trees[rev] = temp / short
+                git('worktree', 'add', '--detach', '--quiet', trees[rev], rev)
+
+        def run(job):
+            rev, short, test = job
+            out = Path(tempfile.mkdtemp(prefix='out.', dir=temp))
+            try:
+                done = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', test['run']], cwd=trees[rev],
+                                      env={**os.environ, 'OUT': str(out)}, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True, errors='replace',
+                                      timeout=test.get('timeout', 1800))
+                return job, done.returncode, done.stdout
+            except subprocess.TimeoutExpired as expired:
+                return job, 'timeout', (expired.stdout or b'').decode(errors='replace') if isinstance(
+                    expired.stdout, bytes) else (expired.stdout or '')
+            finally:
+                shutil.rmtree(out, ignore_errors=True)
+
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            for (rev, short, test), code, output in pool.map(run, jobs):
+                if code:
+                    tail = '\n    '.join(output.rstrip().splitlines()[-20:])
+                    report('FAIL', 'tests', f'{short}:{test["name"]}', f'exited with {code}; fix the code (not the test) '
+                           f'until it passes. Last lines:\n    {tail}')
+    finally:
+        for tree in trees.values():
+            git('worktree', 'remove', '--force', tree, check=False)
+        git('worktree', 'prune', check=False)
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def check(base, head, merge_base, body_path, tests):
+    """Run every gate on merge_base..head; return the number of commits."""
+    commits, merges = [], []
+    for line in git('rev-list', '--reverse', '--parents', f'{merge_base}..{head}').split('\n'):
+        if line:
+            rev, *parents = line.split()
+            (merges if len(parents) > 1 else commits).append(rev)
+    for rev in merges:
+        report('FAIL', 'merge', rev[:7], f'merge commit in the series; rebase onto the base instead (git rebase {base}) so '
+               'the history is linear')
+    pins = '\n'.join(git('show', f'{head}:{p}') for p in git('ls-tree', '--name-only', head, 'pins/').split()
+                     if p.endswith('.toml'))
+    info, diffs = [], {}
+    for rev in commits:
+        short = rev[:7]
+        subject, _, body = git('log', '-1', '--format=%s%n%b', rev).partition('\n')
+        diffs[rev] = parse_diff(git('diff', '--no-color', '--no-ext-diff', '-M', f'{rev}^', rev))
+        info.append((rev, short, subject))
+        changed = sum(1 for f in diffs[rev] if not is_test(f.new) for k, _, _, _ in f.lines if k != ' ')
+        check_message(rev, short, subject, body, changed)
+        check_lines(rev, short, diffs[rev], pins)
+    check_history(info, diffs)
+    whole = parse_diff(git('diff', '--no-color', '--no-ext-diff', '-M', merge_base, head))
+    check_hygiene(merge_base, head, [(f.new, f.binary) for f in whole if f.status == 'A'])
+    if body_path:
+        check_template(base, body_path)
+    total = sum(1 for f in whole if not is_test(f.new) for k, _, _, _ in f.lines if k != ' ')
+    if total > 300:
+        report('CHECK', 'size', f'{merge_base[:7]}..{head[:7]}', f'{total} changed non-test lines')
+    modules = sorted({'/'.join(f.new.split('/')[:-1][:2]) for f in whole if '/' in f.new and not is_test(f.new)})
+    if len(modules) > 2:
+        report('CHECK', 'size', f'{merge_base[:7]}..{head[:7]}', f'changes {len(modules)} modules ({", ".join(modules)})')
+    if tests:
+        check_tests(info, diffs)
+    return len(commits) + len(merges)
+
+
+def lines(level=None):
+    return [f'{lv} {gate} {where}: {text}' for _, _, lv, gate, where, text in sorted(findings, key=lambda f: f[:2])
+            if level in (None, lv)]
+
+
+def review(base, head, merge_base, body_path):
+    rules = rule_file(base, 'CONTRIBUTING.en.md') or sys.exit('pr-check: CONTRIBUTING.en.md not found')
+    prompt = rule_file(base, '.github/review-prompt.md') or sys.exit('pr-check: .github/review-prompt.md not found')
+    parts = re.split(r'^(## .*?)[ \t]*$', rules, flags=re.M)
+    sections = {parts[i][3:].strip(): parts[i] + parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+    text = re.search(r'^```text\n(.*?)^```', prompt, re.S | re.M) or sys.exit('pr-check: no ```text block in '
+                                                                            '.github/review-prompt.md')
+    out = []
+    for title in REVIEW_SECTIONS:
+        if title not in sections:
+            sys.exit(f'pr-check: CONTRIBUTING.en.md has no "## {title}" section')
+        out.append(re.split(r'^# ', sections[title], flags=re.M)[0].rstrip() + '\n')
+    out.append(text[1].rstrip() + '\n')
+    body = Path(body_path).read_text(encoding='utf-8', errors='replace').strip() if body_path else '(not given)'
+    out.append('## Pull request description\n\n' + body + '\n')
+    check(base, head, merge_base, None, tests=False)
+    out.append('## Mechanical observations (judge each one; many are not defects)\n\n'
+               + ('\n'.join(lines('CHECK')) or '(none)') + '\n')
+    out.append('## Commits\n\n' + git('log', '--reverse', '--format=%h %s%n%n%b', f'{merge_base}..{head}').rstrip() + '\n')
+    out.append('## Diff\n\n' + git('diff', f'{merge_base}...{head}'))
+    sys.stdout.write('\n'.join(out))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--base', help='branch the pull request targets (default: upstream/main, else origin/main)')
+    parser.add_argument('--pr-body', help='file with the pull request description')
+    parser.add_argument('--no-tests', action='store_true', help='skip the host tests')
+    parser.add_argument('--review', action='store_true', help='print the self-review prompt instead of checking')
+    args = parser.parse_args()
+    base = args.base or next((r for r in ('upstream/main', 'origin/main')
+                              if git('rev-parse', '--verify', '-q', r + '^{commit}', check=False)), None)
+    if base is None:
+        sys.exit('pr-check: neither upstream/main nor origin/main exists; pass --base or '
+                 'git remote add upstream <URL of this project> && git fetch upstream')
+    head = git('rev-parse', 'HEAD').strip()
+    merge_base = git('merge-base', base, head).strip()
+    if args.review:
+        return review(base, head, merge_base, args.pr_body)
+    count = check(base, head, merge_base, args.pr_body, not args.no_tests)
+    for line in lines():
+        print(line)
+    failed, checks = len(lines('FAIL')), len(lines('CHECK'))
+    if failed:
+        print(f'pr-check: {failed} FAIL in {count} commits; fix every FAIL, rewrite the commits and run tools/pr-check '
+              'again (CHECK lines do not fail; the review judges them)')
+        sys.exit(1)
+    print(f'pr-check: no FAIL in {count} commits, {checks} CHECK; next, run tools/pr-check --review and give its whole '
+          'output to a model in a new session')
+
+
+if __name__ == '__main__':
+    main()

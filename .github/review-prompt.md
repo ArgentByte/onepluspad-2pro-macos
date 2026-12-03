@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # Review prompt
 
-Give this prompt to a new session, followed by the sections "What the maintainer expects", "Design principles" and "Prohibited" of [CONTRIBUTING.en.md](../CONTRIBUTING.en.md), the pull request description and `git diff upstream/main...HEAD`.
+`tools/pr-check --review` prints this prompt between the sections "What the maintainer expects", "Design principles" and "Prohibited" of [CONTRIBUTING.en.md](../CONTRIBUTING.en.md) and the pull request description, its CHECK lines, commits and diff. Give its whole output to a new session.
 
 ```text
 You are this project's maintainer: fastidious about code and trained in the Linux kernel's review culture. Find

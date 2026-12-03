@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# The host tests: tools/pr-check runs, at each commit of a pull request, every test whose paths (repository-relative
+# prefixes) the commit changes. "run" is a shell command run from the repository root with bash -e -o pipefail;
+# $OUT is a fresh empty directory. A test with "needs" runs only when those environment variables are set:
+#   BUILD  a tools/build output directory: driver-inputs/native and the *-upstream and gpu-source checkouts the
+#          drivers build from, at the commits pinned in pins/ (the tests read the commit from the pin).
+# C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
+
+[[test]]
+name = "keyboard-cover-state"
+paths = ["drivers/board/erhai/keyboard/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/keyboard/tests/cover-state.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "keyboard-gestures"
+paths = ["drivers/board/erhai/keyboard/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/keyboard/tests/gestures.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "keyboard-touchpad-wire"
+paths = ["drivers/board/erhai/keyboard/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/keyboard/tests/touchpad-wire.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "touch-stylus"
+paths = ["drivers/board/erhai/touch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/touch/tests/stylus.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "touch-irq"
+paths = ["drivers/board/erhai/touch/"]
+needs = ["BUILD"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I\"$BUILD/driver-inputs/native/package/common\" drivers/board/erhai/touch/tests/irq.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "ramblock-data-unmap"
+paths = ["drivers/common/ramblock/", "drivers/soc/ufs/RootUnmap.h"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/common/ramblock/tests/data-unmap.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "bluetooth-nvm"
+paths = ["drivers/soc/bluetooth/", "pins/bluetooth.lock.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/bluetooth.lock.toml | head -n1)
+git -C "$BUILD/bluetooth-upstream" archive "$c" package/PianoBluetooth | tar -x -C "$OUT"
+patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/bluetooth/erhai-bluetooth.patch"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/package/PianoBluetooth" drivers/soc/bluetooth/tests/nvm.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "camera"
+paths = ["drivers/soc/camera/", "boards/erhai/board.toml", "pins/camera.lock.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/camera.lock.toml | head -n1)
+git -C "$BUILD/camera-upstream" archive "$c" package/PianoKeyboard | tar -x -C "$OUT"
+make -s -C drivers/soc/camera test OUT="$OUT" PACKAGE="$OUT/package" CXX="c++ -fsanitize=address,undefined -fno-sanitize-recover=all"
+'''
+
+[[test]]
+name = "dp-d0"
+paths = ["drivers/soc/dp/"]
+run = '''
+python3 drivers/soc/dp/dp-phy-tables.py header drivers/soc/dp "$OUT/DpQmpTables.h"
+c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp -I"$OUT" drivers/soc/dp/tests/dp_d0_host.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "dp-wcd-port"
+paths = ["drivers/soc/dp/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/dp drivers/soc/dp/tests/wcd_port.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "gpu-bin-selection"
+paths = ["drivers/soc/gpu/", "pins/gpu.lock.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/gpu.lock.toml | head -n1)
+git -C "$BUILD/gpu-source" archive "$c" package/PianoA830 package/include | tar -x -C "$OUT"
+for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl; do
+  patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/gpu/$p.patch"
+done
+a="$OUT/package/PianoA830/adreno830"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -Idrivers/soc/gpu -I"$OUT/package/include" drivers/soc/gpu/tests/bin-selection.c "$a/platform/sm8750/Sm8750SocInfo.c" -o "$OUT/t"
+"$OUT/t"
+'''
+
+# Without -Werror: the upstream A830 headers it includes do not build warning-free with GCC.
+[[test]]
+name = "gpu-opp-policy"
+paths = ["drivers/soc/gpu/", "pins/gpu.lock.toml", "boards/erhai/board.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/gpu.lock.toml | head -n1)
+git -C "$BUILD/gpu-source" archive "$c" package/PianoA830 package/include | tar -x -C "$OUT"
+for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl; do
+  patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/gpu/$p.patch"
+done
+a="$OUT/package/PianoA830/adreno830"
+mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
+for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
+  echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
+done
+echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
+python3 -c 'import sys, tomllib; g = tomllib.load(open("boards/erhai/board.toml", "rb"))["gpu"]; print("#pragma once\n#define ERHAI_GPU_PASSIVE_MC %d\n#define ERHAI_GPU_HYSTERESIS_MC %d" % (g["thermal_passive_mc"], g["thermal_hysteresis_mc"]))' > "$OUT/ErhaiGpuPolicy.h"
+cc -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$a/platform/sm8750" -I"$a" -I"$OUT/package/include" -c "$a/platform/sm8750/Sm8750Tsens.c" -o "$OUT/tsens.o"
+c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DADRENO830_HOST_TEST -I"$OUT/host" -I"$a/tests" -I"$a" -I"$OUT/package/include" -I"$a/platform/sm8750" -Idrivers/soc/gpu -I"$OUT" drivers/soc/gpu/tests/opp-policy.cpp "$a/A830Dcvs.cpp" "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" "$OUT/tsens.o" -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "power-battmgr"
+paths = ["drivers/soc/power/protocol/"]
+run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/soc/power/protocol/Test/battmgr.c drivers/soc/power/protocol/BatteryBattmgr.c -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "power-wire"
+paths = ["drivers/soc/power/BatteryWire.h", "drivers/soc/power/tests/wire.c", "drivers/soc/power/protocol/"]
+run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power/protocol drivers/soc/power/tests/wire.c drivers/soc/power/protocol/BatteryBattmgr.c -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "power-charge"
+paths = ["drivers/soc/power/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "sensors-lifecycle"
+paths = ["drivers/soc/sensors/", "pins/sensors.lock.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/sensors.lock.toml | head -n1)
+git -C "$BUILD/sensors-upstream" archive "$c" package/PianoSensors package/include | tar -x -C "$OUT"
+for p in erhai-sensors service-lifecycle; do
+  patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/sensors/$p.patch"
+done
+s="$OUT/package/PianoSensors"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$s" -I"$OUT/package/include" drivers/soc/sensors/tests/lifecycle.c "$s/SensorsRpc.c" "$s/SensorsArena.c" "$s/SensorsPack.c" "$s/SensorsGuard.c" -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "thermal-channels"
+paths = ["drivers/soc/thermal/", "boards/erhai/board.toml"]
+needs = ["BUILD"]
+run = '''
+python3 drivers/soc/thermal/board-header.py boards/erhai/board.toml "$OUT/ErhaiThermalConnectors.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/thermal -I"$OUT" -I"$BUILD/driver-inputs/native/package/include" drivers/soc/thermal/tests/channels.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "torch-core"
+paths = ["drivers/soc/torch/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/torch drivers/soc/torch/tests/torch_host.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "usb-host-lifecycle"
+paths = ["drivers/soc/usb/host/", "pins/usb-host.lock.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/usb-host.lock.toml | head -n1)
+git -C "$BUILD/usb-host-upstream" archive "$c" package/PianoUsbHost package/PianoXhciHost | tar -x -C "$OUT"
+for p in erhai-usb-host erhai-usb-host-loan session-lifecycle nub-interrupt host-role; do
+  patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/usb/host/$p.patch"
+done
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/package/PianoUsbHost" drivers/soc/usb/host/tests/lifecycle.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "usb-host-nub-interrupt"
+paths = ["drivers/soc/usb/host/", "pins/usb-host.lock.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/usb-host.lock.toml | head -n1)
+git -C "$BUILD/usb-host-upstream" archive "$c" package/PianoUsbHost package/PianoXhciHost | tar -x -C "$OUT"
+for p in erhai-usb-host erhai-usb-host-loan session-lifecycle nub-interrupt host-role; do
+  patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/usb/host/$p.patch"
+done
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/package/PianoUsbHost" drivers/soc/usb/host/tests/nub_interrupt.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
+name = "torch-cli-args"
+paths = ["userland/torch/"]
+run = "bash userland/torch/test-cli.sh --sanitize"
+
+[[test]]
+name = "image-root-inputs"
+paths = ["tests/image/test_root_inputs.py", "image/", "tools/build-support/desktop.py", "tools/installer-pack"]
+run = "python3 tests/image/test_root_inputs.py"
+
+[[test]]
+name = "image-seed-settings"
+paths = ["tests/image/test_seed_settings.py", "image/"]
+run = "python3 tests/image/test_seed_settings.py"
+
+[[test]]
+name = "installer"
+paths = ["tests/installer/test_install.py", "tools/installer/", "tools/installer-pack", "boot/installer/device", "boot/select/compose-coexist"]
+run = "python3 tests/installer/test_install.py"
+
+[[test]]
+name = "installer-transport"
+paths = ["tests/installer/test_transport.py", "tools/installer/", "boot/installer/server"]
+run = "python3 tests/installer/test_transport.py"
+
+[[test]]
+name = "select-compose"
+paths = ["tests/select/", "boot/select/compose-coexist", "tools/build-support/avbtool.py", "tools/erhai-memory.py"]
+run = "python3 tests/select/test_compose.py"
