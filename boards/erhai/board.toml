@@ -237,6 +237,15 @@ fixed_pd_max_input_ua = 3000000
 glink_channel = "PMIC_RTR_ADSP_APPS"
 ucsi_connector = 1
 
+[thermal]
+# Linux sm8750-erhai.dts pmk8550_vadc channel@747 and channel@74c: the connector NTCs on PMIH0108
+# (SID 7), qcom,adc5-gen4, ratiometric (100 kOhm pull-up), hw-settle-time 200 us and no
+# qcom,decimation (the Gen4 default, 340).
+connectors = [
+    { name = "usb-connector", label = "usb_con_therm_adc", reg = 0x747, gen = 4, settle_us = 200, decimation = 340 },
+    { name = "battery-connector", label = "batt_con_therm_adc", reg = 0x74c, gen = 4, settle_us = 200, decimation = 340 },
+]
+
 [display.backlight]
 # Erhai DT: i2c_hub_0 and i2c11, both with the primary and secondary lamps at 0x11.
 tlmm = 0x0f100000

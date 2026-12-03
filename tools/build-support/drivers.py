@@ -445,7 +445,9 @@ def null_ethernet():
 
 def thermal_driver():
     thermal = DRIVERS / 'soc/thermal'
-    compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], descriptor=thermal / 'PianoThermal.json')
+    stage_common_headers()
+    run(sys.executable, thermal / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'ErhaiThermalConnectors.h')
+    compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], [INCLUDE], descriptor=thermal / 'PianoThermal.json')
 
 
 def main():

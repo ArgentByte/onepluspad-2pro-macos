@@ -16,6 +16,7 @@
 #include <machine/machine_routines.h>
 #include "Scmi.h"
 #include "PmicAdc.h"
+#include "ErhaiThermalConnectors.h"   // generated from boards/erhai/board.toml [thermal] (board-header.py)
 #include "Governor.h"
 using namespace pianothermal;
 
@@ -137,6 +138,7 @@ class PianoThermal : public IOService {
     void applyClassPolicy();
     void readLoad();
     unsigned active[3]{}, gpuKhz=0, xoStage=0;
+    adc::Err connectorErr[sizeof(adc::connectors)/sizeof(adc::connectors[0])]{};
     bool parked=false, halting=false, attached=false;
     uint64_t polls=0;
     IOWorkLoop *loop=nullptr;
@@ -144,6 +146,7 @@ class PianoThermal : public IOService {
     thread_call_t shutdownCall=nullptr;
     void initScmi();
     void initAdc();
+    void readConnectors();
     void scaleCpu(unsigned domain,unsigned pressure);
     void poll();
     void cleanup();
@@ -201,6 +204,29 @@ void PianoThermal::initAdc() {
     if (adc.survey(survey)!=Err::none) return;
     adc.enableWrites();
     adcReady=true;
+}
+
+// The connector thermistors (board.toml [thermal]), published for the charge pump's guard. A channel that fails stays
+// off for the boot with its reason published, as the ADC driver's per-channel errors mean.
+void PianoThermal::readConnectors() {
+    for (unsigned i=0; i<sizeof(adc::connectors)/sizeof(adc::connectors[0]) && adcReady; ++i) {
+        const auto &c=adc::connectors[i];
+        if (connectorErr[i]!=adc::Err::none) continue;
+        adc::Reading reading;
+        connectorErr[i]=adc.convert(c,reading);
+        char key[48];
+        snprintf(key,sizeof(key),"%s-code",c.name);
+        setProperty(key,reading.code,32);
+        snprintf(key,sizeof(key),"%s-status",c.name);
+        setProperty(key,adc::errName(connectorErr[i]));
+        snprintf(key,sizeof(key),"%s-mC",c.name);
+        if (connectorErr[i]==adc::Err::none) setProperty(key,uint64_t(uint32_t(reading.milliC)),32);
+        else {
+            removeProperty(key);
+            IOLog("PianoThermal: %s unavailable (%s)\n",c.name,adc::errName(connectorErr[i]));
+            if (adc.stopped!=adc::Err::none) adcReady=false;
+        }
+    }
 }
 
 void PianoThermal::applyClassPolicy() {
@@ -369,6 +395,7 @@ void PianoThermal::poll() {
             IOLog("PianoThermal: XO unavailable (%s)\n",adc::errName(err));
             if (adc.stopped!=adc::Err::none) adcReady=false;
         }
+        readConnectors();
     }
     for (unsigned d=0; d<2; ++d) scaleCpu(d,active[d]?2:xoStage);
     unsigned cap=active[2]?erhai::lowestGpuKhz:(xoStage?erhai::xoGpuKhz:0);

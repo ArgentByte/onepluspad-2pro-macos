@@ -27,7 +27,8 @@ constexpr int resistance[] = {
     3968, 3850, 3736, 3626, 3519, 3417, 3317, 3221, 3129, 3039,
     2952, 2868, 2787, 2709, 2633, 2560, 2489, 2420,
 };
-inline int milliC(int r) {
+// 64-bit: a Gen4 code within 4 of full scale is above 2^31 ohms (Linux: the coldest row).
+inline int milliC(int64_t r) {
     unsigned n=sizeof(resistance)/sizeof(resistance[0]);
     if (r>=resistance[0]) return -40960;
     for (unsigned i=1; i<n; ++i)
