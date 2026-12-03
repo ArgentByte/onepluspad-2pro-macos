@@ -20,7 +20,6 @@ owner-systemos-uuid = "8846FE78-2910-4297-AF97-D59BB6F8FC16"
 [adt.chosen.u32]
 board-id = 4
 security-domain = 1
-amfi-only-platform-code = 1
 kernel-ctrr-to-be-enabled = 0
 display-scale = 2
 
@@ -29,7 +28,9 @@ boot-manifest-hash = "0000000000000000000000000000000000000000000000000000000000
 syscfg-v2-data = "ffffffffffffffffffffffffffffffffffffffffffffffff"
 mac-address-wifi0 = "025049414e01"
 
-# Development boot policy for the native macOS system image.
+# Development boot policy for the native macOS system image (see SECURITY.md). lp-sip0 = 2 leaves
+# SIP's filesystem protection off. lp-sip1 = 1 leaves the root volume unauthenticated: no Apple-signed
+# boot manifest can seal it.
 [adt.chosen.asmb.u64]
 lp-sip0 = 2
 
