@@ -406,3 +406,9 @@ name = "boot-hook"
 paths = ["boot/stage0/", "tools/boot-hook.py", "boards/erhai/board.toml", "tests/boot/test_boot_hook.py"]
 needs = ["BUILD"]
 run = "python3 tests/boot/test_boot_hook.py"
+
+[[test]]
+name = "display"
+paths = ["drivers/soc/display/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/GopShot.h", "pins/kernel.lock.toml", "pins/camera.lock.toml"]
+needs = ["BUILD"]
+run = "bash drivers/soc/display/tests/run-host.sh"

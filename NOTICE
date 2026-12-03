@@ -507,6 +507,11 @@ Native DPU and display interface
   package/common/PianoIrq.h and tooling/k27/kext/PianoDpu.json. See
   package/PianoDpu/LICENSE and UPSTREAM in the pinned source. The display
   adapter supplies the XN242 geometry, timings, SMMU lock and managed-memory checks.
+  drivers/soc/display/gop-native-scaling.patch (by Jack, BSD-2-Clause-Patent)
+  implements full-panel QSEED4 scaling using the register specifications of
+  drivers/gpu/drm/msm/disp/dpu1/{dpu_hw_util.c,dpu_hw_sspp.c,dpu_plane.c,catalog/dpu_12_0_sm8750.h}
+  in yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2; no Linux
+  code or scaler coefficient tables are copied.
 
 USB host controller and Type-C observations
   UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent. The USB host and
