@@ -13,6 +13,10 @@
   - A charge the firmware's own charge timer ended is started again automatically.
   - While a charger is connected (other than a computer's USB port) and the battery is not full, the system does not sleep.
   - The 80% limit of the `erhai-charge-limit=80` boot argument applies to every power source.
+- **Dual boot**: Ubuntu on the tablet now composes the coexistence entry, and composes it again with the new kernel at every Ubuntu kernel upgrade; `erhai-kernel` is no longer held at its current version. Ubuntu kernel v1.0.1 or later is required.
+  - The bundle carries the macOS entry file `macos-entry.bin`; one command in the tablet's Ubuntu installs the entry and the "Restart to macOS" menu item, and releases the hold earlier versions set.
+  - With dual boot, `install update` updates only the ESP and no longer writes `boot_a`; when the macOS half of the entry in `boot_a` differs from the new bundle's, it ends by asking to reinstall the entry in Ubuntu with the new entry file.
+- **Build**: no Linux kernel is compiled. The RAM installer uses the kernel of the OnePlus Ubuntu v1.0.1 release, and the macOS boot images take their ABL device tree from the same release.
 - **Documentation**: USB-C peripherals are now listed as not yet supported: external USB keyboards, mice and other devices are not recognized yet (#1).
 
 ## 0.1.2

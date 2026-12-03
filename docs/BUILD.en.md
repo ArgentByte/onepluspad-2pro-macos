@@ -63,7 +63,7 @@ Put the local files in the directory passed to `--inputs`. The build downloads t
 | `erhai-memory.json` | This tablet's memory map, see [above](#target-memory-map). |
 | `CLTools-052-59890.pkg` | Optional local copy of the pinned Apple Command Line Tools package. The build extracts its kernel runtime archive. |
 | `apple/<build>/<filename>` | Optional IPSW members extracted from the exact build in the Apple lock. The collection uses `26A434/kernelcache.release.vma2` and `26C5035r/kernelcache.release.mac17j`. For volumes, supply the three OS images (plain names from the lock) and the static, System and App trust caches from 26C5035r if Apple's URLs expire. |
-| `erhai-kernel-image.deb` | Optional copy of the locked OnePlus Linux kernel package. The packager extracts the ABL device tree from its v4 vendor boot image and checks its SHA-256. |
+| `ubuntu-pad2pro-v1.0.1-setup-boot.img` | Optional copy of the locked setup boot image of the OnePlus Ubuntu release. The RAM installer uses its Linux Image and device tree, and the macOS boot images use its device tree as the ABL device tree; both are checked against their SHA-256. |
 
 For offline builds, place the remaining locked files directly under the input directory using their `filename` entries. Optional Git mirrors live under `git/` using the names `builder`, `xnu`, `bootstrap_cmds-linux`, `cctools-port-linux`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `native` and `lzfse`. The optional `git/uefi/` cache is the UEFI source with the submodule checkouts in the paths in the firmware lock. The builder revision pins its Linux compiler adapters, cctools, MIG, platform libraries and generated IIG headers transitively in its own locks.
 
@@ -134,18 +134,6 @@ python3 tools/xnu-tree sync /path/to/xnu
 The kernel lock defines the Apple revision and the patch series every patch and its order. Use `--reference /path/to/xnu-git` to reuse an existing XNU checkout. Run `python3 tools/xnu-tree export /path/to/xnu` to export commits from the generated tree.
 
 After appending implementation-only XNU patches, `tools/build kernel-update --inputs /path/to/inputs --output /path/to/build` fast-forwards the clean generated tree and rebuilds changed kernel objects. Re-run `boot` or `desktop` to relink its collection. Changes to the storage driver sources and shared storage headers trigger a rebuild of their objects. Use a fresh output when changing toolchain pins, kernel headers, graphics sources or the account/volume recipe.
-
-## Ubuntu kernel for coexistence
-
-The combined-image builder builds the Ubuntu arm64 Image automatically. To build it separately or populate a reusable cache, run:
-
-```sh
-python3 tools/boot-build-linux.py --inputs /path/to/inputs --output /path/to/linux
-```
-
-The output is `/path/to/linux/Image`. The builder extracts the full IKCONFIG from the locked Erhai deb and compiles the pinned linux-sm8750 revision in an Ubuntu 24.04 amd64 container with GCC 13, binutils 2.42, Rust 1.85 and bindgen 0.71.1. The local patch preserves the firmware voltage when the RPMh driver first enables an already powered regulator. The build checks the configuration, kernel release, exported symbol table and Image digest. Ubuntu keeps the release modules, complete initramfs and original command line.
-
-The first build can download its inputs. For offline use, preload the Ubuntu image in `pins/linux-build.lock.toml`, place the locked debs and Rust and bindgen archives by filename in `--inputs`, and provide a Git repository containing the pinned commit at `git/linux`. Ubuntu tool package filenames and digests are in `pins/linux-toolchain-debs.sha256`. Reusing the same output directory enables incremental builds.
 
 ## Wi-Fi on an existing Data volume
 
@@ -245,11 +233,11 @@ tools/build bundle --inputs /path/to/inputs --output /path/to/build \
   --layout dual --serial DEVICE_SERIAL
 ```
 
-`--layout dual` produces a bundle for Ubuntu and macOS side by side; `--layout macos` produces a macOS-only bundle. Before the first step the command checks the host programs and libraries, Docker and the privileges of the Apple linker container, `/dev/kvm`, the free space of the output and Docker filesystems, the memory map or `--serial`, and the Apple inputs with their SHA-256 values; it lists every problem at once and exits without building. It then builds the XNU kernel first, the step that uses the iPhoneOS SDK and the KDK, so that a wrong Apple input stops the build within minutes. The command then builds the Linux kernel and the RAM installer; then the desktop, always in the configuration an installation uses (`--esp --persistent-data --reset-after 0`); then seals the direct macOS `boot_a`, plus the coexistence selector for dual boot; and finally packs `bundle-dual/` or `bundle-macos/` in the output directory and prints the installation preview command. The Data capacity follows from the layout and the actual root length: the same build assembles the root first and then builds a Data seed of that capacity. A bundle carries no tablet's identity: the ECID in the device tree (XNU derives the hardware UUID from it, and the Bluetooth address follows from it) and the Wi‑Fi address are placeholders, and the installer generates both for each tablet at installation, see [Installation](INSTALL.en.md#installation); one bundle installs on any number of tablets.
+`--layout dual` produces a bundle for Ubuntu and macOS side by side; `--layout macos` produces a macOS-only bundle. Before the first step the command checks the host programs and libraries, Docker and the privileges of the Apple linker container, `/dev/kvm`, the free space of the output and Docker filesystems, the memory map or `--serial`, and the Apple inputs with their SHA-256 values; it lists every problem at once and exits without building. It then builds the XNU kernel first, the step that uses the iPhoneOS SDK and the KDK, so that a wrong Apple input stops the build within minutes. The command then builds the RAM installer with the released Linux kernel; then the desktop, always in the configuration an installation uses (`--esp --persistent-data --reset-after 0`); then seals the direct macOS `boot_a`, plus, for dual boot, the macOS entry file from which Ubuntu on the tablet composes the coexistence entry; and finally packs `bundle-dual/` or `bundle-macos/` in the output directory and prints the installation preview command. The Data capacity follows from the layout and the actual root length: the same build assembles the root first and then builds a Data seed of that capacity. A bundle carries no tablet's identity: the ECID in the device tree (XNU derives the hardware UUID from it, and the Bluetooth address follows from it) and the Wi‑Fi address are placeholders, and the installer generates both for each tablet at installation, see [Installation](INSTALL.en.md#installation); one bundle installs on any number of tablets.
 
 When `--inputs` holds no memory map `erhai-memory.json`, `--serial` makes the command boot the tablet once into the RAM installer it has just built, before the desktop build starts, read the map without writing anything, and save it in `--inputs`; the tablet then returns to fastboot. Put the tablet in bootloader fastboot and connect USB before starting, with the host's serial rule installed as described in [preparation](INSTALL.en.md#preparation). With a memory map already in place, for example one read from Ubuntu as described [above](#target-memory-map), omit `--serial`; the command then does not touch the tablet.
 
-In an output directory where `desktop` has already run, the kernel, drivers, firmware, graphics libraries and system volumes are reused once their own inputs check out; the Data seed is rebuilt only when its capacity does not match the layout, followed by a new BOOT.BIN. The Linux kernel `linux/Image` is reused by its locked SHA-256. The RAM installer, boot images and bundle are regenerated each time, which takes a few minutes. Building both layouts in turn in one output directory rebuilds the Data seed and BOOT.BIN for the later one; the bundle built first carries its own BOOT.BIN and stays valid. `--dry-run` runs the checks, then only lists the commands it would run and whether the Data seed would be reused or rebuilt.
+In an output directory where `desktop` has already run, the kernel, drivers, firmware, graphics libraries and system volumes are reused once their own inputs check out; the Data seed is rebuilt only when its capacity does not match the layout, followed by a new BOOT.BIN. The RAM installer, boot images and bundle are regenerated each time, which takes a few minutes. Building both layouts in turn in one output directory rebuilds the Data seed and BOOT.BIN for the later one; the bundle built first carries its own BOOT.BIN and stays valid. `--dry-run` runs the checks, then only lists the commands it would run and whether the Data seed would be reused or rebuilt.
 
 `--esp-files /path/to/esp-files` adds other firmware at its relative ESP paths, such as the hardware video decode firmware described above. Files in a bundle are the same on every tablet: the installer generates the sensor pack and the identity file for each tablet, so leave them out of here, or every tablet installed from the bundle would use one tablet's calibration. `--recipe` works as for `desktop`.
 
@@ -266,11 +254,10 @@ The first command also accepts `--recorded-gpt /path/to/private-gpt-capture.txt`
 
 ### Step by step (developers)
 
-`bundle` runs the following steps in order; run one by hand when changing or debugging it. These steps run on the Linux build host in fixed containers. The RAM installer reuses the pinned Linux Image above without depending on installed Ubuntu. BusyBox, distribution `sgdisk` and runtime libraries are locked in `pins/installer.lock.toml`; downloads are checked without modifying host packages.
+`bundle` runs the following steps in order; run one by hand when changing or debugging it. These steps run on the Linux build host in fixed containers. The RAM installer uses the pinned released Linux Image and device tree without depending on installed Ubuntu; `boot/installer/socinfo.ko` is a module of the same release and changes with the kernel (see `pins/installer.lock.toml`). BusyBox, distribution `sgdisk` and runtime libraries are locked in `pins/installer.lock.toml`; downloads are checked without modifying host packages.
 
 ```sh
-python3 tools/installer-build --inputs /path/to/inputs \
-  --linux-image /path/to/linux/Image --output /path/to/ram-installer
+python3 tools/installer-build --inputs /path/to/inputs --output /path/to/ram-installer
 ```
 
 Outputs include `installer.img`, `initramfs.cpio.gz`, `initramfs.list`, `root/init` and `build.json`. RAM userspace communicates over ACM serial, mounts no internal filesystem automatically and initially sets the disk read-only. It returns to fastboot with a normal reset once the host has sent no command for 900 seconds, or one command has run that long (adjust with `--session-seconds`); it also has Gunyah watchdog feeding and an explicit `RESTART2("bootloader")` return helper. Deep idle is disabled for this short maintenance boot so the hypervisor does not freeze the watchdog when all CPUs idle. Start with read-only inspection, optionally extracting this tablet's authorized memory map:
@@ -288,7 +275,14 @@ python3 tools/boot-build-direct.py --inputs /path/to/inputs \
   --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/direct
 ```
 
-`direct/boot.img` retains the ESP loader's kernel and DTB, packaging them with the pinned slot-A capacity, OS version, AVB properties and rollback metadata. It contains no Linux or pmsg selector. For dual boot, also generate `sealed/boot.img` following the [selector guide](../boot/select/README.en.md). Temporarily boot new images before persistent installation.
+`direct/boot.img` retains the ESP loader's kernel and DTB with the OS version and load addresses of the released Linux boot header, fills the slot-A capacity and is sealed with AVB NONE and rollback 0/0. It contains no Linux or pmsg selector. For dual boot, also generate the macOS entry file:
+
+```sh
+python3 tools/boot-build-coexist.py \
+  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/macos-entry.bin
+```
+
+The entry file holds the pmsg selector, the ESP loader's BootShim and the board values the composer needs; Ubuntu on the tablet composes the coexistence entry from it and the installed kernel, see the [selector guide](../boot/select/README.en.md). Temporarily boot new images before persistent installation.
 
 The Data capacity must match the target layout and the actual root length. `tools/build desktop --layout dual` (or `macos`) takes this value after assembling the root and before building the Data seed, and rebuilds an existing seed of another capacity. When you set `--data-size-mib` yourself, query it first and reuse the value for packaging; recalculate when the root length or layout changes.
 
@@ -301,11 +295,11 @@ data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
 python3 tools/installer-pack --inputs /path/to/inputs \
   --installer-image /path/to/ram-installer/installer.img \
   --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
-  --boot-macos /path/to/direct/boot.img --boot-dual /path/to/sealed/boot.img \
+  --boot-macos /path/to/direct/boot.img --entry /path/to/macos-entry.bin \
   --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
 ```
 
-For a macOS-only bundle, use `--layout macos` for both the query and packaging, and omit `--boot-dual`. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware using `--esp-files /path/to/esp-files`, preserving its relative ESP paths; the installer writes the sensor pack and the identity file for each tablet, so they stay out of the bundle. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
+For a macOS-only bundle, use `--layout macos` for both the query and packaging, and omit `--entry`. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware using `--esp-files /path/to/esp-files`, preserving its relative ESP paths; the installer writes the sensor pack and the identity file for each tablet, so they stay out of the bundle. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images, `macos-entry.bin` for dual boot and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
 
 The installer's partition layout: the RAM environment's distribution `sgdisk` edits GPT, preserving the first fourteen stock partitions and userdata's start, type, unique GUID and attributes; `userdata` becomes 16 GiB and later allocations use 8 MiB alignment. With dual boot, Linux and macOS get equal total shares within 8 MiB; `linux_rootfs` is 60 GiB and `linux_data` takes the remainder. `macos_root` is at least 48 GiB, so a later, larger system volume can be flashed in place without repartitioning and erasing Data; a longer full logical length of `root.img` is rounded up to alignment instead, never the sparse file's allocated disk space. `macos_esp` must have the EFI System type; `macos_root` and `macos_data` must have the Apple APFS type.
 

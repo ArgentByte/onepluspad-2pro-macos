@@ -44,7 +44,7 @@ Midway the command starts the tablet once to read its memory map, and does not t
 | --- | --- |
 | Android `userdata`, `metadata` | Erased; `userdata` shrinks to 16 GiB |
 | Space after `userdata` | Repartitioned for macOS, plus Linux with dual boot |
-| `boot_a` | Replaced by the macOS boot entry; with dual boot it first holds the RAM installer, and becomes the coexistence entry after Linux is installed |
+| `boot_a` | Replaced by the macOS boot entry; with dual boot it first holds the RAM installer, then Linux's installer writes Ubuntu, and Ubuntu turns it into the coexistence entry |
 | `init_boot_a`, `vendor_boot_a` | Written only when the stock Android triplet is flashed back: restoring Android, or before installing Linux with dual boot |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Never written by installation or upgrades |
 
@@ -94,30 +94,13 @@ After the backup, the installer writes the RAM installer to `boot_a` and reads i
 
 2. Install Linux with the commands the installer prints at the end: flash the stock triplet from `--work/backup/android/` back with fastboot and boot Android, then run the Linux project's installer with `--phase backup`, `--phase prepare --rootfs …` and `--phase install --erase-linux` in turn. The Linux installer has its own prerequisites (rooted Android, KernelSU switching components, adb and its build environment); prepare them as its documentation says. It installs Linux and does nothing for macOS.
 
-3. Write the coexistence entry: once the tablet has started Ubuntu, return it to bootloader fastboot and, with the same bundle, preview and then execute.
+3. Install the macOS entry in Ubuntu: this needs Ubuntu kernel v1.0.1 or later. Copy the repository you built from and the bundle's `macos-entry.bin` to the tablet, then run, in the tablet's Ubuntu, from the repository root:
 
    ```sh
-   python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
-     --work /path/to/private-coexist
-   python3 tools/install update --serial DEVICE_SERIAL --bundle /path/to/build/bundle-dual \
-     --work /path/to/private-coexist --execute
+   sudo boot/select/launcher/install /path/to/macos-entry.bin
    ```
 
-   The entry is written only when `boot_a` holds exactly the Ubuntu this bundle is built for (the same kernel, command line, OS version, `init_boot_a` and `vendor_boot_a`). Otherwise nothing is written and each difference is listed, for example an upgraded Ubuntu kernel or Android being active. The old `boot_a` is saved to `--work/update-backup/<time>/`, the new one is read back, and the tablet restarts into Ubuntu.
-
-4. In the tablet's Ubuntu, refresh the switch archive and install the "Restart to macOS" menu entry: copy the repository you built from and the bundle's `boot-dual.img` to the tablet, then run, on the tablet, from the repository root:
-
-   ```sh
-   live=$(sudo sha256sum /dev/disk/by-partlabel/boot_a)
-   sudo python3 tools/boot-update-switch-store.py --install /path/to/boot-dual.img \
-     --live-boot-sha256 "${live%% *}"
-   sudo erhai-switch verify --slot _a
-   sudo boot/select/launcher/install
-   ```
-
-   The first three commands store the coexistence entry in the `erhai-switch` Ubuntu archive; without this, switching from Android back to Ubuntu restores the old entry without macOS. The last one adds "Restart to macOS" to the application menu: one click starts macOS once, and the next restart returns to Ubuntu. Clicking restarts immediately, so save your work first.
-
-   Installing the menu entry holds Ubuntu's kernel package `erhai-kernel` at its current version (`apt-mark` shows it as held), because upgrading it writes a plain Ubuntu entry over the coexistence entry, after which macOS cannot be started. Do not release the hold; to change the kernel, first rebuild the coexistence entry for the new kernel; see the [coexistence entry](../boot/select/README.en.md#preserve-switching-between-android-ubuntu-and-macos).
+   Ubuntu composes the coexistence entry from its installed kernel and this file, and `erhai-switch` writes it to its switch archive and to `boot_a`; switching back from Android restores the same entry. The command also adds "Restart to macOS" to the application menu: one click starts macOS once, and the next restart returns to Ubuntu. Clicking restarts immediately, so save your work first. Each later Ubuntu kernel upgrade composes the entry again with the new kernel; see the [selector guide](../boot/select/README.en.md).
 
 ## Upgrade
 
@@ -126,7 +109,7 @@ To move an installed system to a new version, use `tools/install update`. **It r
 | Content | During an upgrade |
 | --- | --- |
 | `BOOT.BIN` and `VERSION` on the ESP | Replaced by the new version: the kernel, the drivers and the project's own components are all in `BOOT.BIN` |
-| `boot_a` | Written only when the new bundle's boot image differs from the one on the tablet |
+| `boot_a` | macOS only: written when the new bundle's boot image differs from the one on the tablet. With dual boot it is read, never written |
 | Other firmware, calibration files and the identity file on the ESP | Kept; a missing identity file is generated and added |
 | System volume (`macos_root`), Data (your files and settings), Android, partition table | Untouched |
 
@@ -136,7 +119,7 @@ The installer decides from the installed `VERSION` whether an upgrade applies; i
 
 - The new bundle's system volume and Data capacity must match the installed ones. The installer checks the system volume's code identity (the code-signing hashes of all its programs), its build inputs (the Apple system images, the files on the volume and the scripts that assemble it) and the Data length, not the image bytes, so a fresh clone or a rebuild in another directory still upgrades in place. Changing the system volume or the Data capacity needs a new installation.
 - Without a recognizable `VERSION` on the ESP it refuses rather than guess compatibility.
-- With dual boot, it updates `boot_a` only when it holds the coexistence entry for this bundle's Ubuntu kernel. If Ubuntu's kernel has been upgraded, or Android is currently switched in, it stops; switch back to Ubuntu first, or use a bundle built for the current kernel.
+- With dual boot, `boot_a` belongs to Ubuntu, which composes the entry. When the entry in `boot_a` carries a different macOS half from the new bundle's, the installer ends with a NEXT line: run step 3 of [dual boot](#dual-boot) again with the new `macos-entry.bin`.
 
 Build the new version's bundle as in [preparation](#preparation), with the installed layout; put the tablet in fastboot, preview, then execute:
 
@@ -230,5 +213,4 @@ The installer checks the backup's device, disk and protected partitions, writes 
 ### Back to Ubuntu with dual boot
 
 - **From macOS to Ubuntu**: just restart normally. The coexistence entry boots Ubuntu by default; "Restart to macOS" applies only to the next boot. If macOS does not start, the boot guard also restarts the tablet into Ubuntu.
-- **Ubuntu can no longer start macOS**: an upgrade of the kernel package `erhai-kernel` replaced the coexistence entry; see the kernel hold in step 4 of [dual boot](#dual-boot).
-- **From Android to Ubuntu**: use the Linux project's `erhai-switch to-ubuntu`. If the switch archive was not refreshed as in step 4 of [dual boot](#dual-boot), switching back restores the old entry without macOS.
+- **From Android to Ubuntu**: use the Linux project's `erhai-switch to-ubuntu`; it restores the coexistence entry from the switch archive.
