@@ -98,9 +98,15 @@ def build(output, inputs, recipe, size):
             subprocess.run([sys.executable, REPO / 'tools/fetch-inputs.py', 'fetch', '--lock', fetch_lock, '--cache', cache.parent,
                             '--source', version, '--only', m['file']], check=True)
         path = cache / name
-        with path.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != m.get('plain_sha256', m['sha256']):
-                raise ValueError(f'Wrong {name} digest; supply the pinned input at {local}')
+        want = m.get('plain_sha256', m['sha256'])
+        # Each member is hashed once per file: the stamp names the file (device, inode, size, mtime) it verified.
+        stamp, st = cache / (name + '.verified'), path.stat()
+        seen = f'{st.st_dev} {st.st_ino} {st.st_size} {st.st_mtime_ns} {want}\n'
+        if not stamp.is_file() or stamp.read_text() != seen:
+            with path.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != want:
+                    raise ValueError(f'Wrong {name} digest; supply the pinned input at {local}')
+            stamp.write_text(seen)
         images[m['component']] = path
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
     tools = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())
