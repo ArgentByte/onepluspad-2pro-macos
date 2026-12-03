@@ -101,3 +101,4 @@ droidvm/pr2-nojop-all-pac-keys-off.patch
 local/0100-exec-let-plugin-hosts-run-keys-off-with-native-PAC.patch
 local/0101-arm64-keep-a-time-set-in-the-PMIC-RTC-s-offset-cell.patch
 local/0102-arm64-end-a-restart-or-power-off-that-hangs-after-reboot-2.patch
+local/0103-config-take-the-code-signing-and-security-options-of-MacOSX.patch
