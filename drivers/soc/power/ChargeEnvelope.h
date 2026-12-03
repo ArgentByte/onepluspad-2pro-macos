@@ -127,4 +127,73 @@ inline const Step *entry(int soc, int temp, int mv) {
     if (!curve || mv <= 0 || mv >= cellCv(temp)) return nullptr;
     return &curve->steps[start(curve, mv)];
 }
+
+// The battery curve a SUPERVOOC adapter asks for (ASK_BAT_MODEL): six 7-bit
+// rows sent last row first. Origin: the same commit,
+// drivers/power/supply/sc8547a.c svooc_batt_sys_curve, from
+// oplus-chg-erhai-common.dtsi svooc_batt_sys_curve.
+static const uint8_t svoocBattSys[6][7] = {
+    {0, 1, 0, 1, 0, 0, 0},   // 4000 mA
+    {1, 1, 1, 1, 0, 0, 0},   // 4604 mV
+    {0, 0, 1, 1, 0, 1, 0},   // 2600 mA
+    {1, 1, 1, 1, 0, 0, 0},   // 4604 mV
+    {0, 0, 0, 1, 0, 1, 1},   // 1100 mA
+    {1, 1, 1, 1, 0, 0, 0},   // 4604 mV
+};
+
+// SUPERVOOC low-current full. Origin: the same commit,
+// drivers/power/supply/erhai_svooc_lcf.h (derived from Oplus
+// oplus_strategy_low_curr_full.c, OnePlus cc463675855a), domestic
+// erhai-common.dtsi svooc_lcf_strategy (24924/24926), with jiffies replaced
+// by milliseconds. Positive ma charges the cell; the exit/alarm column is
+// not consulted by the vendor's decision.
+struct SvoocLcf {
+    int region = 0, previous = 0;
+    unsigned tempCount = 0, fullCount = 0;
+    uint64_t next = 0;
+
+    static int regionOf(int temp) {
+        static const int bounds[] = {0, 50, 120, 160, 210, 380, 440};
+        for (unsigned i = 0; i + 1 < 7; i++)
+            if (temp >= bounds[i] && temp < bounds[i + 1]) return int(i);
+        return 6;
+    }
+    void start(int temp, uint64_t now) {
+        *this = {};
+        region = regionOf(temp);
+        previous = 6;
+        next = now + 1000;   // VOOC_CURR_EVENT_TIME
+    }
+    bool update(int temp, int mv, int ma, uint64_t now) {
+        static const struct { int ma, mv; } rows[6][5] = {
+            {{600, 4520}, {575, 4510}, {550, 4500}, {525, 4490}, {500, 4480}},
+            {{1750, 4545}, {1700, 4540}, {1650, 4525}, {1550, 4515}, {1450, 4505}},
+            {{1750, 4545}, {1700, 4540}, {1600, 4525}, {1500, 4515}, {1350, 4505}},
+            {{1950, 4545}, {1900, 4540}, {1800, 4525}, {1700, 4515}, {1550, 4505}},
+            {{1950, 4545}, {1900, 4540}, {1800, 4525}, {1700, 4515}, {1550, 4505}},
+            {{2600, 4540}, {2400, 4510}, {2000, 4500}, {1500, 4490}, {1000, 4480}},
+        };
+        bool low = false;
+        if (now < next) return false;
+        next = now + 1000;
+        const int r = regionOf(temp);
+        // Preserve the stock two observations of a changed region.
+        if (r != previous && ++tempCount >= 2) {
+            previous = region = r;
+            tempCount = 0;
+        }
+        if (region >= 6) return false;
+        for (unsigned i = 0; i < 5; i++)
+            if (ma <= rows[region][i].ma && mv >= rows[region][i].mv) {
+                low = true;
+                break;
+            }
+        if (!low) fullCount = 0;
+        else if (++fullCount > 6) {
+            fullCount = 0;
+            return true;
+        }
+        return false;
+    }
+};
 }
