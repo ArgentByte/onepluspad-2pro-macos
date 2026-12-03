@@ -10,7 +10,6 @@ import runpy
 from pathlib import Path
 import shlex
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
@@ -980,7 +979,6 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
     """Build everything tools/install takes for one layout. The desktop step reuses the products the
     output directory already holds; the steps after it take minutes and are always redone."""
     work = output / 'bundle-work'
-    linux = output / 'linux/Image'
     installer = output / 'ram-installer'
     loader = output / 'boot-esp-persistent.img'
     volumes = output / 'desktop/volumes'
@@ -1016,10 +1014,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         step('XNU kernel (reused)', python, __file__, 'kernel', '--inputs', inputs, '--output', output)
     else:
         step('XNU kernel update', python, __file__, 'kernel-update', '--inputs', inputs, '--output', output)
-    step('Linux kernel for the RAM installer and the dual-boot selector' + (' (reused)' if linux.is_file() else ''),
-         python, REPO / 'tools/boot-build-linux.py', '--inputs', inputs, '--output', linux.parent)
-    step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--linux-image', linux,
-         '--output', installer)
+    step('RAM installer', python, REPO / 'tools/installer-build', '--inputs', inputs, '--output', installer)
     if not memory_map.is_file():
         step('Memory map, read from the tablet in bootloader fastboot (read-only RAM session)',
              python, REPO / 'tools/install', 'inspect', '--serial', serial or 'SERIAL',
@@ -1039,11 +1034,9 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
          '--macos-image', loader, '--output', work / 'direct')
     selector = []
     if layout == 'dual':
-        step('Dual-boot selector image', python, REPO / 'tools/boot-build-coexist.py', '--inputs', inputs,
-             '--macos-image', loader, '--linux-image', linux, '--output', work / 'combined.img')
-        step('Sealed selector image', python, REPO / 'tools/boot-seal-coexist.py', '--inputs', inputs,
-             '--image', work / 'combined.img', '--output', work / 'sealed')
-        selector = ['--boot-dual', work / 'sealed/boot.img']
+        step('macOS entry file for the Ubuntu boot selector', python, REPO / 'tools/boot-build-coexist.py',
+             '--macos-image', loader, '--output', work / 'macos-entry.bin')
+        selector = ['--entry', work / 'macos-entry.bin']
     step('Install bundle', python, REPO / 'tools/installer-pack', '--inputs', inputs,
          '--installer-image', installer / 'installer.img', '--root', root, '--payload', output / 'BOOT.BIN',
          '--boot-macos', work / 'direct/boot.img', *selector, '--layout', layout, '--data-size-mib', size,

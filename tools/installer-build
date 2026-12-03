@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the bounded RAM installer from pinned Linux and Ubuntu binaries, sealed to fill boot_a."""
+"""Build the bounded RAM installer from the released Linux kernel and pinned Ubuntu binaries, sealed to fill boot_a."""
 import argparse
 import gzip
 import hashlib
@@ -10,12 +10,8 @@ from pathlib import Path
 import re
 import runpy
 import shutil
-import stat
-import struct
 import subprocess
-import sys
 import tomllib
-import urllib.request
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -46,7 +42,7 @@ def runnable(root):
             raise ValueError(f'{path.name} is not executable')
         if target.read_bytes()[:4] != b'\x7fELF':
             continue
-        report = subprocess.run(['aarch64-linux-gnu-readelf', '-ldW', target], check=True,
+        report = subprocess.run(['llvm-readelf', '-ldW', target], check=True,
                                 capture_output=True, text=True).stdout
         for interp in re.findall(r'program interpreter: (\S+)\]', report):
             loader = root / interp.lstrip('/')
@@ -87,58 +83,32 @@ def native(work):
     for source, target in [('init', 'init'), ('server', 'bin/installer-server'), ('device', 'bin/installer-device')]:
         shutil.copy2(REPO / 'boot/installer' / source, root / target)
     # The SoC identity for the sensor pack (/sys/devices/soc0 and debugfs qcom_socinfo) comes from the
-    # released kernel's socinfo module; the pinned rebuild shares its release, configuration and symbols.
-    coexist = runpy.run_path(str(REPO / 'tools/boot-build-coexist.py'))
-    build = runpy.run_path(str(REPO / 'tools/build'))
-    linux, _, dtb, _, version, addresses, capacity = coexist['linux_inputs'](work / 'inputs' / build['PIN']['linux_boot']['filename'], work)
-    module, = (work / 'package').glob('usr/lib/modules/*/kernel/drivers/soc/qcom/socinfo.ko')
+    # released kernel's socinfo module, which its RAM image does not load.
     (root / 'lib/modules').mkdir()
-    shutil.copyfile(module, root / 'lib/modules/socinfo.ko')
-    subprocess.run(['aarch64-linux-gnu-gcc', '-nostdlib', '-static', '-s', '-Wl,--build-id=none',
-                    REPO / 'boot/installer/reboot-bootloader.S', '-o', root / 'bin/reboot-bootloader'], check=True)
+    shutil.copyfile(REPO / 'boot/installer/socinfo.ko', root / 'lib/modules/socinfo.ko')
+    subprocess.run(['clang', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-s',
+                    '-Wl,--build-id=none', REPO / 'boot/installer/reboot-bootloader.S', '-o', root / 'bin/reboot-bootloader'],
+                   check=True)
     config = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['installer']
-    seconds = json.loads((work / 'options.json').read_text())['session_seconds']
+    options = json.loads((work / 'options.json').read_text())
+    seconds = options['session_seconds']
     (root / 'etc/installer-board').write_text(
         f'DISK={config["disk"]}\nUSB_VENDOR={config["usb_vendor"]}\nUSB_PRODUCT={config["usb_product"]}\nSESSION_SECONDS={seconds}\n')
     runnable(root)
     newc(root, work / 'initramfs.cpio.gz')
     (work / 'initramfs.list').write_text('\n'.join(str(p.relative_to(root)) for p in sorted(root.rglob('*'))) + '\n')
-    image = (work / 'Image').read_bytes()
-    pin = tomllib.loads((REPO / 'pins/linux-build.lock.toml').read_text())['release']
-    if hashlib.sha256(image).hexdigest() != pin['image_sha256']:
-        raise ValueError('Linux Image differs from pinned rebuild')
+    composer = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))
     cmdline = b'rdinit=/init erhai.installer=1 console=tty0 panic=10 softlockup_panic=1 cpuidle.off=1'
     # Disable deep idle in this short maintenance boot so the hypervisor does
     # not freeze the watchdog while the entire guest is idle.
-    payload = work / 'payload.img'
-    coexist['write_v2'](payload, image, (work / 'initramfs.cpio.gz').read_bytes(),
-                       dtb, cmdline, version, addresses, capacity)
+    payload = composer['write_v2']((work / 'Image').read_bytes(), (work / 'initramfs.cpio.gz').read_bytes(),
+                                   (work / 'linux.dtb').read_bytes(), cmdline, options['version'], options['addresses'])
     # Seal to the full boot partition: the installer parks this image in boot_a, and the bootloader refuses
-    # `fastboot boot` unless boot_a carries a valid AVB footer. Unsigned, with the release's rollback slot.
-    seal = runpy.run_path(str(REPO / 'tools/boot-seal-coexist.py'))
-    avb = runpy.run_path(str(work / 'avbtool.py'))
-    release, = (work / 'package/usr/lib/erhai/boot').iterdir()
-    _, header, descriptor, properties, _ = seal['descriptors'](avb, release / 'boot.img')
-    checksum = hashlib.sha256(payload.read_bytes()).digest()
+    # `fastboot boot` unless boot_a carries a valid AVB footer.
     sealed = work / 'installer.img'
-    shutil.copyfile(payload, sealed)
-    flags = ['--partition_name', 'boot', '--partition_size', str(capacity), '--algorithm', 'NONE',
-             '--hash_algorithm', descriptor.hash_algorithm,
-             '--salt', hashlib.sha256(b'erhai-avb-salt\0boot\0' + checksum).hexdigest(),
-             '--rollback_index', str(header.rollback_index),
-             '--rollback_index_location', str(header.rollback_index_location)]
-    for index, (key, value) in enumerate(properties.items()):
-        (work / f'prop-{index}').write_bytes(value)
-        flags += ['--prop_from_file', f'{key}:{work / f"prop-{index}"}']
-    subprocess.run([sys.executable, work / 'avbtool.py', 'add_hash_footer', '--image', sealed, *flags], check=True)
-    with sealed.open('rb') as stream:
-        if stream.read(payload.stat().st_size) != payload.read_bytes() or sealed.stat().st_size != capacity:
-            raise ValueError('Sealing changed the RAM image or missed the boot capacity')
-        stream.seek(-64, os.SEEK_END)
-        if stream.read(4) != b'AVBf':
-            raise ValueError('Missing AVB footer at the end of the boot capacity')
-    output = dict(kernel_sha256=pin['image_sha256'], image_bytes=sealed.stat().st_size,
-                  payload_bytes=payload.stat().st_size, payload_sha256=checksum.hex(),
+    composer['seal'](payload, options['boot_bytes'], 0, 0, REPO / 'tools/build-support/avbtool.py', sealed)
+    output = dict(kernel_sha256=hashlib.sha256((work / 'Image').read_bytes()).hexdigest(), image_bytes=sealed.stat().st_size,
+                  payload_bytes=len(payload), payload_sha256=hashlib.sha256(payload).hexdigest(),
                   initramfs_bytes=(work / 'initramfs.cpio.gz').stat().st_size, session_seconds=seconds,
                   cmdline=cmdline.decode())
     (work / 'build.json').write_text(json.dumps(output, indent=2) + '\n')
@@ -148,7 +118,6 @@ def native(work):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inputs', type=Path, required=True)
-    p.add_argument('--linux-image', type=Path, required=True, help='Pinned rebuilt Image from boot/select')
     p.add_argument('--output', type=Path, required=True, help='New build directory')
     p.add_argument('--session-seconds', type=int, default=900,
                    help='return to fastboot after this long without a host command, or with one still running')
@@ -160,17 +129,19 @@ def main():
     (work / 'inputs').mkdir()
     build = runpy.run_path(str(REPO / 'tools/build'))
     lock = tomllib.loads((REPO / 'pins/installer.lock.toml').read_text())
-    for pin in [*lock['deb'], build['PIN']['linux_boot']]:
+    for pin in lock['deb']:
         build['stage_file'](pin, args.inputs.resolve(), work / 'inputs' / pin['filename'])
-    shutil.copyfile(args.linux_image, work / 'Image')
-    runpy.run_path(str(REPO / 'tools/boot-seal-coexist.py'))['avb_tool'](work)
-    (work / 'options.json').write_text(json.dumps({'session_seconds': args.session_seconds}))
-    linux = runpy.run_path(str(REPO / 'tools/boot-build-linux.py'))
-    image = linux['toolchain'](args.inputs.resolve(), work)
+    linux = build['linux_release'](args.inputs.resolve(), work / 'inputs')
+    (work / 'Image').write_bytes(linux['kernel'])
+    (work / 'linux.dtb').write_bytes(linux['dtb'])
+    (work / 'options.json').write_text(json.dumps(dict(session_seconds=args.session_seconds, version=linux['version'],
+                                                       addresses=linux['addresses'],
+                                                       boot_bytes=build['boot_board']()['boot_bytes'])))
+    image = build['container_image'](args.inputs.resolve(), work)
     subprocess.run(['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
                     '--memory=14g', '--memory-swap=20g', '--cpus', str(min(8, os.cpu_count() or 1)), '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{REPO}:/project:ro', '-v', f'{work}:/work', '-e', 'PYTHONDONTWRITEBYTECODE=1',
-                    image, 'python3', '-c',
+                    '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', image, 'python3', '-c',
                     'import runpy; from pathlib import Path; runpy.run_path("/project/tools/installer-build")["native"](Path("/work"))'],
                    check=True)
     print(work / 'installer.img')

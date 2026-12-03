@@ -79,29 +79,25 @@ def sealed_boot(data):
     return (data + bytes(BOOT_BYTES))[:BOOT_BYTES - 64] + b'AVBf' + bytes(60)
 
 
-def coexist(macos, linux=b'linux'):
-    # Minimal combined v2 image: the kernel field's first branch targets the selector at 64, the macOS half follows.
-    page = 4096
-    kernel = bytearray(linux.ljust(64, b'\0'))
-    kernel[4:8] = (0x14000000 | (64 - 4) // 4).to_bytes(4, 'little')
-    kernel += macos
-    header = bytearray(page)
-    header[:8] = b'ANDROID!'
-    struct.pack_into('<5I', header, 8, len(kernel), 0, 4, 0, 0)
-    struct.pack_into('<2I', header, 36, page, 2)
-    struct.pack_into('<I', header, 1648, 4)
-    return sealed_boot(bytes(header) + bytes(kernel).ljust(page, b'\0') + b'ramd'.ljust(page, b'\0') + b'dtb!')
+COMPOSER = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))
+BOARD = dict(kernel_load=0, initrd_top=1 << 30, dtb_window=1 << 20, splash_base=0, splash_size=0, boot_bytes=1 << 23)
 
 
-def plain_ubuntu(kernel=b'Linux version 7.4.0-fixture (builder@host) #1 SMP',
-                 cmdline=b'rdinit=/init erhai.root=PARTLABEL=linux_rootfs', os_version=0x1e0001a7):
-    # Android v4 boot as the Linux installer leaves it in boot_a: kernel, command line and OS version only.
-    header = bytearray(4096)
-    header[:8] = b'ANDROID!'
-    struct.pack_into('<4I', header, 8, len(kernel), 0, os_version, 1584)
-    struct.pack_into('<I', header, 40, 4)
-    header[44:44 + len(cmdline)] = cmdline
-    return sealed_boot(bytes(header) + kernel)
+def macos_entry(path, shim=b'macos-new'):
+    # A selector stand-in: two instructions and the parameter block the composer fills.
+    selector = b'\x1f\x20\x03\xd5' * 2 + b'ERHSEL01' + struct.pack('<QQQII', 64, 0, 0, 0, 0)
+    COMPOSER['write_entry'](path, selector, shim, BOARD)
+    return path
+
+
+def entry_boot(entry):
+    # boot_a as the composer on the tablet writes it from a Linux Image, with a stand-in AVB footer.
+    image = bytearray(4096)
+    struct.pack_into('<IIQQ', image, 0, 0xd503201f, 0x14000000 | (64 - 4) // 4, 0, 8192)
+    image[56:60] = b'ARMd'
+    parts = COMPOSER['read_entry'](entry)
+    kernel = COMPOSER['compose_kernel'](bytes(image), parts['selector'], parts['shim'])
+    return COMPOSER['write_v2'](kernel, b'ramd', b'dtb!', b'rdinit=/init', 0, (0, 0, 0, 0)) + b'AVBf' + bytes(60)
 
 
 # This tablet's persist registry and SoC identity as the RAM installer reports them (mainline socinfo), and the
@@ -316,7 +312,7 @@ class Acceptance(unittest.TestCase):
         self.bundle = self.root / 'bundle'
         self.bundle.mkdir()
         files = {}
-        for role in ('installer', 'root', 'esp', 'payload', 'version', 'boot_macos', 'boot_dual'):
+        for role in ('installer', 'root', 'esp', 'payload', 'version', 'boot_macos', 'entry'):
             path = self.bundle / role
             if role == 'esp':
                 with path.open('wb') as stream:
@@ -331,22 +327,18 @@ class Acceptance(unittest.TestCase):
             elif role == 'root':
                 path.write_bytes(struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, 4096, 48 * GIB // 4096,
                                              1, 0, 0xCAC2, 0, 48 * GIB // 4096, 16, 0))
+            elif role == 'entry':
+                macos_entry(path)
             else:
                 sealed = role.startswith('boot_') or role == 'installer'
-                data = (coexist(b'macos-new') if role == 'boot_dual' else
-                        sealed_boot(b'installer rdinit=/init erhai.installer=1') if role == 'installer' else
+                data = (sealed_boot(b'installer rdinit=/init erhai.installer=1') if role == 'installer' else
                         sealed_boot(role.encode()) if sealed else role.encode())
                 path.write_bytes(data)
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
-        # The plain Ubuntu triplet the bundle's entry is built from: plain_ubuntu() and the fixture's other two.
-        kernel = plain_ubuntu()[4096:4096 + struct.unpack_from('<I', plain_ubuntu(), 8)[0]]
-        ubuntu = dict(kernelrelease='7.4.0-fixture', kernel_sha256=sha(kernel), os_version=0x1e0001a7,
-                      cmdline='rdinit=/init erhai.root=PARTLABEL=linux_rootfs', boot_a=sha(plain_ubuntu()),
-                      **{n: sha(sealed_boot(n.encode())) for n in ('init_boot_a', 'vendor_boot_a')})
         self.manifest = dict(format=1, version='test-new', root_bytes=48 * GIB, data_bytes=8 * GIB,
                              root_sha256='f' * 64, root_code_sha256='c' * 64, root_inputs_sha256='a' * 64,
                              memory_sha256=main.memory_identity(memory_record(FDT_12, self.root)),
-                             files=files, ubuntu=ubuntu)
+                             files=files)
         (self.bundle / 'install.json').write_text(json.dumps(self.manifest))
         self.log = io.StringIO()
 
@@ -596,7 +588,7 @@ class Acceptance(unittest.TestCase):
                 app = self.app(action=action, apply=True, layout=layout, table=stock_table() if layout == 'macos' else None)
                 app.args.work = app.work = self.root / f'memory-{action}-{layout}'
                 app.channel.files['/sys/firmware/fdt'] = FDT_16
-                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                app.channel.live['boot_a'] = entry_boot(app.file('entry'))
                 with self.assertRaisesRegex(ValueError, 'different memory map'):
                     self.run_app(app)
                 self.assertFalse(self.writes(app))
@@ -644,14 +636,13 @@ class Acceptance(unittest.TestCase):
 
     def test_update_keeps_data_and_root(self):
         app = self.app(action='update', apply=True)
-        app.channel.live['boot_a'] = coexist(b'macos-old')
+        app.channel.live['boot_a'] = entry_boot(app.file('entry'))
         self.run_app(app)
         writes = self.writes(app)
         self.assertTrue(writes)
         self.assertNotIn('macos_root', str(writes))
         self.assertNotIn('macos_data', str(writes))
         self.assertNotIn('erase', str(app.fb.commands))
-        self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
 
     def test_update_changes_the_project_image_and_keeps_data(self):
         # The project's components are part of BOOT.BIN: a new image arrives with the payload alone, whether the
@@ -663,7 +654,7 @@ class Acceptance(unittest.TestCase):
             app.args.work = app.work = self.root / f'update-project-{i}'
             if before:
                 app.channel.version['project_sha256'] = before
-            app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+            app.channel.live['boot_a'] = entry_boot(app.file('entry'))
             self.run_app(app)
             writes = self.writes(app)
             self.assertTrue(writes)
@@ -673,22 +664,6 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
             self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/VERSION'], app.file('version').read_bytes())
             self.assertIn('Project image: ' + (before or 'none'), self.log.getvalue())
-
-    def test_update_refuses_a_foreign_boot(self):
-        # A plain Ubuntu boot after a kernel upgrade, another kernel's entry, or Android after a switch.
-        for i, live in enumerate((sealed_boot(b'ANDROID!plain'), coexist(b'macos-old', linux=b'other'))):
-            app = self.app(action='update', apply=True)
-            app.args.work = app.work = self.root / f'update-foreign-{i}'
-            app.channel.live['boot_a'] = live
-            with self.assertRaisesRegex(ValueError, 'does not hold the Ubuntu'):
-                self.run_app(app)
-            self.assertFalse(self.writes(app))
-
-    def test_update_unchanged_boot_skips_flash(self):
-        app = self.app(action='update', apply=True)
-        app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
-        self.run_app(app)
-        self.assertFalse(any('flash' in c for c in app.fb.commands))
 
     def test_sensor_pack_equals_the_generator_output(self):
         # Reference: the generator on Android's copy of persist/sensors and soc0, with the stock configuration.
@@ -743,7 +718,7 @@ class Acceptance(unittest.TestCase):
                 self.log = io.StringIO()
                 app = self.app(action='update', apply=True, layout='dual')
                 app.args.work = app.work = self.root / f'update-pack-{fail}'
-                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                app.channel.live['boot_a'] = entry_boot(app.file('entry'))
                 del app.channel.files['/run/esp/' + sensors.PACK]
                 app.channel.sensors_fail = fail
                 self.run_app(app)
@@ -780,7 +755,7 @@ class Acceptance(unittest.TestCase):
                 self.log = io.StringIO()
                 app = self.app(action='update', apply=True, layout='dual')
                 app.args.work = app.work = self.root / f'update-identity-{present}'
-                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                app.channel.live['boot_a'] = entry_boot(app.file('entry'))
                 if not present:
                     del app.channel.files['/run/esp/' + identity.FILE]
                 self.run_app(app)
@@ -809,42 +784,24 @@ class Acceptance(unittest.TestCase):
             with self.assertRaises(ValueError):
                 identity.pack(ecid, mac)
 
-    def test_update_writes_the_entry_over_its_plain_ubuntu(self):
-        # After the Linux installer: boot_a is the plain Ubuntu the entry is built from; the ESP is current.
-        app = self.app(action='update', apply=True, layout='dual')
-        app.channel.live['boot_a'] = plain_ubuntu()
-        app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'] = app.file('payload').read_bytes()
-        app.channel.files['/run/esp/EFI/DARWIN/VERSION'] = app.file('version').read_bytes()
-        self.run_app(app)
-        self.assertEqual(app.channel.live['boot_a'], app.file('boot_dual').read_bytes())
-        run, = (app.work / 'update-backup').iterdir()
-        self.assertEqual((run / 'boot_a.img').read_bytes(), plain_ubuntu())
-        self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c], ['boot_a'])
-        # Read back from the RAM installer after the write; the unchanged ESP is neither copied nor written.
-        flash = next(i for i, c in enumerate(app.fb.commands) if 'flash' in c)
-        self.assertIn('boot', [c[0] for c in app.fb.commands[flash:]])
-        self.assertEqual(app.channel.commands.count('sha256sum /dev/disk/by-partlabel/boot_a'), 1)
-        self.assertFalse(any('vfat -o rw' in c or 'DOWNLOAD /run/esp' in c for c in app.channel.commands))
-        self.assertEqual(app.fb.commands[-1], ('reboot',))
-
-    def test_update_names_what_differs_from_its_ubuntu(self):
-        android = sealed_boot(b'Android kernel'.ljust(64, b'\0'))
-        cases = [(plain_ubuntu(kernel=b'Linux version 7.5.0-newer (builder@host) #1 SMP'), {}, 'kernel: boot_a holds 7.5.0-newer'),
-                 (plain_ubuntu(cmdline=b'rdinit=/init quiet'), {}, 'command line'),
-                 (plain_ubuntu(os_version=0x1e0001a8), {}, 'OS version'),
-                 (plain_ubuntu(), {'init_boot_a': sealed_boot(b'other')}, 'init_boot_a .generic ramdisk.'),
-                 (plain_ubuntu(), {'vendor_boot_a': sealed_boot(b'other')}, 'vendor_boot_a .vendor ramdisk and DTB.'),
-                 (plain_ubuntu()[:-64] + b'AVBf' + bytes(59) + b'x', {}, 'rest of the image'),
-                 (android, {}, 'neither a combined entry'),
-                 (coexist(b'macos-old', linux=b'other'), {}, 'kernel of the Ubuntu in boot_a')]
-        for i, (boot, others, message) in enumerate(cases):
-            with self.subTest(message):
-                app = self.app(action='update', apply=True, layout='dual')
-                app.args.work = app.work = self.root / f'update-differs-{i}'
-                app.channel.live.update(others, boot_a=boot)
-                with self.assertRaisesRegex(ValueError, message):
-                    self.run_app(app)
-                self.assertFalse(self.writes(app))
+    def test_dual_update_leaves_boot_a_to_ubuntu(self):
+        # boot_a is the entry the tablet composed, with this bundle's or another build's macOS half, or Android
+        # after a switch. The ESP is updated; boot_a is read, never written.
+        cases = [(entry_boot(self.bundle / 'entry'), False),
+                 (entry_boot(macos_entry(self.root / 'older-entry', shim=b'macos-old')), True),
+                 (sealed_boot(b'ANDROID!plain'), False)]
+        for i, (live, stale) in enumerate(cases):
+            with self.subTest(i=i):
+                self.log = io.StringIO()
+                app = self.app(action='update', apply=True)
+                app.args.work = app.work = self.root / f'update-entry-{i}'
+                app.channel.live['boot_a'] = live
+                self.run_app(app)
+                self.assertFalse(any('flash' in c or 'erase' in c for c in app.fb.commands))
+                self.assertEqual(app.channel.live['boot_a'], live)
+                self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
+                self.assertEqual('NEXT boot_a holds the macOS entry of another build' in self.log.getvalue(), stale)
+                self.assertEqual(app.fb.commands[-1], ('reboot',))
 
     def test_execute_switch(self):
         base = ['--serial', SERIAL, '--bundle', str(self.bundle), '--work', str(self.root / 'cli')]
@@ -872,7 +829,7 @@ class Acceptance(unittest.TestCase):
                 app = self.app(action='update', apply=True)
                 app.args.work = app.work = self.root / f'update-code-{i}'
                 app.channel.version = dict(installed, version='test-old', data_bytes=8 * GIB)
-                app.channel.live['boot_a'] = app.file('boot_dual').read_bytes()
+                app.channel.live['boot_a'] = entry_boot(app.file('entry'))
                 if refusal:
                     with self.assertRaisesRegex(ValueError, refusal + '.*reinstall the system volume'):
                         self.run_app(app)

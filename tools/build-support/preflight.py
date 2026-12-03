@@ -22,7 +22,7 @@ GIB = 1 << 30
 # A complete dual-layout output measured 71 GiB; a rebuilt bundle on a finished output about 23 GiB.
 FRESH_OUTPUT_GIB = 75
 BUNDLE_OUTPUT_GIB = 25
-# The three build images (kit, Apple linker, Linux toolchain) take about 6 GB, plus their build layers.
+# The two build images (kit, Apple linker) take about 4 GB, plus their build layers.
 DOCKER_GIB = 10
 
 # (program, Debian/Ubuntu package, what calls it on the host)
@@ -150,7 +150,7 @@ def check(output, inputs, memory_map, serial, pin, digest):
         problems.append('host: /dev/kvm is missing or not readable and writable by this user (APFS helper VM; '
                         'enable virtualization and add the user to the kvm group)')
     if (os.cpu_count() or 0) < 8:
-        problems.append(f'host: the Linux kernel, RAM installer and bundle containers request 8 CPUs '
+        problems.append(f'host: the RAM installer and bundle containers request 8 CPUs '
                         f'(docker run --cpus 8) and Docker refuses more than this host has ({os.cpu_count()})')
     if not memory_map.is_file():
         if not serial:

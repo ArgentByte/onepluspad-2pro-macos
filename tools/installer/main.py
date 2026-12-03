@@ -27,6 +27,7 @@ from transport import Fastboot, Serial, preflight, quote
 
 TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
 MEMORY_RULES = Path(__file__).resolve().parents[1] / 'erhai-memory.py'
+COMPOSER = Path(__file__).resolve().parents[2] / 'boot/select/compose-coexist'
 
 
 def digest(path):
@@ -51,40 +52,16 @@ def memory_identity(record):
     return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def linux_half(data):
-    """Everything in a combined v2 boot image except the macOS half, item by item: OS version, command line,
-    the Linux part of the kernel field (up to the selector its first branch targets, without the image-size
-    field), ramdisk and DTB. None when the image is not a combined image."""
-    u32 = lambda at: int.from_bytes(data[at:at + 4], 'little')
-    if data[:8] != b'ANDROID!' or u32(40) != 2 or u32(36) != 4096:
+def entry_differs(live, entry_file):
+    """Whether a boot_a image that is a coexistence entry composed on the tablet carries another selector or BootShim
+    than the bundle's macOS entry file; None when boot_a is not such an entry."""
+    composer = runpy.run_path(str(COMPOSER))
+    parts = composer['read_v2'](live)
+    linux = parts and composer['split_kernel'](parts['kernel'])
+    if not linux:
         return None
-    page = 4096
-    up = lambda n: -(-n // page) * page
-    kernel, ramdisk, dtb = u32(8), u32(16), u32(1648)
-    code1 = u32(page + 4)
-    if code1 & 0xFC000000 != 0x14000000:
-        return None
-    selector = (code1 & 0x03FFFFFF) * 4 + 4
-    if not 64 <= selector < kernel:
-        return None
-    k = data[page:page + selector]
-    r = page + up(kernel)
-    d = r + up(ramdisk)
-    sha = lambda part: hashlib.sha256(part).hexdigest()
-    return {'OS version': u32(44), 'command line': sha(data[64:576]), 'kernel': sha(k[:16] + k[24:]),
-            'ramdisk': sha(data[r:r + ramdisk]), 'DTB': sha(data[d:d + dtb])}
-
-
-def plain_boot(data):
-    """Kernel, command line and OS version of an Android v4 boot image, the form of the plain Ubuntu boot_a
-    (its ramdisks are in init_boot_a and vendor_boot_a, the DTB in vendor_boot_a). None for other images."""
-    u32 = lambda at: int.from_bytes(data[at:at + 4], 'little')
-    if data[:8] != b'ANDROID!' or u32(40) != 4:
-        return None
-    kernel = data[4096:4096 + u32(8)]
-    release = re.search(rb'Linux version (\S+)', kernel)
-    return dict(kernel=hashlib.sha256(kernel).hexdigest(), cmdline=data[44:1580].partition(b'\0')[0].decode(errors='replace'),
-                os_version=u32(16), release=release[1].decode(errors='replace') if release else 'an unidentified kernel')
+    entry = composer['read_entry'](entry_file)
+    return composer['compose_kernel'](linux, entry['selector'], entry['shim']) != parts['kernel']
 
 
 class Installer:
@@ -259,8 +236,7 @@ class Installer:
         show(new)
         new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
         cmd = commands(self.table, new)
-        boot_role = 'boot_' + self.args.layout
-        self.file(boot_role)
+        boot_roles = ['boot_macos'] if self.args.layout == 'macos' else []
         if self.args.layout == 'dual':
             self.linux_next()
         self.preview('installer-device boot-info')
@@ -299,13 +275,13 @@ class Installer:
             self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(file)]))
         self.preview_device_files(new)
         if self.args.layout == 'macos':
-            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
+            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file('boot_macos'))]))
         if not self.apply:
             print('Read-only plan. Add --erase-android to execute this destructive installation.')
             return
-        self.verify_files(['root', 'esp', boot_role])
+        self.verify_files(['root', 'esp', *boot_roles])
         live_sizes = self.boot_info()
-        need(self.file(boot_role).stat().st_size == live_sizes['boot_a']['bytes'],
+        need(all(self.file(role).stat().st_size == live_sizes['boot_a']['bytes'] for role in boot_roles),
              'Sealed boot image must fill the boot_a partition')
         self.work.mkdir(parents=True, exist_ok=True)
         # Prepare host images before touching the GPT or erasing any partition.
@@ -385,7 +361,7 @@ class Installer:
         if not self.apply:
             print('Read-only resume plan. Add --erase-android to finish installation.')
             return
-        self.verify_files(['root', 'esp', 'boot_' + self.args.layout])
+        self.verify_files(['root', 'esp', *(['boot_macos'] if self.args.layout == 'macos' else [])])
         encode(self.file('esp'), self.work / 'esp.sparse', first_lba=new.part('macos_esp').first)
         empty_overlay(self.work / 'data-init.sparse', new.part('macos_data').size, self.manifest['data_bytes'])
         if 'device-files:macos_esp' not in self.state['completed'] and not (self.work / 'sensors/erhai-sensors.pack').is_file():
@@ -521,9 +497,8 @@ class Installer:
         print(base + ' --phase backup')
         print(base + ' --phase prepare --rootfs /path/to/rootfs.squashfs')
         print(base + ' --phase install --erase-linux')
-        print('Once Ubuntu has started, return to bootloader fastboot and write the coexistence entry over its boot_a:')
-        print(shlex.join(['python3', 'tools/install', 'update', '--serial', self.args.serial, '--bundle', str(self.bundle),
-                          '--work', '/path/to/new-private-work', '--execute']))
+        print('Once Ubuntu has started, install the macOS entry in it; see step 3 of Dual boot in docs/INSTALL.en.md:')
+        print('sudo boot/select/launcher/install /path/to/' + self.file('entry').name)
 
     def installed_version(self):
         need(all(any(p.name == name and p.kind == kind for p in self.table.parts)
@@ -547,9 +522,11 @@ class Installer:
         self.check_memory()
         installed = self.installed_version()
         esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
-        boot_role = 'boot_' + ('dual' if any(p.name == 'linux_rootfs' for p in self.table.parts) else 'macos')
+        # In the dual layout boot_a belongs to erhai-switch in Ubuntu, which writes the entry the tablet composes;
+        # update reads it only to compare the entry's macOS half with this bundle's.
+        dual = any(p.name == 'linux_rootfs' for p in self.table.parts)
         info = self.boot_info()
-        boot_changes = info['boot_a']['sha256'] != self.manifest['files'][boot_role]['sha256']
+        boot_changes = not dual and info['boot_a']['sha256'] != self.manifest['files']['boot_macos']['sha256']
         # One directory per run, so the same --work serves every later upgrade and each run keeps its own backup.
         backup = self.work / 'update-backup' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         self.preview(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
@@ -560,7 +537,7 @@ class Installer:
                          ' (when either differs from the bundle)')
         self.preview(f'test -f /run/esp/{sensors.PACK}')
         self.preview(f'test -f /run/esp/{identity.FILE}')
-        if boot_changes:
+        if boot_changes or dual:
             self.preview('download /dev/disk/by-partlabel/boot_a -> ' + str(backup / 'boot_a.img'))
         self.preview('umount /run/esp')
         self.preview('when the ESP has no sensor pack:')
@@ -580,7 +557,7 @@ class Installer:
                      f'/run/esp, cp and mv /run/esp/{sensors.PACK} and /run/esp/{identity.FILE}, sha256sum, umount')
         self.preview('sync; reboot-bootloader')
         if boot_changes:
-            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file(boot_role))]))
+            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', 'boot_a', str(self.file('boot_macos'))]))
             self.preview('fastboot boot installer.img; sha256sum /dev/disk/by-partlabel/boot_a; reboot-bootloader')
         if not self.apply:
             print('Read-only update plan. Add --execute to write it; update never erases Android or Data.')
@@ -602,8 +579,8 @@ class Installer:
                  'The installed system volume image differs from this bundle\'s (root_sha256; installed before code '
                  'identities were recorded); reinstall the system volume')
         need(installed['data_bytes'] == self.manifest['data_bytes'], 'The logical Data size differs from this bundle\'s')
-        self.verify_files(['payload', 'version', boot_role])
-        need(self.file(boot_role).stat().st_size == info['boot_a']['bytes'], 'boot_a image capacity differs')
+        self.verify_files(['payload', 'version', 'entry' if dual else 'boot_macos'])
+        need(dual or self.file('boot_macos').stat().st_size == info['boot_a']['bytes'], 'boot_a image capacity differs')
         backup.mkdir(parents=True)
         self.channel.run(f'mkdir -p /run/esp; mount -t vfat -o ro {esp_device} /run/esp')
         try:
@@ -617,18 +594,9 @@ class Installer:
                 for name in ('BOOT.BIN', 'VERSION'):
                     self.channel.download('/run/esp/EFI/DARWIN/' + name, backup / name)
                     need(digest(backup / name) == live[name], f'{name} backup transfer mismatch')
-            if boot_changes:
+            if boot_changes or dual:
                 self.channel.download('/dev/disk/by-partlabel/boot_a', backup / 'boot_a.img')
                 need(digest(backup / 'boot_a.img') == info['boot_a']['sha256'], 'boot_a backup mismatch')
-                if boot_role == 'boot_dual':
-                    # Write the entry only over this bundle's Ubuntu: our entry with another macOS half, or the plain
-                    # Ubuntu boot the entry is built from (after the Linux installer). Anything else (Ubuntu after a
-                    # kernel upgrade, Android after a switch) would be replaced with another kernel or with Ubuntu;
-                    # stop before the ESP is writable.
-                    differences = self.ubuntu_differences((backup / 'boot_a.img').read_bytes(), info)
-                    need(not differences, 'boot_a does not hold the Ubuntu this bundle\'s macOS entry is built for; '
-                         'nothing was written:\n  ' + '\n  '.join(differences) + '\nSwitch to Ubuntu if Android is '
-                         'active; after an Ubuntu kernel upgrade, use a bundle built for that kernel')
             self.channel.run('umount /run/esp')
             # An installation that could not build the sensor pack gets it now; the read is read-only.
             pack = None if has_pack else self.sensor_pack()
@@ -656,45 +624,18 @@ class Installer:
         self.channel.reboot_bootloader()
         if boot_changes:
             need(self.fb.variable('current-slot') == 'a', 'Active slot changed')
-            self.fb.flash('boot_a', self.file(boot_role))
+            self.fb.flash('boot_a', self.file('boot_macos'))
             self.reconnect()
-            need(self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1] == [digest(self.file(boot_role))],
+            need(self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1] == [digest(self.file('boot_macos'))],
                  'boot_a readback differs from the written image; the backup is in ' + str(backup))
             self.channel.reboot_bootloader()
         print('Boot payload ' + ('updated' if esp_changes else 'unchanged') +
               ('; sensor pack added' if pack else '') + ('' if has_identity else '; identity added') +
               ('; boot_a written and read back' if boot_changes else '') + '. Root and Data were not written.')
-        if boot_changes and boot_role == 'boot_dual':
-            print('NEXT In Ubuntu, store this boot_a in the switch archive and install the macOS menu entry with the '
-                  "bundle's boot-dual.img; see step 4 of Dual boot in docs/INSTALL.en.md.")
+        if dual and entry_differs((backup / 'boot_a.img').read_bytes(), self.file('entry')):
+            print('NEXT boot_a holds the macOS entry of another build. In Ubuntu, install this bundle\'s '
+                  'macos-entry.bin; see step 3 of Dual boot in docs/INSTALL.en.md.')
         self.fb.run('reboot')
-
-    def ubuntu_differences(self, live, info):
-        """What keeps boot_a from taking this bundle's coexistence entry, item by item; empty when it may."""
-        entry = linux_half(self.file('boot_dual').read_bytes())
-        combined = linux_half(live)
-        if combined is not None:
-            return [f'{item} of the Ubuntu in boot_a\'s combined entry differs from this bundle\'s'
-                    for item in entry if combined[item] != entry[item]]
-        plain = plain_boot(live)
-        if plain is None:
-            return ['boot_a holds neither a combined entry nor an Android v4 boot image such as plain Ubuntu']
-        ubuntu = self.manifest.get('ubuntu')
-        if not ubuntu:
-            return ['this bundle does not record the plain Ubuntu boot its entry is built from; rebuild the bundle']
-        differences = []
-        if plain['kernel'] != ubuntu['kernel_sha256']:
-            differences.append(f'kernel: boot_a holds {plain["release"]}, this bundle is built for {ubuntu["kernelrelease"]}')
-        if plain['cmdline'] != ubuntu['cmdline']:
-            differences.append(f'command line: boot_a has "{plain["cmdline"]}", this bundle "{ubuntu["cmdline"]}"')
-        if plain['os_version'] != ubuntu['os_version']:
-            differences.append(f'OS version: boot_a has {plain["os_version"]:#x}, this bundle {ubuntu["os_version"]:#x}')
-        for name, content in (('init_boot_a', 'generic ramdisk'), ('vendor_boot_a', 'vendor ramdisk and DTB')):
-            if info[name]['sha256'] != ubuntu[name]:
-                differences.append(f'{name} ({content}) differs from the Ubuntu release this bundle is built for')
-        if not differences and info['boot_a']['sha256'] != ubuntu['boot_a']:
-            differences.append('boot_a: kernel, command line and OS version match, the rest of the image (AVB) differs')
-        return differences
 
     def restore_android(self):
         backup = self.args.backup.resolve()
@@ -773,7 +714,7 @@ def cli(argv=None):
     app = Installer(args)
     if app.apply and app.manifest and args.action in ('install', 'resume', 'update'):
         # Hash the bundle (the root image alone is tens of GB) before the RAM installer's session timer starts.
-        app.verify_files([role for role in ('root', 'esp', 'payload', 'version', 'boot_macos', 'boot_dual')
+        app.verify_files([role for role in ('root', 'esp', 'payload', 'version', 'boot_macos', 'entry')
                           if role in app.manifest['files']])
     try:
         app.connect()

@@ -11,7 +11,6 @@ import runpy
 import struct
 import subprocess
 import sys
-import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
@@ -53,25 +52,10 @@ def recorded_inputs(stamp, root_sha256):
     return record['root_inputs_sha256']
 
 
-def ubuntu_identity(package):
-    """The plain Ubuntu boot triplet of the pinned kernel package that the coexistence entry is built from. The
-    Linux installer writes this triplet; the host installer writes the entry only over it."""
-    with tempfile.TemporaryDirectory() as temporary:
-        subprocess.run(['dpkg-deb', '-x', package, temporary], check=True)
-        release, = Path(temporary).glob('usr/lib/erhai/boot/*/')
-        meta = json.loads((release / 'meta.json').read_text())
-        with (release / 'boot.img').open('rb') as stream:
-            header = stream.read(4096)
-    return dict(kernelrelease=meta['kernel_release'], kernel_sha256=meta['inputs_sha256']['Image'],
-                cmdline=header[44:1580].partition(b'\0')[0].decode(), os_version=struct.unpack_from('<I', header, 16)[0],
-                **{name + '_a': meta['images_sha256'][name] for name in ('boot', 'init_boot', 'vendor_boot')})
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inputs', type=Path, help='Pinned tool download cache')
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
-    p.add_argument('--linux-boot', type=Path, help=argparse.SUPPRESS)
     p.add_argument('--root-code-sha256', help=argparse.SUPPRESS)
     p.add_argument('--root-inputs', type=Path, help=argparse.SUPPRESS)
     p.add_argument('--installer-image', type=Path)
@@ -79,7 +63,7 @@ def main():
     p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
     p.add_argument('--esp-files', type=Path, help="Optional additional ESP file tree shared by every tablet (firmware); the installer adds each tablet's own files")
     p.add_argument('--boot-macos', type=Path, help='Sealed direct macOS boot.img')
-    p.add_argument('--boot-dual', type=Path, help='Sealed matching coexistence boot.img')
+    p.add_argument('--entry', type=Path, help='macOS entry file of the dual layout (tools/boot-build-coexist.py)')
     p.add_argument('--data-size-mib', type=int, help='Logical seed size used to build BOOT.BIN')
     p.add_argument('--memory-map', type=Path, help='The memory map BOOT.BIN and the boot images were built with')
     p.add_argument('--version')
@@ -98,8 +82,8 @@ def main():
     for key in ('inputs', 'installer_image', 'payload', 'boot_macos', 'data_size_mib', 'memory_map', 'version', 'output'):
         if getattr(args, key) is None:
             p.error('--' + key.replace('_', '-') + ' is required for packaging')
-    if args.layout == 'dual' and args.boot_dual is None:
-        p.error('--boot-dual is required for the dual layout')
+    if (args.layout == 'dual') != (args.entry is not None):
+        p.error('--entry is required for the dual layout, and only for it')
     need(args.data_size_mib == capacity,
          f'Build BOOT.BIN with --data-size-mib {capacity} for this root and layout')
     os.umask(0o077)
@@ -122,18 +106,12 @@ def main():
         native_args = ['--root-code-sha256', root_code(args.root.resolve()),
                        '--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
                        '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
-        with tempfile.TemporaryDirectory(dir=out.parent) as staged:
-            if args.boot_dual:
-                pin = build['PIN']['linux_boot']
-                args.linux_boot = Path(staged) / pin['filename']
-                build['stage_file'](pin, args.inputs.resolve(), args.linux_boot)
-            for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'boot_dual', 'linux_boot', 'memory_map',
-                        'root_inputs'):
-                path = getattr(args, key)
-                if path:
-                    command += ['-v', f'{path.resolve()}:/input/{key}:ro']
-                    native_args += ['--' + key.replace('_', '-'), '/input/' + key]
-            subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
+        for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'entry', 'memory_map', 'root_inputs'):
+            path = getattr(args, key)
+            if path:
+                command += ['-v', f'{path.resolve()}:/input/{key}:ro']
+                native_args += ['--' + key.replace('_', '-'), '/input/' + key]
+        subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
         print(out / 'install.json')
         return
     files = {}
@@ -143,14 +121,16 @@ def main():
             shutil.copyfile(path, target)
         files[role] = dict(name=destination, bytes=target.stat().st_size, sha256=digest(target))
     add('payload', args.payload, 'BOOT.BIN')
-    for role, path in [('installer', args.installer_image), ('boot_macos', args.boot_macos), ('boot_dual', args.boot_dual)]:
-        if path:
-            with path.open('rb') as stream:
-                stream.seek(-64, os.SEEK_END)
-                need(stream.read(4) == b'AVBf', f'{role} must be AVB sealed')
-            add(role, path, 'installer.img' if role == 'installer' else role.replace('_', '-') + '.img')
+    for role, path in [('installer', args.installer_image), ('boot_macos', args.boot_macos)]:
+        with path.open('rb') as stream:
+            stream.seek(-64, os.SEEK_END)
+            need(stream.read(4) == b'AVBf', f'{role} must be AVB sealed')
+        add(role, path, 'installer.img' if role == 'installer' else 'boot-macos.img')
     need(len({files[role]['bytes'] for role in files if role != 'payload'}) == 1,
          'The installer and boot images must all fill the boot partition')
+    if args.entry:
+        # The tablet composes the dual-boot entry from this and its Ubuntu kernel (boot/select/launcher/install).
+        add('entry', args.entry, 'macos-entry.bin')
     root_hash = encode(args.root, out / 'root.sparse')
     add('root', out / 'root.sparse', 'root.sparse')
     # Root identity is the raw disk's content digest, independent of sparse chunking.
@@ -178,9 +158,6 @@ def main():
         subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
     add('esp', image, 'esp.fat')
     manifest = dict(format=1, layout=args.layout, **version, root_bytes=args.root.stat().st_size, files=files)
-    if args.boot_dual:
-        need(args.linux_boot is not None, '--linux-boot is required with --boot-dual')
-        manifest['ubuntu'] = ubuntu_identity(args.linux_boot)
     (out / 'install.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(out / 'install.json')
     print('Private bundle: contains Apple and possibly per-device inputs. Do not publish it.')
