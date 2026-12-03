@@ -196,10 +196,20 @@ def desktop_recipe(output, recipe, work):
 def final_trustcache(work):
     # Sign/stamp before volume assembly. Inventory the final APFS contents,
     # including recipe overlays, instead of guessing a list of staging binaries.
+    # The system volume is most of the scan and rarely changes: an inventory of the same root image file
+    # (device, inode, size, mtime) is reused, whole when the seeds are the same too.
     import trust_gate
-    scanner = trust_gate.prepare_scanner(work)
-    inventory = trust_gate.scan(work / 'root.img', work / 'scratch-data.img', work, scanner,
-                                project_image=work / 'scratch-project.img')
+    root, data, project = work / 'root.img', work / 'scratch-data.img', work / 'scratch-project.img'
+    stat = trust_gate.root_stat(root)
+    previous = json.loads((work / 'inventory.json').read_text()) if (work / 'inventory.json').is_file() else {}
+    if (previous.get('root_stat') == stat and previous.get('seed_sha256') == trust_gate.file_sha256(data)
+            and previous.get('project_sha256') == trust_gate.file_sha256(project)):
+        inventory = previous
+    else:
+        system = work / 'root-inventory.json'
+        system = system if system.is_file() and json.loads(system.read_text())['root_stat'] == stat else None
+        inventory = trust_gate.scan(root, data, work, trust_gate.prepare_scanner(work), root_inventory=system,
+                                    project_image=project)
     (work / 'graphics.trustcache').write_bytes(
         trust_gate.make_trust(inventory['records'], (work / 'apple.trustcache').read_bytes()))
 
