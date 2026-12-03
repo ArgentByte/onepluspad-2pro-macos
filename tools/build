@@ -58,6 +58,19 @@ def boot_board():
                 splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=selector['boot_bytes'])
 
 
+def linux_release(inputs, directory):
+    """The released Linux Image and DTB, with the OS version and load addresses of its boot header, from the
+    pinned Ubuntu setup boot image (boot/select/compose-coexist read_v2)."""
+    pin = PIN['linux_boot']
+    path = directory / pin['filename']
+    stage_file(pin, inputs, path)
+    parts = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))['read_v2'](path.read_bytes())
+    if not parts or hashlib.sha256(parts['kernel']).hexdigest() != pin['image_sha256'] or \
+            hashlib.sha256(parts['dtb']).hexdigest() != pin['dtb_sha256']:
+        sys.exit(f'{path}: the Linux Image or DTB differs from the pin')
+    return parts
+
+
 def checkout(name, pin, inputs, destination, *, objects_only=False):
     source = inputs / 'git' / name
     git = ['git', '-C', destination]
@@ -709,25 +722,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
               project=None):
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
-    for key in ('dtc', 'libfdt', 'linux_boot'):
-        pin = PIN[key]
-        deb = directory / pin['filename']
-        stage_file(pin, inputs, deb)
-        run('dpkg-deb', '-x', deb, directory / ('linux' if key == 'linux_boot' else 'tools'))
-    vendor, = (directory / 'linux/usr/lib/erhai/boot').glob('*/vendor_boot.img')
-    with vendor.open('rb') as stream:
-        header = stream.read(2128)
-        if header[:8] != b'VNDRBOOT' or struct.unpack_from('<I', header, 8)[0] != 4:
-            sys.exit('Expected a vendor_boot v4 image')
-        page, = struct.unpack_from('<I', header, 12)
-        ramdisk, = struct.unpack_from('<I', header, 24)
-        size, dtb_size = struct.unpack_from('<II', header, 2096)
-        stream.seek(((size + page - 1) // page + (ramdisk + page - 1) // page) * page)
-        dtb = directory / 'erhai-abl.dtb'
-        dtb.write_bytes(stream.read(dtb_size))
+    (directory / 'erhai-abl.dtb').write_bytes(linux_release(inputs, directory)['dtb'])
     firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
-    if digest(dtb) != firmware_lock['erhai']['dtb_sha256']:
-        sys.exit('The DTB in the Linux package differs from the board pin')
     suffix = '-persistent' if persistent else ''
     variant = '-esp' if esp else ''
     filename = f'boot{variant}{suffix}.img'
@@ -819,8 +815,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     run('docker', 'run', '--rm', '--network', 'none', '--user', f'{os.getuid()}:{os.getgid()}',
         '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '-v', f'{output}:/build',
         '-v', f'{REPO}:/project:ro', *mounts, '-w', '/build', '-e', 'HOME=/build',
-        '-e', 'PATH=/build/boot-inputs/tools/usr/bin:/usr/lib/llvm-21/bin:/usr/bin:/bin',
-        '-e', 'LD_LIBRARY_PATH=/build/boot-inputs/tools/usr/lib/x86_64-linux-gnu',
+        '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin',
         '-e', 'PYTHONDONTWRITEBYTECODE=1', PIN['container']['image'], *command)
     print(output / filename)
 
