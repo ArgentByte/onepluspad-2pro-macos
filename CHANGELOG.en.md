@@ -3,7 +3,11 @@
 
 [中文](CHANGELOG.md)
 
-## Unreleased
+## 0.2.1
+
+2026-12-04
+
+A fix release: System Settings and other apps no longer quit while scrolling smoothly, a regression in 0.2.0.
 
 - **System**: fixed a regression in 0.2.0: System Settings and other apps quit while scrolling smoothly. 0.2.0 removed the work-interval privilege that every process had been given, while open-source XNU checks that privilege on every work interval it creates; work intervals now follow the macOS rules, so an app's CA_CLIENT interval and grouped audio or default intervals need no privilege, and every other type still does (PR #7, by EnglandLobster).
 - **System**: a work interval releases its thread group when it is freed. These thread groups were never released before, so every app left at least one behind (PR #7).
