@@ -98,7 +98,7 @@ Storage write rule: code that can write internal storage accepts only partitions
 | Wi‑Fi | PianoWifi, WCN7860 firmware, supplicant, desktop toggle and CoreWLAN join program; 5 GHz WPA2, association through the system interface, DHCP, DNS and HTTPS access |
 | Bluetooth | WCN7860 firmware loaded from the stock `bluetooth_a` partition, HCI transport and BLE scan integration |
 | Sound | Native system audio output, six AW88261 amplifiers; ADSP firmware loaded read-only from the stock `modem_a` partition; WCD9390 dual microphones with 48 kHz stereo recording |
-| Battery and charging | System battery level, external power connection and net charging/discharging state; a charging path chosen by source (standard PD fixed 9 V, back to 5 V with a backoff when it fails); cell supervision: full and recharge detection, charge voltage and current by temperature, over-voltage stop; the system stays awake while it charges |
+| Battery and charging | System battery level, external power connection and net charging/discharging state; a charging path chosen by source: the stock SUPERVOOC charger and PPS charge directly through the two SC8547A charge pumps, standard PD and QC at a fixed 9 V, back to 5 V with a backoff when a path fails; cell supervision: full and recharge detection, charge voltage and current by temperature, over-voltage stop; the system stays awake while it charges |
 | Backlight and auto-brightness | System brightness control, synchronized dual backlights (two KTZ8868), ambient-light automatic brightness and display off/on |
 | Auto-rotation | Accelerometer-driven four-edge screen rotation with synchronized touch coordinate mapping |
 | Sleep and wake | `s2idle` system sleep with power-key, hall-lid and timer wake, plus automatic Wi‑Fi rejoin |
