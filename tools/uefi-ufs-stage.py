@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Stage the read-only UFS probe in a fresh Darwin firmware build tree."""
+"""Stage the read-only UFS driver that publishes the macOS ESP in a fresh firmware build tree."""
 import argparse
 import re
 import shutil
@@ -11,16 +11,14 @@ LOADER = ROOT / "firmware/ufs-loader"
 SOC = ROOT / "drivers/soc/ufs"
 
 
-def stage(tree, esp_name, mode):
+def stage(tree, esp_name):
     board = tree / "Platforms/OnePlus/erhaiPkg"
-    dest = board / ("DarwinRam" if mode == "boot" else "UfsLoader")
-    if mode == "probe":
-        dest.mkdir()
-    common = ("EspVolume.c", "EspVolume.h", "Transport.c", "Transport.h", "Stream.cpp")
+    dest = board / "UfsEsp"
+    dest.mkdir()
+    common = ("EspVolume.c", "EspVolume.h", "Transport.c", "Transport.h", "Stream.cpp", "UfsEspDxe.c", "UfsEspDxe.inf")
     # The wire layouts and the GPT reader are Project-SunUEFI's uefi/core/storage files (see NOTICE).
     sunuefi = ("PianoUfsDmaLayout.c", "PianoUfsDmaLayout.h", "PianoGpt.c", "PianoGpt.h")
-    specific = ("EspBundle.c", "EspBundle.h") if mode == "boot" else ("Probe.inf", "Probe.c")
-    for name in (*common, *sunuefi, *specific):
+    for name in (*common, *sunuefi):
         shutil.copyfile(LOADER / name, dest / name)
     for name in ("SmmuTakeover.h", "Erhai.h"):
         shutil.copyfile(SOC / name, dest / name)
@@ -30,35 +28,27 @@ def stage(tree, esp_name, mode):
         "\n".join(line for line in registers if re.match(r"#define (?:GCC_|UFS_).+\s+0x", line)) + "\n")
     (dest / "BoardPartition.h").write_text(
         '/* SPDX-License-Identifier: BSD-2-Clause-Patent */\n#define UFS_ESP_NAME L"' + esp_name + '"\n')
+    # The ESP volume is mounted before the launcher runs; UniXNU.efi then comes from the ESP, not the firmware volume.
     drivers = ["MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf",
                "MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf",
-               "FatPkg/EnhancedFatDxe/Fat.inf"]
-    probe = "erhaiPkg/UfsLoader/Probe.inf"
-    original = "erhaiPkg/DarwinRam/DarwinRam.inf"
+               "FatPkg/EnhancedFatDxe/Fat.inf",
+               "erhaiPkg/UfsEsp/UfsEspDxe.inf"]
+    launcher = "erhaiPkg/BootManager/UniXNULaunchDxe.inf"
     def replace_exact(text, old, new, label):
         if text.count(old) != 1:
             raise ValueError(f'Unexpected {label} source (expected 1 match for {old!r})')
         return text.replace(old, new)
 
-    if mode == "boot":
-        # Compile the storage frontend into the normal DarwinRam DXE. The
-        # existing image loader remains the only KC parser and XNU entry.
-        probe = original
-        info = dest / "DarwinRam.inf"
-        text = info.read_text()
-        text = replace_exact(text, "  DarwinRam.c", "  DarwinRam.c\n  EspBundle.c\n  EspVolume.c\n  Transport.c\n  Stream.cpp\n  PianoGpt.c\n  PianoUfsDmaLayout.c", 'DarwinRam.inf sources')
-        text = replace_exact(text, "[LibraryClasses]", "[LibraryClasses]\n  ArmSmcLib\n  PrintLib\n  CacheMaintenanceLib\n  IoLib", 'DarwinRam.inf libraries')
-        text += "\n[Protocols]\n  gEfiBlockIoProtocolGuid\n  gEfiDevicePathProtocolGuid\n  gEfiSimpleFileSystemProtocolGuid\n"
-        text += "\n[BuildOptions]\n  *_*_*_CC_FLAGS = -DDARWIN_ESP\n"
-        info.write_text(text)
-    for name, prefix in [("erhai.dsc", "  "), ("erhai.fdf", "  INF ")]:
-        path = board / name
-        text = path.read_text()
-        text = replace_exact(text, prefix + original, "\n".join(prefix + d for d in [*drivers, probe]), name)
-        if name.endswith(".fdf"):
-            timer = "    INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf\n"
-            text = replace_exact(text, timer, timer + "".join("    INF " + d + "\n" for d in drivers), 'erhai.fdf APRIORI')
-        path.write_text(text)
+    dsc = board / "erhai.dsc"
+    dsc.write_text(replace_exact(dsc.read_text(), "  " + launcher + "\n",
+                                 "".join("  " + d + "\n" for d in [*drivers, launcher]), "erhai.dsc"))
+    fdf = board / "erhai.fdf"
+    text = fdf.read_text()
+    text = replace_exact(text, "    INF " + launcher + "\n",
+                         "".join("    INF " + d + "\n" for d in [*drivers, launcher]), "erhai.fdf APRIORI")
+    text = replace_exact(text, "\n  INF " + launcher + "\n",
+                         "\n" + "".join("  INF " + d + "\n" for d in [*drivers, launcher]), "erhai.fdf INF")
+    fdf.write_text(replace_exact(text, "\n  INF UniXNUPkg/Application/UniXNU/UniXNU.inf\n", "\n", "erhai.fdf application"))
     memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
     def number(name):
         line = next(v for v in registers if v.startswith("#define " + name + " "))
@@ -76,14 +66,12 @@ def stage(tree, esp_name, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("probe","boot"), default="probe",
-                        help="diagnose the ESP or load its Darwin bundle")
     parser.add_argument("--tree", type=Path, required=True)
     parser.add_argument("--esp-name", required=True)
     args = parser.parse_args()
     if not re.fullmatch("[A-Za-z0-9_-]{1,35}", args.esp_name):
         parser.error("Expected an ASCII GPT partition label")
-    stage(args.tree, args.esp_name, args.mode)
+    stage(args.tree, args.esp_name)
 
 
 if __name__ == "__main__":

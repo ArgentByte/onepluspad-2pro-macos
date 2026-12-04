@@ -31,6 +31,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("uefi", "secpart", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--unixnu", type=Path, help="UniXNU repository checkout for package/UniXNUPkg")
     args = parser.parse_args()
     pins = tomllib.loads((ROOT / "pins/firmware.lock.toml").read_text())
     # linux0922/UniXNU-erhai's board package (see NOTICE).
@@ -50,6 +51,16 @@ def main():
         (args.output / "Mu_Basecore", path.read_bytes()) for path in sorted(
             (args.output / "Resources/MuPatches").glob("*.patch"))]:
         subprocess.run(["patch", "--batch", "--forward", "--binary", "-s", "-p1"], cwd=directory, input=diff, check=True)
+    if args.unixnu:
+        with tempfile.TemporaryFile(dir=args.output) as archive:
+            subprocess.run(["git", "-C", args.unixnu, "archive", "--format=tar", pins["unixnu"]["commit"],
+                            "package/UniXNUPkg"], stdout=archive, check=True)
+            archive.seek(0)
+            with tarfile.open(fileobj=archive, mode="r:") as tar:
+                tar.extractall(args.output, filter="data")
+        bm_patch = (ROOT / "firmware/boot-manager/unixnu-boot-manager.patch").read_bytes()
+        subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", "-s", "-p1"],
+                       cwd=args.output, input=bm_patch, check=True)
     subprocess.run([sys.executable, ROOT / "tools/fw-stage-profile.py", args.output, ROOT / "firmware/diagnostic",
                     args.secpart], check=True)
 

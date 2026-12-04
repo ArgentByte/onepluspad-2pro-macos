@@ -10,6 +10,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/PartitionInfo.h>
 #include <Protocol/SimpleFileSystem.h>
 #include "BoardPartition.h"
 
@@ -17,6 +18,8 @@ extern EFI_GUID gSiliciumEntryArgHobGuid;
 static EFI_LBA mFirst, mLast;
 static EFI_BLOCK_IO_MEDIA mMedia;
 static EFI_BLOCK_IO_PROTOCOL mBlock;
+// The GPT entry the window was found by, so a consumer can confirm the partition by type and name.
+static EFI_PARTITION_INFO_PROTOCOL mPartition;
 #pragma pack(1)
 static struct {
     VENDOR_DEVICE_PATH Vendor;
@@ -84,6 +87,7 @@ static EFI_STATUS FindEsp(UINT64 Last, UINT32 BlockBytes)
             }
             mFirst = part->StartingLBA;
             mLast = part->EndingLBA;
+            CopyMem(&mPartition.Info.Gpt, part, sizeof(mPartition.Info.Gpt));
             status = EFI_SUCCESS;
         }
     }
@@ -100,8 +104,11 @@ static EFI_STATUS PublishEsp(UINT32 BlockBytes, EFI_HANDLE *Handle)
     mMedia.BlockSize = BlockBytes;
     mMedia.LastBlock = mLast - mFirst;
     mBlock = (EFI_BLOCK_IO_PROTOCOL){EFI_BLOCK_IO_PROTOCOL_REVISION, &mMedia, Reset, ReadBlocks, WriteBlocks, Flush};
+    mPartition.Revision = EFI_PARTITION_INFO_PROTOCOL_REVISION;
+    mPartition.Type = PARTITION_TYPE_GPT;
+    mPartition.System = 1;
     return gBS->InstallMultipleProtocolInterfaces(Handle, &gEfiBlockIoProtocolGuid, &mBlock,
-        &gEfiDevicePathProtocolGuid, &mPath, NULL);
+        &gEfiDevicePathProtocolGuid, &mPath, &gEfiPartitionInfoProtocolGuid, &mPartition, NULL);
 }
 
 EFI_STATUS UfsOpenEsp(struct mailbox *box, ESP_VOLUME *volume)

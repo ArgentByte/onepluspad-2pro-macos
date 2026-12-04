@@ -3,7 +3,7 @@
 
 The build carries placeholders for both, so one bundle installs on any number of tablets. XNU derives the
 hardware UUID (IOPlatformUUID) and the Bluetooth address from /chosen/unique-chip-id; the Wi-Fi drivers take
-/chosen/mac-address-wifi0. The file layout, 32 bytes, read by firmware/ufs-loader/EspBundle.c:
+/chosen/mac-address-wifi0. The file layout, 32 bytes, read by boot/darwin/DarwinBundle.c:
 
   offset  bytes  field
        0      4  magic "DRID"

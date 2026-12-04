@@ -142,7 +142,7 @@ Native build inputs
   8544957e04bdc43e2aac9243764ac16979f15c42, unchanged (BSD-2-Clause-Patent,
   Copyright (c) 2026, DarwinBoot contributors). tools/boot-stage-darwin.py
   stages the first three and the MH_FILESET readers of DarwinBoot.c into the
-  board's DarwinRam driver.
+  boot manager's DarwinBoot loader (boot/darwin/DarwinLoader.c).
   tools/build-support/kdk-headers.py is scripts/kdk-headers.py of
   none24smu/UniXNU 42adb3b4a15b494cad71908c6a91b6347afebf37, unchanged
   (BSD-2-Clause-Patent, the repository licence; Copyright (c) 2026, UniXNU

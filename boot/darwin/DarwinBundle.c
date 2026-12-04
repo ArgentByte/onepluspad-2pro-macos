@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "EspVolume.h"
+// Reads the DarwinBoot bundle and this tablet's identity from a FAT volume.
+#include "DarwinBundle.h"
 #include "Handoff.h"
-#include "EspBundle.h"
-#include "PianoGpt.h"
 #include <Library/ArmSmcLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Protocol/SimpleFileSystem.h>
 
-static EFI_STATUS PingWatchdog(VOID)
+EFI_STATUS DarwinPingWatchdog(VOID)
 {
     // Gunyah watchdog PING, the same SMC32 function used by the arm64 entry.
     ARM_SMC_ARGS args = {0};
@@ -38,7 +39,8 @@ static const CHAR8 *IdentityProblem(CONST UINT8 *Data, UINTN Bytes)
     if (Bytes != 32) return "size";
     if (CompareMem(Data, "DRID", 4) || Data[4] != 1 || Data[5]) return "format";
     UINT32 crc = Data[28] | (UINT32)Data[29] << 8 | (UINT32)Data[30] << 16 | (UINT32)Data[31] << 24;
-    if (PianoGptCrc32(Data, 28) != crc) return "checksum";
+    UINT32 sum;
+    if (EFI_ERROR(gBS->CalculateCrc32((VOID *)Data, 28, &sum)) || sum != crc) return "checksum";
     if (IsZeroBuffer(Data + 8, 8)) return "ECID";
     if ((Data[16] & 1) || IsZeroBuffer(Data + 16, 6)) return "MAC";
     return NULL;
@@ -70,7 +72,7 @@ static VOID ReadIdentity(struct mailbox *box, EFI_FILE_PROTOCOL *root, DEVICE_ID
     checkpoint(box, "ESP identity loaded\n");
 }
 
-static EFI_STATUS ReadBundle(struct mailbox *box, EFI_FILE_PROTOCOL *file, const struct boot_bundle **out)
+static EFI_STATUS ReadBundle(struct mailbox *box, EFI_FILE_PROTOCOL *file, const struct boot_bundle **out, UINTN *outPages)
 {
     UINT64 fileSize;
     EFI_STATUS status = file->SetPosition(file, MAX_UINT64);
@@ -114,55 +116,54 @@ static EFI_STATUS ReadBundle(struct mailbox *box, EFI_FILE_PROTOCOL *file, const
             nextMark = ((pos / SIZE_32MB) + 1) * SIZE_32MB;
         }
         if (counter() - pingAt >= interval) {
-            status = PingWatchdog();
+            status = DarwinPingWatchdog();
             if (EFI_ERROR(status)) break;
             pingAt = counter();
         }
     }
-    if (EFI_ERROR(status)) FreePages(buffer, pages);
-    else *out = buffer;
+    if (EFI_ERROR(status)) {
+        FreePages(buffer, pages);
+    } else {
+        *out = buffer;
+        if (outPages) *outPages = pages;
+    }
     return status;
 }
 
-EFI_STATUS UfsLoadEspBundle(struct mailbox *box, const struct boot_bundle **out, DEVICE_IDENTITY *identity)
+EFI_STATUS DarwinReadBundle(
+    struct mailbox *box,
+    EFI_HANDLE volumeHandle,
+    CONST CHAR16 *bundlePath,
+    const struct boot_bundle **out,
+    UINTN *outPages,
+    DEVICE_IDENTITY *identity)
 {
-    ESP_VOLUME volume;
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
+    EFI_FILE_PROTOCOL *root = NULL;
     EFI_FILE_PROTOCOL *file = NULL;
-    CHAR8 result[124];
+    CONST CHAR16 *path = (bundlePath && bundlePath[0]) ? bundlePath : L"\\EFI\\DARWIN\\BOOT.BIN";
+
+    *out = NULL;
+    if (outPages) *outPages = 0;
     identity->Present = FALSE;
-    EFI_STATUS status = UfsOpenEsp(box, &volume);
-    const CHAR8 *stage = volume.Stage;
-    if (!EFI_ERROR(status)) status = volume.FsStatus;
+    if (!volumeHandle) return EFI_NOT_FOUND;
+
+    EFI_STATUS status = gBS->HandleProtocol(volumeHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&fs);
+    if (!EFI_ERROR(status)) status = fs->OpenVolume(fs, &root);
+    if (EFI_ERROR(status)) return status;
+
+    ReadIdentity(box, root, identity);
+    status = root->Open(root, &file, (CHAR16 *)path, EFI_FILE_MODE_READ, 0);
     if (!EFI_ERROR(status)) {
-        ReadIdentity(box, volume.Root, identity);
-        stage = "file open";
-        status = volume.Root->Open(volume.Root, &file, L"\\EFI\\DARWIN\\BOOT.BIN", EFI_FILE_MODE_READ, 0);
-    }
-    if (!EFI_ERROR(status)) {
-        stage = "file read";
         checkpoint(box, "ESP file open\n");
-        status = PingWatchdog();
-        FileMark(box,"first ping",status);
-        if (!EFI_ERROR(status)) status = ReadBundle(box,file,out);
-        FileMark(box,"reader returned",status);
+        status = DarwinPingWatchdog();
+        FileMark(box, "first ping", status);
+        if (!EFI_ERROR(status)) status = ReadBundle(box, file, out, outPages);
+        FileMark(box, "reader returned", status);
         EFI_STATUS closed = file->Close(file);
-        FileMark(box,"file closed",closed);
+        FileMark(box, "file closed", closed);
         if (!EFI_ERROR(status)) status = closed;
     }
-    FileMark(box,"closing volume",status);
-    EFI_STATUS stopped = UfsCloseEsp(box, &volume);
-    FileMark(box,"UFS stopped",stopped);
-    if (!EFI_ERROR(status)) {
-        stage = "UFS handoff";
-        status = stopped;
-    }
-    if (!EFI_ERROR(status)) {
-        stage = "bundle ready";
-        status = PingWatchdog();
-        FileMark(box,"final ping",status);
-    }
-    AsciiSPrint(result,sizeof(result),"UFSESP status=%Lx first=%Lu last=%Lu block=%u fs=%Lx stage=%a\n",
-        (UINT64)status,volume.First,volume.Last,volume.BlockBytes,(UINT64)volume.FsStatus,stage);
-    UfsRecord(box,result);
+    root->Close(root);
     return status;
 }
