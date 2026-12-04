@@ -3,7 +3,11 @@
 
 [中文](CHANGELOG.md)
 
-## Unreleased
+## 0.2.0
+
+2026-12-04
+
+A major release for charging. The stock SUPERVOOC charger charges directly through the two charge pumps, PD and QC chargers are raised to 9 V, and the system manages charging by the cell temperature. It also fixes external USB devices, library loading in third-party apps and the off-colour lock screen, and supports the Apple Magic Mouse.
 
 - **Display**: fixed the lock screen flickering after wake with some frames in red/blue-swapped colours, and the off-colour patches left on the desktop. Turnip read linear BGRA framebuffers back from GPU tile memory without resetting the channel order.
 - **USB-C**: fixed the controller's interrupt never arriving in host mode. Apple's xHCI driver unregisters and registers its interrupt again within one session, and every enable after that was refused, so no event was handled and external devices could not enumerate. A host session now uses the controller's hardware interrupt (#1).
@@ -19,7 +23,9 @@
   - The bundle carries the macOS entry file `macos-entry.bin`; one command in the tablet's Ubuntu installs the entry and the "Restart to macOS" menu item, and releases the hold earlier versions set.
   - With dual boot, `install update` updates only the ESP and no longer writes `boot_a`; when the macOS half of the entry in `boot_a` differs from the new bundle's, it ends by asking to reinstall the entry in Ubuntu with the new entry file.
 - **Build**: no Linux kernel is compiled. The RAM installer uses the kernel of the OnePlus Ubuntu v1.0.1 release, and the macOS boot images take their ABL device tree from the same release.
-- **Documentation**: USB-C peripherals are now listed as not yet supported: external USB keyboards, mice and other devices are not recognized yet (#1).
+- **Bluetooth**: a paired Apple Magic Mouse works. The kernel collection did not keep its driver `AppleBluetoothMultitouch`, so the mouse connected but produced no input (PR #5, by linux0922).
+- **Build**: a rebuild reuses the system volume's file inventory, checks each Apple input file once and no longer redoes unchanged steps.
+- **Contributing**: a contribution standard and the self-check script `tools/pr-check`; continuous integration runs the same checks on pull requests.
 
 ## 0.1.2
 
