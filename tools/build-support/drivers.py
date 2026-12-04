@@ -31,10 +31,11 @@ def run(*args, **kwargs):
 
 def stage_common_headers():
     INCLUDE.mkdir(parents=True, exist_ok=True)
-    src = DRIVERS / 'common/smmu/Sm8750SmmuLock.h'
-    dst = INCLUDE / 'Sm8750SmmuLock.h'
-    if not dst.is_file() or dst.read_bytes() != src.read_bytes():
-        dst.write_bytes(src.read_bytes())
+    for name in ('Sm8750SmmuLock.h', 'DramStage1.h'):
+        src = DRIVERS / 'common/smmu' / name
+        dst = INCLUDE / name
+        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+            dst.write_bytes(src.read_bytes())
 
 
 def replace_exact(text, old, new, label):
@@ -208,7 +209,7 @@ def usb_host():
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
         for name in ('erhai-usb-host.patch', 'erhai-usb-host-loan.patch', 'session-lifecycle.patch', 'nub-interrupt.patch',
-                     'host-role.patch'):
+                     'host-role.patch', '../patches/usb-shared.patch', 'smmu-dram.patch'):
             run('patch', '--batch', '--fuzz=0', '-p1', '-d', stage, '-i', host / name)
         pkg = stage / 'package'
         compile_driver('PianoUsbHost', [pkg / 'PianoUsbHost/PianoUsbHost.cpp'],
@@ -249,7 +250,7 @@ def usb_driver():
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
         for patch in ('erhai-usb.patch', 'usb-output-queue.patch', 'usb-wedge-recovery.patch',
-                      'usb-host-repeater.patch', 'usb-acm-rx.patch'):
+                      'usb-host-repeater.patch', 'usb-acm-rx.patch', 'usb-shared.patch', 'usb-smmu-dram.patch'):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', DRIVERS / 'soc/usb/patches' / patch)
         usb = stage / 'package/PianoDwc3'
