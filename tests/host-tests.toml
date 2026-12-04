@@ -343,3 +343,8 @@ run = "python3 tests/tools/test_apple_sdk.py"
 name = "build-cache"
 paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py"]
 run = "python3 tests/build/test_build_cache.py"
+
+[[test]]
+name = "gop-shot"
+paths = ["userland/gop-shot/"]
+run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/gop-shot userland/gop-shot/tests/gop_shot_host.c -o $OUT/t && $OUT/t"

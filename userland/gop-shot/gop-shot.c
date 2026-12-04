@@ -70,16 +70,10 @@ static int write_png(const char *path, CFDataRef png)
 
 static int read_frame(GopShotHeader *frame, GopShotLayout override_layout, GopShotLayout *layout)
 {
-    for (unsigned attempt = 0; attempt < 8; ++attempt) {
-        size_t size = GOP_SHOT_BYTES;
-        if (sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) == 0)
-            return gop_shot_decode_reply(frame, size, override_layout, layout);
-        if (errno != EBUSY)
-            return errno;
-        if (attempt != 7)
-            usleep(37000 + attempt * 7000);
-    }
-    return EBUSY;
+    size_t size = GOP_SHOT_BYTES;
+    if (sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) != 0)
+        return errno;
+    return gop_shot_decode_reply(frame, size, override_layout, layout);
 }
 
 int main(int argc, char **argv)
@@ -113,14 +107,12 @@ int main(int argc, char **argv)
             message = "shot sysctl absent (requires native-gop-display-shot=1 and NativeGopDisplay)";
         else if (read_error == ENXIO)
             message = "no readable scanout";
-        else if (read_error == EBUSY)
-            message = "scanout kept changing; retry on a still frame";
         fprintf(stderr, "gop-shot: %s\n", message);
         free(frame);
         return 1;
     }
     CFDataRef png = encode_png((const uint8_t *)(frame + 1));
-    const uint32_t source = frame->source, format = frame->format;
+    const uint32_t source = frame->source, format = frame->format, flags = frame->flags;
     free(frame);
     if (!png) {
         fputs("gop-shot: PNG encoding failed\n", stderr);
@@ -132,8 +124,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "gop-shot: cannot write output: %s\n", strerror(write_error));
         return 1;
     }
-    fprintf(to_stdout ? stderr : stdout, "source=%s format=%c%c%c%c layout=%s\n",
+    const int flipped = (flags & GOP_SHOT_FLAG_FLIPPED) != 0;
+    if (flipped)
+        fputs("gop-shot: scanout flipped during copy (frame may mix adjacent frames)\n", stderr);
+    fprintf(to_stdout ? stderr : stdout, "source=%s format=%c%c%c%c layout=%s flipped=%d\n",
             source == GOP_SHOT_FLIP ? "flip" : "boot", (uint8_t)(format >> 24), (uint8_t)(format >> 16),
-            (uint8_t)(format >> 8), (uint8_t)format, layout == GOP_SHOT_LAYOUT_PACKED10 ? "10-bit" : "8-bit");
+            (uint8_t)(format >> 8), (uint8_t)format, layout == GOP_SHOT_LAYOUT_PACKED10 ? "10-bit" : "8-bit",
+            flipped);
     return 0;
 }

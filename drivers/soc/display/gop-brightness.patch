@@ -1121,7 +1121,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
      fCopyThreadDone = true;
      IOLockWakeup(fCopyLock, &fCopyThreadDone, false);
      IOLockUnlock(fCopyLock);
-@@ -2136,6 +2495,130 @@
+@@ -2136,6 +2495,139 @@
          __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
      if (barrier)
          __asm__ volatile("dsb sy" ::: "memory");
@@ -1130,12 +1130,13 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +struct GopShotRead {
 +    NativeGopDisplay *display;
 +    struct sysctl_req *req;
++    GopShotHeader header;
 +    size_t *pixelBytes;
 +};
 +
 +int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryMap *map, uint64_t offset, uint32_t stride)
 +{
-+    const auto *read = static_cast<const GopShotRead *>(context);
++    auto *read = static_cast<GopShotRead *>(context);
 +    uint32_t format = GOP_SHOT_BGRA8;
 +    if (surface) {
 +        format = ioSurfacePixelFormat(reinterpret_cast<const IOSurface *>(surface));
@@ -1155,9 +1156,9 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +        return bounds;
 +    const auto *bytes = reinterpret_cast<const uint8_t *>(address) + offset;
 +    const bool cached = surface && (map->getMapOptions() & kIOMapCacheMask) == kIOMapCopybackCache;
-+    const GopShotHeader header{GOP_SHOT_VERSION, GOP_SHOT_WIDTH, GOP_SHOT_HEIGHT, format,
-+                               surface ? GOP_SHOT_FLIP : GOP_SHOT_BOOT};
-+    int error = SYSCTL_OUT(read->req, &header, sizeof header);
++    read->header = GopShotHeader{GOP_SHOT_VERSION, GOP_SHOT_WIDTH, GOP_SHOT_HEIGHT, format,
++                                 surface ? GOP_SHOT_FLIP : GOP_SHOT_BOOT, 0};
++    int error = SYSCTL_OUT(read->req, &read->header, sizeof read->header);
 +    size_t position = 0, count = 0;
 +    while (!error) {
 +        uint64_t at = 0;
@@ -1182,8 +1183,9 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +        return access;
 +    if (!req->oldptr)
 +        return SYSCTL_OUT(req, nullptr, GOP_SHOT_BYTES);
-+    if (req->oldlen < GOP_SHOT_BYTES)
++    if (req->oldlen < req->oldidx || req->oldlen - req->oldidx < GOP_SHOT_BYTES)
 +        return ENOMEM;
++    const size_t headerIdx = req->oldidx;
 +    const auto nowUs = [] {
 +        uint64_t ns;
 +        absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -1194,28 +1196,8 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    const uint64_t epoch = __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE);
 +    PianoDpuScanoutDiagnostics dpuDiagnostics;
 +    size_t pixelBytes = 0;
-+    const auto busy = [&](gopshot::BusyReason reason, uint64_t endEpoch) {
-+        if (diagnose) {
-+            const uint64_t endUs = nowUs();
-+            const auto wide = [](uint64_t value) { return static_cast<unsigned long long>(value); };
-+            const auto &before = dpuDiagnostics.before;
-+            const auto &after = dpuDiagnostics.after;
-+            IOLog("NativeGopDisplay: gop-shot EBUSY reason=%s count=%llu start-us=%llu end-us=%llu epoch=%llu/%llu bytes=%zu "
-+                  "before=%u target=%s/%08x/%u state=%u flips=%llu reshows=%llu to-boot=%llu "
-+                  "after=%u target=%s/%08x/%u state=%u flips=%llu reshows=%llu to-boot=%llu\n",
-+                  gopshot::busyReasonName(reason), wide(display->fShotBusy.record(reason)), wide(startUs), wide(endUs),
-+                  wide(epoch), wide(endEpoch), pixelBytes,
-+                  unsigned(before.available), before.surface ? "surface" : "boot", before.base, before.stride, before.state,
-+                  wide(before.flips), wide(before.reshows), wide(before.toBoot),
-+                  unsigned(after.available), after.surface ? "surface" : "boot", after.base, after.stride, after.state,
-+                  wide(after.flips), wide(after.reshows), wide(after.toBoot));
-+        }
-+        return EBUSY;
-+    };
-+    if (epoch & 1)
-+        return busy(gopshot::BusyReason::oddEpoch, diagnose ? __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE) : epoch);
-+    GopShotRead read{display, req, diagnose ? &pixelBytes : nullptr};
-+    PianoDpuScanoutRequest request{shotRead, &read, 0};
++    GopShotRead read{display, req, {}, diagnose ? &pixelBytes : nullptr};
++    PianoDpuScanoutRequest request{shotRead, &read, 0, false};
 +    OSDictionary *match = IOService::serviceMatching(kPianoDpuServiceClass);
 +    IOService *dpu = match ? IOService::copyMatchingService(match) : nullptr;
 +    OSSafeReleaseNULL(match);
@@ -1225,14 +1207,41 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    OSSafeReleaseNULL(dpu);
 +    if (result == kIOReturnNotFound)
 +        request.error = shotRead(&read, nullptr, nullptr, 0, 0);
-+    else if (result == kIOReturnBusy)
-+        return busy(gopshot::dpuBusyReason(dpuDiagnostics.busy),
-+                    diagnose ? __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE) : epoch);
 +    else if (result != kIOReturnSuccess)
 +        return ENXIO;
++    if (request.error)
++        return request.error;
 +    __atomic_thread_fence(__ATOMIC_ACQ_REL);
 +    const uint64_t endEpoch = __atomic_load_n(&display->fShotEpoch, __ATOMIC_ACQUIRE);
-+    return epoch == endEpoch ? request.error : busy(gopshot::BusyReason::finalEpoch, endEpoch);
++    const bool flipped = request.changed || (epoch & 1) != 0 || epoch != endEpoch;
++    if (flipped) {
++        read.header.flags |= GOP_SHOT_FLAG_FLIPPED;
++        const size_t endIdx = req->oldidx;
++        req->oldidx = headerIdx;
++        const int headerError = SYSCTL_OUT(req, &read.header, sizeof read.header);
++        req->oldidx = endIdx;
++        if (headerError)
++            return headerError;
++        if (diagnose) {
++            const gopshot::BusyReason reason = request.changed ? gopshot::BusyReason::scanoutChanged
++                                             : (epoch & 1)     ? gopshot::BusyReason::oddEpoch
++                                                               : gopshot::BusyReason::finalEpoch;
++            const uint64_t endUs = nowUs();
++            const auto wide = [](uint64_t value) { return static_cast<unsigned long long>(value); };
++            const auto &before = dpuDiagnostics.before;
++            const auto &after = dpuDiagnostics.after;
++            IOLog("NativeGopDisplay: gop-shot flipped reason=%s count=%llu start-us=%llu end-us=%llu epoch=%llu/%llu bytes=%zu "
++                  "before=%u target=%s/%08x/%u state=%u flips=%llu reshows=%llu to-boot=%llu "
++                  "after=%u target=%s/%08x/%u state=%u flips=%llu reshows=%llu to-boot=%llu\n",
++                  gopshot::busyReasonName(reason), wide(display->fShotBusy.record(reason)), wide(startUs), wide(endUs),
++                  wide(epoch), wide(endEpoch), pixelBytes,
++                  unsigned(before.available), before.surface ? "surface" : "boot", before.base, before.stride, before.state,
++                  wide(before.flips), wide(before.reshows), wide(before.toBoot),
++                  unsigned(after.available), after.surface ? "surface" : "boot", after.base, after.stride, after.state,
++                  wide(after.flips), wide(after.reshows), wide(after.toBoot));
++        }
++    }
++    return 0;
 +}
 +
 +void NativeGopDisplay::registerShot()
@@ -2044,7 +2053,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    testPixels();
 --- /dev/null
 +++ b/package/NativeGopDisplay/tests/gop_shot_host.c
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,134 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +// cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all gop_shot_host.c -o /tmp/gop_shot_host && /tmp/gop_shot_host
 +#include <assert.h>
@@ -2054,7 +2063,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +
 +#include "../../../tooling/native/gop-shot/Pixels.h"
 +
-+_Static_assert(sizeof(GopShotHeader) == 20, "version 1 header size");
++_Static_assert(sizeof(GopShotHeader) == 24, "version 2 header size");
 +
 +static void check_pixel(uint32_t word, int packed10, const uint8_t expected[4])
 +{
@@ -2063,11 +2072,11 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    assert(memcmp(pixel, expected, sizeof pixel) == 0);
 +}
 +
-+static void check_reply(GopShotHeader *reply, uint32_t source, uint32_t format, GopShotLayout override_layout,
-+                        GopShotLayout expected_layout)
++static void check_reply(GopShotHeader *reply, uint32_t source, uint32_t format, uint32_t flags,
++                        GopShotLayout override_layout, GopShotLayout expected_layout)
 +{
-+    // The original wire header. These bytes decode to different colours in the two layouts.
-+    *reply = (GopShotHeader){1, 3392, 2400, format, source};
++    // Version 2 wire header. These bytes decode to different colours in the two layouts.
++    *reply = (GopShotHeader){GOP_SHOT_VERSION, 3392, 2400, format, source, flags};
 +    const uint8_t sample[] = {0x00, 0x01, 0xf8, 0x1f};
 +    const uint8_t rgb8[] = {0xf8, 0x01, 0x00, 255};
 +    const uint8_t rgb10[] = {127, 128, 64, 255};
@@ -2079,6 +2088,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    GopShotLayout layout = GOP_SHOT_LAYOUT_AUTO;
 +    assert(gop_shot_decode_reply(reply, GOP_SHOT_BYTES, override_layout, &layout) == 0);
 +    assert(layout == expected_layout);
++    assert(reply->flags == flags);
 +    assert(memcmp(first, expected, sizeof sample) == 0);
 +    assert(memcmp(last, expected, sizeof sample) == 0);
 +}
@@ -2087,12 +2097,13 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +{
 +    GopShotHeader *reply = calloc(1, GOP_SHOT_BYTES);
 +    assert(reply);
-+    check_reply(reply, GOP_SHOT_BOOT, 0x42475241u, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
-+    check_reply(reply, GOP_SHOT_FLIP, 0x42475241u, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
-+    check_reply(reply, GOP_SHOT_FLIP, 0x26424741u, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
-+    check_reply(reply, GOP_SHOT_FLIP, 0x6c313072u, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_PACKED10);
-+    check_reply(reply, GOP_SHOT_FLIP, 0x26424741u, GOP_SHOT_LAYOUT_PACKED10, GOP_SHOT_LAYOUT_PACKED10);
-+    check_reply(reply, GOP_SHOT_FLIP, 0x6c313072u, GOP_SHOT_LAYOUT_BGRA8, GOP_SHOT_LAYOUT_BGRA8);
++    check_reply(reply, GOP_SHOT_BOOT, 0x42475241u, 0, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
++    check_reply(reply, GOP_SHOT_FLIP, 0x42475241u, 0, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
++    check_reply(reply, GOP_SHOT_FLIP, 0x26424741u, 0, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
++    check_reply(reply, GOP_SHOT_FLIP, 0x26424741u, GOP_SHOT_FLAG_FLIPPED, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_BGRA8);
++    check_reply(reply, GOP_SHOT_FLIP, 0x6c313072u, 0, GOP_SHOT_LAYOUT_AUTO, GOP_SHOT_LAYOUT_PACKED10);
++    check_reply(reply, GOP_SHOT_FLIP, 0x26424741u, GOP_SHOT_FLAG_FLIPPED, GOP_SHOT_LAYOUT_PACKED10, GOP_SHOT_LAYOUT_PACKED10);
++    check_reply(reply, GOP_SHOT_FLIP, 0x6c313072u, 0, GOP_SHOT_LAYOUT_BGRA8, GOP_SHOT_LAYOUT_BGRA8);
 +
 +    GopShotLayout layout;
 +    assert(gop_shot_decode_reply(NULL, 0, GOP_SHOT_LAYOUT_AUTO, &layout) == EPROTO);
@@ -2107,9 +2118,12 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +    reply->height = UINT32_MAX;
 +    assert(gop_shot_decode_reply(reply, GOP_SHOT_BYTES, GOP_SHOT_LAYOUT_AUTO, &layout) == EPROTO);
 +    reply->height = GOP_SHOT_HEIGHT;
-+    reply->version = 2;
-+    assert(gop_shot_decode_reply(reply, GOP_SHOT_BYTES, GOP_SHOT_LAYOUT_AUTO, &layout) == EPROTO);
 +    reply->version = 1;
++    assert(gop_shot_decode_reply(reply, GOP_SHOT_BYTES, GOP_SHOT_LAYOUT_AUTO, &layout) == EPROTO);
++    reply->version = GOP_SHOT_VERSION;
++    reply->flags = 2u;
++    assert(gop_shot_decode_reply(reply, GOP_SHOT_BYTES, GOP_SHOT_LAYOUT_AUTO, &layout) == EPROTO);
++    reply->flags = 0;
 +    reply->source = GOP_SHOT_BOOT;
 +    assert(gop_shot_decode_reply(reply, GOP_SHOT_BYTES, GOP_SHOT_LAYOUT_BGRA8, &layout) == EPROTO);
 +    reply->source = GOP_SHOT_FLIP;

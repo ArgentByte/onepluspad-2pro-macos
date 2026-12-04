@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb, adapted for XN242.
-// Version 1 of machdep.native_gop_display_shot: header followed by tightly packed little-endian pixels.
+// Version 2 of machdep.native_gop_display_shot: header followed by tightly packed little-endian pixels.
 // format is the IOSurface FourCC for a flip, or BGRA for the boot framebuffer.
 #pragma once
 #include <stddef.h>
@@ -8,7 +8,7 @@
 #include <sys/errno.h>
 
 #define GOP_SHOT_SYSCTL "machdep.native_gop_display_shot"
-#define GOP_SHOT_VERSION 1u
+#define GOP_SHOT_VERSION 2u
 #define GOP_SHOT_WIDTH 3392u
 #define GOP_SHOT_HEIGHT 2400u
 #define GOP_SHOT_ROW_BYTES (GOP_SHOT_WIDTH * 4u)
@@ -16,11 +16,12 @@
 #define GOP_SHOT_BGRA8 0x42475241u        // 'BGRA', 8 bits per channel
 #define GOP_SHOT_BGA 0x26424741u          // '&BGA', linear plane 0 with BGRA8 pixels
 #define GOP_SHOT_ARGB2101010 0x6c313072u  // 'l10r', full-range little-endian ARGB2101010
+#define GOP_SHOT_FLAG_FLIPPED 1u          // scanout changed during copy (frame may mix adjacent frames)
 
 enum { GOP_SHOT_BOOT, GOP_SHOT_FLIP };
 
 typedef struct {
-    uint32_t version, width, height, format, source;
+    uint32_t version, width, height, format, source, flags;
 } GopShotHeader;
 
 #define GOP_SHOT_BYTES (sizeof(GopShotHeader) + GOP_SHOT_ROW_BYTES * GOP_SHOT_HEIGHT)

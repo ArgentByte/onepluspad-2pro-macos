@@ -41,6 +41,7 @@ static inline int gop_shot_decode_reply(GopShotHeader *frame, size_t size, GopSh
         return EINVAL;
     if (frame->version != GOP_SHOT_VERSION ||
         frame->width != GOP_SHOT_WIDTH || frame->height != GOP_SHOT_HEIGHT ||
+        (frame->flags & ~GOP_SHOT_FLAG_FLIPPED) != 0 ||
         (frame->source != GOP_SHOT_FLIP && (frame->source != GOP_SHOT_BOOT || frame->format != GOP_SHOT_BGRA8)))
         return EPROTO;
 

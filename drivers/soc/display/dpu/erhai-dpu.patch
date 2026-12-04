@@ -546,7 +546,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
    const uint64_t base = pa & ~0xfffull;
    uintptr_t va = 0;
    for (unsigned i = 0; i < gTablePageCount && !va; ++i)
-@@ -413,7 +608,107 @@
+@@ -413,7 +608,103 @@
  
  }  // namespace
  
@@ -554,12 +554,10 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +IOReturn scanoutRead(PianoDpuScanoutRequest *request, PianoDpuScanoutDiagnostics *diagnostics)
 +{
 +  if (!request || !request->read) return kIOReturnBadArgument;
++  request->changed = false;
 +  IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
 +  if (!lock) return kIOReturnNotFound;   // no flip engine
-+  if (!IOLockTryLock(lock)) {
-+    if (diagnostics) diagnostics->busy = PianoDpuScanoutBusy::initialLock;
-+    return kIOReturnBusy;
-+  }
++  IOLockLock(lock);
 +
 +  const auto target = gFlipper.current;
 +  const auto state = gFlipper.state;
@@ -595,17 +593,15 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +  gHw.surfaceRelease(cookie);
 +  if (request->error) return kIOReturnSuccess;
 +
-+  if (!IOLockTryLock(lock)) {
-+    if (diagnostics) diagnostics->busy = PianoDpuScanoutBusy::finalLock;
-+    return kIOReturnBusy;
-+  }
++  IOLockLock(lock);
 +  const bool stable = state == gFlipper.state && before == generation() && flip::sameTarget(target, gFlipper.current);
++  request->changed = !stable;
 +  if (diagnostics) {
 +    diagnostics->after = sample();
 +    if (!stable) diagnostics->busy = PianoDpuScanoutBusy::changed;
 +  }
 +  IOLockUnlock(lock);
-+  return stable ? kIOReturnSuccess : kIOReturnBusy;
++  return kIOReturnSuccess;
 +}
 +
 +// The flip and slice workers share CTL_FLUSH. Hold this lock from staging through the latch.
@@ -4956,13 +4952,13 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
  //   surface == nullptr   back to the boot framebuffer (the caller has just copied a frame there): returns once latched, at once when it
  //                        is on the panel already. kPianoDpuFlipShown.
  // A failure on the hardware side (an SMMU fault, a missed latch, an underrun) puts the boot framebuffer back on the panel and the
-@@ -23,6 +23,33 @@
+@@ -23,6 +23,34 @@
  #define kPianoDpuFlipFunction "PianoDpuFlip"
  #define kPianoDpuFlipVersion 1u
  
 +// Kernel-only readout for NativeGopDisplay. The callback runs outside the flip lock while the window's
-+// surface, wiring and CPU map are held. A null surface selects the boot framebuffer. kIOReturnBusy
-+// means the read must be discarded (changing or indeterminate scanout).
++// surface, wiring and CPU map are held. A null surface selects the boot framebuffer. changed is set
++// when the scanout changed during the callback; the copied frame is kept.
 +#define kPianoDpuScanoutFunction "PianoDpuScanout"
 +class OSObject;
 +class IOMemoryMap;
@@ -4970,6 +4966,7 @@ Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f
 +  int (*read)(void *context, const OSObject *surface, IOMemoryMap *map, uint64_t offset, uint32_t stride);
 +  void *context;
 +  int error;                  // callback result
++  bool changed;               // scanout changed while reading (caller keeps the frame)
 +};
 +// Optional second argument to PianoDpuScanout for the boot-gated snapshot diagnostic.
 +// A sample is available only when the corresponding try-lock succeeded.

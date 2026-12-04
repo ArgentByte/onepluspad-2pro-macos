@@ -83,7 +83,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 +#define kPianoDpuFlipVersion 2u
  
  // Kernel-only readout for NativeGopDisplay. The callback runs outside the flip lock while the window's
- // surface, wiring and CPU map are held. A null surface selects the boot framebuffer. kIOReturnBusy
+ // surface, wiring and CPU map are held. A null surface selects the boot framebuffer. changed is set
 @@ -84,6 +84,7 @@
    uint32_t result;            // PianoDpuFlipResult
    uint32_t latchUs;           // flush to latch
