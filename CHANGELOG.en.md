@@ -5,6 +5,10 @@
 
 ## Unreleased
 
+- **Keyboard cover**: the trackpad is now handled by the system's native trackpad driver: scrolling with momentum, smooth zoom and three- and four-finger gestures that follow the fingers, adjustable in System Settings → Trackpad. The driver used to turn contacts into mouse motion and scroll-wheel steps (PR #16, by EnglandLobster).
+- **Camera**: the front and rear cameras no longer swap red and blue (red objects looked blue). Both sensors read out in BGGR order when not flipped; they were treated as RGGB (#9, PR #11, by bigshezhang).
+- **System**: updating from an earlier version no longer resets a computer name the user changed (#10, PR #12, by bigshezhang).
+- **Build**: extracting the Apple SDK on Linux no longer writes placeholder bytes for files hard-linked across directories in the archive; thousands of headers were damaged and `gop-shot` failed to compile (PR #14, by wuyi-levard).
 - **Touch**: the on-screen keyboard (Accessibility Keyboard) now shows after login, on the lock screen and at the login window, so text and passwords can be entered without a physical keyboard. Only its switch had been turned on: the entry that selects which panel to show was missing, so its process ran and no keyboard appeared, and the login window had it off. On an installed tablet, turn Accessibility Keyboard off and on once in System Settings → Accessibility → Keyboard; for the login window as well, select it in the accessibility options of System Settings → Lock Screen.
 
 ## 0.2.2
