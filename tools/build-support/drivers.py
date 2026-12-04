@@ -248,7 +248,8 @@ def usb_driver():
             'package/PianoUsbHost/SmmuIdentity.h', 'package/common/PianoIrq.h')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
-        for patch in ('erhai-usb.patch', 'usb-output-queue.patch', 'usb-wedge-recovery.patch', 'usb-host-repeater.patch'):
+        for patch in ('erhai-usb.patch', 'usb-output-queue.patch', 'usb-wedge-recovery.patch',
+                      'usb-host-repeater.patch', 'usb-acm-rx.patch'):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', DRIVERS / 'soc/usb/patches' / patch)
         usb = stage / 'package/PianoDwc3'

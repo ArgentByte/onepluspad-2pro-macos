@@ -180,7 +180,8 @@ def usb_version():
             state.update(path.name.encode() + path.read_bytes())
     state.update(audio_tools()['compiler_inputs']())
     for relative in ('drivers/soc/usb/patches/erhai-usb.patch', 'drivers/soc/usb/patches/usb-output-queue.patch',
-                     'drivers/soc/usb/patches/usb-wedge-recovery.patch', 'drivers/soc/usb/patches/usb-host-repeater.patch'):
+                     'drivers/soc/usb/patches/usb-wedge-recovery.patch', 'drivers/soc/usb/patches/usb-host-repeater.patch',
+                     'drivers/soc/usb/patches/usb-acm-rx.patch'):
         state.update((REPO / relative).read_bytes())
     return state.hexdigest()
 

@@ -10,7 +10,14 @@ import sys
 
 def build(work):
     source = Path('/build/driver-inputs/native/tooling/native/pianousb-shell')
-    code = (source / 'pianousb-shell.c').read_text()
+    stage = work / 'stage'
+    shutil.rmtree(stage, ignore_errors=True)
+    staged = stage / 'tooling/native/pianousb-shell/pianousb-shell.c'
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source / 'pianousb-shell.c', staged)
+    patch = Path(__file__).resolve().parent / 'nonblocking-relay.patch'
+    subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage, '-i', patch], check=True)
+    code = staged.read_text()
     old = 'pianousb-shell: a new shell on the tablet (exit starts another)'
     if code.count(old) != 1:
         raise ValueError('Unexpected pinned USB shell banner')

@@ -74,6 +74,8 @@ UniXNU-xiaomipad8pro (Leo Zhang), revision 2438556, BSD-2-Clause-Patent
   tooling/k27/build-desktop-images.sh. Both are adapted for the RAM Data seed.
   userland/usb-shell/build.py builds tooling/native/pianousb-shell from this
   revision and adds the ERHAI_USB_SHELL_READY transport readiness banner.
+  userland/usb-shell/nonblocking-relay.patch makes the relay non-blocking on
+  the PTY master side.
   The launch daemon and shell source retain their upstream licences.
 
 UniXNU contributors, revision 8542980, BSD-2-Clause-Patent
@@ -155,6 +157,8 @@ Native build inputs
   retained console reader and USB repeater tuning in package/PianoDwc3;
   usb-host-repeater.patch sets the repeater's host mode and the board's
   tuning while the controller is lent.
+  usb-acm-rx.patch arms each serial bulk OUT transfer one maximum packet
+  long, as Linux drivers/usb/gadget/function/u_serial.c does.
   drivers/soc/power/pump/TimedI2c.h derives from
   package/PianoBacklight/BitI2c.h at this revision: the open-drain software
   I2C master on two TLMM pins, with the bus timing kept by the counter to
