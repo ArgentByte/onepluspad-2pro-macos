@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
@@ -21,6 +22,8 @@ OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
 class AppleSmartBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(AppleSmartBattery)
     AppleSmartBatteryPack *pack = nullptr;
+    erhaipower::Reserve reserveState;
+    erhaipower::ReserveView reported = {true, false, false, 65535};
     void property(const char *name, OSObject *value) {
         const OSSymbol *key = OSSymbol::withCString(name);
         if (key && value) setPSProperty(key, value);
@@ -60,23 +63,31 @@ public:
             else OSSafeReleaseNULL(pack);
         }
         const int32_t *v = b.value;
-        const auto p = erhaipower::mapPower(b, c, view, now);
+        auto p = erhaipower::mapPower(b, c, view, now);
+        // Development only (never in the default boot-args): erhai-battery-percent=N reports N % in place of the
+        // gauge, to test the low-battery path without draining the pack. Voltage, current and charge stay the gauge's.
+        uint32_t testPercent = 0;
+        if (PE_parse_boot_argn("erhai-battery-percent", &testPercent, sizeof(testPercent)) && testPercent <= 100) {
+            p.percent = testPercent;
+            number("TestPercent", testPercent);
+        }
         const bool online = p.online;
         const int64_t net = -(int64_t)v[PbmCurrent];
         const bool charging = p.charging;
         setBatteryInstalled(v[PbmPresent] != 0);
-        setExternalConnected(online);
+        const auto r = erhaipower::reserve(reserveState, p, now);
+        setExternalConnected(r.external);
         setExternalChargeCapable(online && ((pagani_bm_has(&b, PbmUsbCurrent) && v[PbmUsbCurrent] > 0)
             || (pagani_bm_has(&b, PbmUsbCurrentMax) && v[PbmUsbCurrentMax] > 0)
             || charging || (piano_contract_status_fresh(&c, now) && c.connected && c.sink)));
         setIsCharging(charging);
-        setAtWarnLevel(false);
-        setAtCriticalLevel(false);
+        setAtWarnLevel(r.warn);
+        setAtCriticalLevel(r.critical);
         OSString *device = OSString::withCString("oplus-battmgr");
         OSString *manufacturer = OSString::withCString("OnePlus");
         property("DeviceName", device); property("Manufacturer", manufacturer);
         OSSafeReleaseNULL(device); OSSafeReleaseNULL(manufacturer);
-        setCurrentCapacity((v[PbmCapacity] + 50) / 100);
+        setCurrentCapacity((unsigned)p.percent);
         setMaxCapacity(100);
         setVoltage(v[PbmVoltage] / 1000);
         setAmperage((int)(net / 1000));
@@ -85,7 +96,7 @@ public:
         if (OSDictionary *batteryData = OSDictionary::withCapacity(3)) {
             adapterNumber(batteryData, "Temperature", (uint32_t)v[PbmTemperature]);
             adapterNumber(batteryData, "Voltage", (uint32_t)(v[PbmVoltage] / 1000));
-            adapterNumber(batteryData, "StateOfCharge", (uint32_t)((v[PbmCapacity] + 50) / 100));
+            adapterNumber(batteryData, "StateOfCharge", (uint32_t)p.percent);
             property("BatteryData", batteryData);
             if (pack) {
                 pack->setProperty("BatteryData", batteryData);
@@ -100,7 +111,7 @@ public:
         if (pagani_bm_has(&b, PbmCycles) && v[PbmCycles] >= 0) setCycleCount(v[PbmCycles]);
         number("AvgTimeToFull", p.toFull);
         number("AvgTimeToEmpty", p.toEmpty);
-        setTimeRemaining(p.remaining);
+        setTimeRemaining(r.remaining);
         property("FullyCharged", p.full ? kOSBooleanTrue : kOSBooleanFalse);
         property("AppleRawExternalConnected", online ? kOSBooleanTrue : kOSBooleanFalse);
         property("built-in", kOSBooleanTrue);
@@ -109,6 +120,14 @@ public:
         clock_sec_t sec; clock_usec_t usec;
         clock_get_calendar_microtime(&sec, &usec);
         if (sec > 0) number("UpdateTime", sec);
+        if (r.external != reported.external || r.critical != reported.critical)
+            IOLog("ErhaiPower: battery %lld%%, %d mA: %s%s\n", p.percent, p.amperageMa,
+                  r.external ? "external power" : online ? "on battery, the source does not carry the load" : "on battery",
+                  r.critical ? ", critical: emergency sleep" : "");
+        reported = r;
+        // As AppleSmartBattery does on every poll at the critical level: IOPMrootDomain drops the repeats.
+        if (r.critical)
+            if (IOPMrootDomain *root = getPMRootDomain()) root->receivePowerNotification(kIOPMPowerEmergency);
     }
     void stale() {
         property("TelemetryValid", kOSBooleanFalse);
