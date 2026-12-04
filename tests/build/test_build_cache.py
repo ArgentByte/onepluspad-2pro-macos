@@ -435,6 +435,22 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotEqual(build_mod['usb_version'](), u0)
         self.assertNotEqual(build_mod['storage_version'](), st0)
 
+    def test_bluetooth_key_tracks_hci_shim_and_patch(self):
+        repo = cloned_repo(self.root, ['tools', 'drivers', 'pins'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        b0 = build_mod['bluetooth_version']()
+        for rel in (
+            'drivers/soc/bluetooth/ErhaiBtHciShim.h',
+            'drivers/soc/bluetooth/erhai-bluetooth.patch',
+            'pins/bluetooth.lock.toml',
+        ):
+            p = repo / rel
+            orig = p.read_text()
+            p.write_text(orig + '\n')
+            self.assertNotEqual(build_mod['bluetooth_version'](), b0, f'{rel} did not invalidate bluetooth_version()')
+            p.write_text(orig)
+        self.assertEqual(build_mod['bluetooth_version'](), b0)
+
     def test_userland_keys_track_their_inputs(self):
         repo = cloned_repo(self.root, ['boards', 'tools', 'userland', 'drivers', 'VERSION'])
         util = runpy.run_path(str(repo / 'tools/build-support/utilities.py'))

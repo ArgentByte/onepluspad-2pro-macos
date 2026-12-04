@@ -65,6 +65,11 @@ paths = ["drivers/common/ramblock/", "drivers/soc/ufs/RootUnmap.h"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/common/ramblock/tests/data-unmap.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "bluetooth-hci-shim"
+paths = ["drivers/soc/bluetooth/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/bluetooth drivers/soc/bluetooth/tests/hci_shim.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "bluetooth-nvm"
 paths = ["drivers/soc/bluetooth/", "pins/bluetooth.lock.toml"]
 needs = ["BUILD"]

@@ -367,8 +367,8 @@ def bluetooth_driver():
     wcn_inc = Path('/build/wifi/kernel-source/package/include')
     if not (wcn_inc / 'PianoWcnRails.h').is_file():
         raise FileNotFoundError(f'Missing staged PianoWcnRails.h at {wcn_inc}')
-    includes = ['/build/bluetooth', bt, wcn_inc, stage / 'package/PianoPower', stage / 'package/PianoKeyboard',
-                stage / 'package/include', INCLUDE]
+    includes = ['/build/bluetooth', bt, DRIVERS / 'soc/bluetooth', wcn_inc, stage / 'package/PianoPower',
+                stage / 'package/PianoKeyboard', stage / 'package/include', INCLUDE]
     sources = [bt / 'PianoBluetooth.cpp', bt / 'BtFirmware.c', bt / 'QbtTty.c',
                stage / 'package/PianoPower/FatVolume.c']
     compile_driver('PianoBluetooth', sources, includes, ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'],
