@@ -284,24 +284,20 @@ IOReturn PianoBacklight::request(bool powerRequest, int64_t value) {
 
 IOReturn PianoBacklight::setProperties(OSObject *properties) {
     OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
-    const bool autoRequest = dict && dict->getObject("piano-backlight-auto");
-    if (!autoRequest && (!dict || !dict->getObject("brightness-nits"))) return IOService::setProperties(properties);
-    OSNumber *value = OSDynamicCast(OSNumber, dict->getObject(autoRequest ? "piano-backlight-auto" : "brightness-nits"));
+    if (!dict || !dict->getObject("piano-backlight-auto")) return IOService::setProperties(properties);
+    OSNumber *value = OSDynamicCast(OSNumber, dict->getObject("piano-backlight-auto"));
     if (dict->getCount() != 1 || !value || (value->numberOfBits() != 32 && value->numberOfBits() != 64))
         return kIOReturnBadArgument;
     if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
         return kIOReturnNotPrivileged;
-    if (autoRequest) {
-        if (!ambientAllowed) return kIOReturnUnsupported;
-        const uint64_t mode = value->unsigned64BitValue();
-        if (mode > 1) return kIOReturnBadArgument;
-        IOLockLock(lock);
-        ambientEnabled = mode != 0;
-        setProperty("piano-backlight-auto", ambientEnabled);
-        IOLockUnlock(lock);
-        return kIOReturnSuccess;
-    }
-    return request(false, value->numberOfBits() == 32 ? int32_t(value->unsigned32BitValue()) : int64_t(value->unsigned64BitValue()));
+    if (!ambientAllowed) return kIOReturnUnsupported;
+    const uint64_t mode = value->unsigned64BitValue();
+    if (mode > 1) return kIOReturnBadArgument;
+    IOLockLock(lock);
+    ambientEnabled = mode != 0;
+    setProperty("piano-backlight-auto", ambientEnabled);
+    IOLockUnlock(lock);
+    return kIOReturnSuccess;
 }
 
 IOReturn PianoBacklight::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4) {
