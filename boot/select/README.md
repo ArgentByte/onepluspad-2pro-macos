@@ -25,7 +25,7 @@ python3 tools/boot-build-coexist.py \
 `compose-coexist` 是 `erhai-switch-install-ubuntu-images` 的钩子，在新的一套 Ubuntu 镜像进入存档之前运行，参数是暂存目录和来源目录。它只用 Python 标准库和随仓的 Android avbtool，平板和构建主机都能运行。
 
 - 没装入口文件：什么都不做。
-- 暂存的 `boot.img` 是内核包发布的 boot：要求内核清单带上述标记；按清单核对 Linux Image、两个 ramdisk、设备树和命令行；让引导程序在设备树的 `/reserved-memory/splash_region` 找到启动画面显存：设备树已经保留这段显存时（v1.0.0 起的 `splash@fc800000`）把那个节点改成这个名字，否则新加一个，这段显存只保留一次；把选择器和 BootShim 接在 Image 之后，检查装载窗口和容量，生成 Android v2 镜像；用 AVB 哈希尾部封装到 `boot_a` 的大小（算法 NONE，回滚元数据取自发布的 boot，salt 由载荷派生，同样的输入得到逐字节相同的镜像）；替换 `boot.img` 和 `SHA256SUMS` 中对应的一行。
+- 暂存的 `boot.img` 是内核包发布的 boot：要求内核清单带上述标记；按清单核对 Linux Image、两个 ramdisk、设备树和命令行；让引导程序在设备树的 `/reserved-memory/splash_region` 找到启动画面显存：设备树已经保留这段显存时（v1.0.0 起的 `splash@fc800000`）把那个节点改成这个名字，否则新加一个，这段显存只保留一次；把选择器和 BootShim 接在 Image 之后，按解压后的长度检查装载窗口，内核用 gzip 压缩（引导程序把它解压到装载地址），生成 Android v2 镜像并检查容量；用 AVB 哈希尾部封装到 `boot_a` 的大小（算法 NONE，回滚元数据取自发布的 boot，salt 由载荷派生，同样的输入得到逐字节相同的镜像）；替换 `boot.img` 和 `SHA256SUMS` 中对应的一行。
 - 暂存的 `boot.img` 已经是用同一内核合成的入口（从 `ubuntu.prev` 回滚）：原样保留。
 - 其他情况拒绝并以非零状态退出，暂存目录不变，`erhai-switch-install-ubuntu-images` 随之停止，存档和 `boot_a` 保持原样。
 
@@ -46,7 +46,7 @@ python3 boot/select/compose-coexist /path/to/staging /path/to/release \
 sudo boot/select/launcher/install /path/to/macos-entry.bin
 ```
 
-它在应用菜单里加上“重启到 macOS”，把合成器、avbtool 和入口文件装到 `/usr/lib/erhai/coexist/`，在 `/usr/lib/erhai/switch/ubuntu-set.d/` 放钩子，解除早期版本对 `erhai-kernel` 设的固定，再对 Ubuntu 下次启动的内核运行一次内核包安装时的同一条命令 `erhai-switch-install-ubuntu-images /usr/lib/erhai/boot/<release>`，入口经同一条路生成并写进存档和 `boot_a`。那个内核还不带上述标记时，这一步不运行，原来的入口不动，升级 Ubuntu 内核时入口自动生成。换了新版本的入口文件，用它再运行一次即可。
+它在应用菜单里加上“重启到 macOS”，把合成器、avbtool 和入口文件装到 `/usr/lib/erhai/coexist/`，在 `/usr/lib/erhai/switch/ubuntu-set.d/` 放钩子，解除早期版本对 `erhai-kernel` 设的固定，再对 Ubuntu 下次启动的内核运行一次内核包安装时的同一条命令 `erhai-switch-install-ubuntu-images /usr/lib/erhai/boot/<release>`，入口经同一条路生成并写进存档和 `boot_a`。那个内核还不带上述标记时，这一步不运行，原来的入口不动，升级 Ubuntu 内核时入口自动生成。换了新版本的入口文件，或者新版本改了合成器（更新记录会写明），再运行一次即可。
 
 `sudo boot/select/launcher/install --uninstall` 删除菜单、钩子和 `/usr/lib/erhai/coexist/`，再运行同一条命令，存档和 `boot_a` 回到普通 Ubuntu。制作 Ubuntu 根文件系统时，可用 `make -C boot/select/launcher DESTDIR=/path/to/rootfs ENTRY=/path/to/macos-entry.bin install` 暂存这些文件，不运行最后一步。
 

@@ -131,6 +131,7 @@ class Compose(unittest.TestCase):
         self.assertEqual(len(boot), BOARD['boot_bytes'])
         self.assertIn(f'{sha(boot)}  boot.img', (composed / 'SHA256SUMS').read_text().splitlines())
         parts = C['read_v2'](boot)
+        self.assertTrue(parts['compressed'])
         self.assertEqual(C['split_kernel'](parts['kernel']), linux)
         self.assertEqual((parts['ramdisk'], parts['cmdline'], parts['version']), (ramdisk, b'rdinit=/init erhai.root=x', 0x1e0001a7))
         self.assertEqual(parts['dtb'], C['splash_dtb'](dtb, BOARD['splash_base'], BOARD['splash_size']))
@@ -143,11 +144,19 @@ class Compose(unittest.TestCase):
         self.compose(again)
         self.assertEqual((again / 'boot.img').read_bytes(), boot)
 
-        # A rollback to the archived entry keeps it.
+        # A rollback to the archived entry keeps it, also when an older composer stored its kernel uncompressed.
         kept = snapshot(composed)
         result = self.compose(composed)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(snapshot(composed), kept)
+        older = self.root / 'older'
+        shutil.copytree(composed, older)
+        C['seal'](C['write_v2'](parts['kernel'], ramdisk, parts['dtb'], parts['cmdline'], parts['version'],
+                                parts['addresses']), BOARD['boot_bytes'], 3, 0, AVBTOOL, older / 'boot.img')
+        kept = snapshot(older)
+        result = self.compose(older)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(snapshot(older), kept)
 
         # Refused, with STAGING untouched: a kernel without the handover flag, released or already composed, and an
         # entry composed from another Linux Image.
