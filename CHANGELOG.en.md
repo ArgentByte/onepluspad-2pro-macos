@@ -3,6 +3,10 @@
 
 [中文](CHANGELOG.md)
 
+## Unreleased
+
+- **Dual boot**: Ubuntu kernels from v1.0.2 install again. The v1.0.2 kernel grew by about 15 MiB, the composed entry outgrew the 96 MiB of `boot_a`, and `erhai-kernel` 1.0.2 was left unconfigured; Ubuntu failed safely as designed, with `boot_a` and the switch archive untouched (OnePlus Linux issue #38). The entry now carries the kernel gzip-compressed and the bootloader inflates it, leaving about 42 MiB with v1.0.2. The composer lives in Ubuntu and does not update through APT: on a tablet with dual boot, run `sudo boot/select/launcher/install /usr/lib/erhai/coexist/macos-entry.bin` once more in Ubuntu from this release's repository (the entry file is unchanged, so the installed one will do), then `sudo dpkg --configure -a` to finish the stuck kernel package. When you update macOS with `tools/install update`, the installer points to this step too.
+
 ## 0.2.1
 
 2026-12-04
