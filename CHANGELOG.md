@@ -3,7 +3,11 @@
 
 [English](CHANGELOG.en.md)
 
-## 未发布
+## 0.2.2
+
+2026-12-04
+
+修复版：双系统下，Ubuntu 内核又能升级到 v1.0.2 了。
 
 - **双系统**：Ubuntu 内核 v1.0.2 起又能升级了。v1.0.2 的内核大了约 15 MiB，合成的入口超出 `boot_a` 的 96 MiB，`erhai-kernel` 1.0.2 因此停在未配置状态；Ubuntu 侧按设计安全失败，`boot_a` 和切换存档都没有动（一加 Linux issue #38）。现在入口里的内核用 gzip 压缩，由引导程序解压，v1.0.2 时还有约 42 MiB 余量。合成器装在 Ubuntu 里，不随 APT 更新：已装双系统的平板用这一版的仓库在 Ubuntu 里再运行一次 `sudo boot/select/launcher/install /usr/lib/erhai/coexist/macos-entry.bin`（入口文件没变，用已装的那份），再运行 `sudo dpkg --configure -a` 装完卡住的内核包。用 `tools/install update` 升级 macOS 时，安装器也会提示这一步。
 
