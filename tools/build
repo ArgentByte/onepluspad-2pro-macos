@@ -256,7 +256,7 @@ def ensure_collection_env(output, inputs):
 def storage_version():
     # Storage and common drivers share headers and kext compiler inputs.
     state = hashlib.sha256(audio_tools()['compiler_inputs']())
-    files = []
+    files = [REPO / 'pins/keystore.lock.toml']
     for folder in ('drivers/common', 'drivers/soc/ufs'):
         files += sorted(f for f in (REPO / folder).rglob('*')
                         if f.is_file() and f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json'))

@@ -571,6 +571,13 @@ Native peripheral and display integration:
   pins/bluetooth.lock.toml).
   Display qualification and panel power contract headers are from
   751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb of the same repository.
+- NativeKeyStoreEvents contributors, https://github.com/UniXNU/AppleKeyStoreState,
+  58e5461ed3b751e4c91426b72d8686419abe9550, BSD-2-Clause-Patent
+  (pins/keystore.lock.toml):
+  drivers/common/platform/KeyStoreStandIn.cpp adapts NativeKeyStoreEvents.cpp,
+  replacing its local SHA-256 implementation with XNU libkern SHA-256, wiring
+  IOMemoryDescriptor output buffers, and restricting open and selectors to the
+  system keybag for root secd and bluetoothd.
 
 Stock redistribution status
   pins/stock-license-status.lock.toml enumerates every bundled OTA member,

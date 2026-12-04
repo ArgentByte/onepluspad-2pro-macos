@@ -512,6 +512,22 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual(v1, v2)
         self.assertRegex(v1, r'built=\d{4}-\d{2}-\d{2}\n$')
 
+    def test_storage_key_tracks_platform_keystore(self):
+        repo = cloned_repo(self.root, ['tools', 'drivers', 'pins'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        st0 = build_mod['storage_version']()
+        for rel in (
+            'drivers/common/platform/KeyStoreStandIn.cpp',
+            'drivers/common/platform/ARMPlatformStandIn.json',
+            'pins/keystore.lock.toml',
+        ):
+            p = repo / rel
+            orig = p.read_text()
+            p.write_text(orig + '\n')
+            self.assertNotEqual(build_mod['storage_version'](), st0, f'{rel} did not invalidate storage_version()')
+            p.write_text(orig)
+        self.assertEqual(build_mod['storage_version'](), st0)
+
 
 if __name__ == '__main__':
     unittest.main()

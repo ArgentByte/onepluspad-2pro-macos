@@ -311,11 +311,21 @@ def platform_standin():
                    PACKAGE / 'ARMPlatformStandIn/UsbCableKeys.cpp',
                    PACKAGE / 'PianoUsbHostStandIn/PianoUsbHostStandIn.cpp',
                    DRIVERS / 'common/smmu/Sm8750SmmuLock.cpp',
-                   DRIVERS / 'common/platform/SepManagerStandIn.cpp'])
-    # AppleCredentialManager's library for the Secure Enclave this SoC lacks (SepManagerStandIn.cpp).
+                   DRIVERS / 'common/platform/SepManagerStandIn.cpp',
+                   DRIVERS / 'common/platform/KeyStoreStandIn.cpp'])
+    # AppleCredentialManager's library for the Secure Enclave this SoC lacks (SepManagerStandIn.cpp),
+    # and the system-keybag-only AppleKeyStore service needed for bluetoothd link-key persistence.
     descriptor = OUTPUT / 'ARMPlatformStandIn.json'
     spec = json.loads(descriptor.read_text())
     spec['stands_in_for'].append('com.apple.driver.AppleSEPManager')
+    spec.setdefault('personalities', {})['AppleKeyStore'] = {
+        'CFBundleIdentifier': 'com.unixnu.driver.ARMPlatformStandIn',
+        'IOClass': 'AppleKeyStore',
+        'IOMatchCategory': 'AppleKeyStore',
+        'IOProviderClass': 'IOResources',
+        'IOResourceMatch': 'IOKit',
+        'IOUserClientClass': 'AppleKeyStoreUserClient',
+    }
     descriptor.write_text(json.dumps(spec, indent=2) + '\n')
 
 
