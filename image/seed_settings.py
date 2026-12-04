@@ -221,8 +221,9 @@ def files(settings, originals):
             yield f'{home}/{HITOOLBOX}', plistlib.dumps(sources, fmt=plistlib.FMT_BINARY), 0o600, uid, 20
     # Wallpaper, screen saver and lock delay stay macOS's defaults.
     yield from keybag_grace()
+    login = {}
     if settings.get('auto_login'):
-        yield updated(LOGIN, {'autoLoginUser': name})
+        login['autoLoginUser'] = name
         built = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
         yield 'private/var/db/erhai-build-utc', built.strftime('%m%d%H%M%Y.%S\n').encode(), 0o644, 0, 0
         key = bytes.fromhex('7d895223d2bcddeaa3b91f')
@@ -231,5 +232,13 @@ def files(settings, originals):
         encoded = bytes(b ^ key[i % len(key)] for i, b in enumerate(padded))
         yield 'private/etc/kcpassword', encoded, 0o600, 0, 0
     if settings.get('accessibility_keyboard'):
+        # virtualKeyboardOnOff only makes universalaccessd start Assistive Control; the panel it shows comes from
+        # AssistiveControlType, which the System Settings switch writes as 2 (the keyboard). The login window reads
+        # the same keys from loginwindow's accessibilitySettings (Lock Screen > Accessibility Options), so the
+        # keyboard is there after a logout too.
+        keyboard = {'virtualKeyboardOnOff': True, 'AssistiveControlType': 2}
+        login['accessibilitySettings'] = keyboard
         yield updated(home + '/Library/Preferences/com.apple.universalaccess.plist',
-                      {'virtualKeyboardOnOff': True, 'virtualKeyboardEnabledByAccessibility': True}, uid=uid, gid=20)
+                      {**keyboard, 'virtualKeyboardEnabledByAccessibility': True}, uid=uid, gid=20)
+    if login:
+        yield updated(LOGIN, login)
