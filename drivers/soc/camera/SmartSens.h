@@ -25,9 +25,6 @@ constexpr unsigned chipId(Sensor s) { return s == Sensor::rear ? 0xc658 : 0xd154
 constexpr unsigned phyTimerRcg(unsigned phy) { return 0x10004 + 0x20 * phy; }
 constexpr unsigned phyTimerBranch(unsigned phy) { return phyTimerRcg(phy) + 0x18; }
 constexpr unsigned phyBranch(unsigned phy) { return phyTimerRcg(phy) + 0x1c; }
-constexpr unsigned bayer(bool horizontal, bool vertical) {
-    return horizontal ? (vertical ? 3 : 1) : (vertical ? 2 : 0);
-}
 // One owner serializes both sensors, including shared sensor supplies. The Ops
 // adapter must hold the service's sequence lock for this object's entire life.
 // A failed vote is considered acquired: cleanup still withdraws our own vote.

@@ -122,7 +122,6 @@ static void colourTests() {
 int main() {
     assert(phyTimerRcg(4)==0x10084 && phyTimerBranch(4)==0x1009c && phyBranch(4)==0x100a0);
     assert(phyTimerRcg(5)==0x100a4 && phyTimerBranch(5)==0x100bc && phyBranch(5)==0x100c0);
-    assert(bayer(false,false)==0 && bayer(true,false)==1 && bayer(false,true)==2 && bayer(true,true)==3);
     sensorTests(Sensor::rear,rear); sensorTests(Sensor::front,front); ispTests(); colourTests();
     puts("camera_sensor_host: sensor sequencing, failure cleanup, shared rails, tables, controls, ISP and colour order passed");
 }
