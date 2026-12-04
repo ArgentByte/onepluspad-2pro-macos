@@ -182,7 +182,8 @@ def usb_version():
     for relative in ('drivers/soc/usb/patches/erhai-usb.patch', 'drivers/soc/usb/patches/usb-output-queue.patch',
                      'drivers/soc/usb/patches/usb-wedge-recovery.patch', 'drivers/soc/usb/patches/usb-host-repeater.patch',
                      'drivers/soc/usb/patches/usb-acm-rx.patch', 'drivers/soc/usb/patches/usb-shared.patch',
-                     'drivers/soc/usb/patches/usb-smmu-dram.patch', 'drivers/common/smmu/DramStage1.h'):
+                     'drivers/soc/usb/patches/usb-smmu-dram.patch', 'drivers/soc/usb/patches/usb-handoff-cancel.patch',
+                     'drivers/common/smmu/DramStage1.h'):
         state.update((REPO / relative).read_bytes())
     return state.hexdigest()
 
