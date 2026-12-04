@@ -17,3 +17,5 @@ To be listed anonymously or under a different name, leave a message in Issues.
 - ホシノ
 - YSYGZZX
 - 昨夜星辰昨夜风
+- 乐胡胡
+- Nan Fang
