@@ -14,9 +14,6 @@
 #include <libkern/c++/OSSymbol.h>
 #include <kern/thread_call.h>
 #include <pexpert/pexpert.h>
-#include <sys/proc.h>
-#include <sys/codesign.h>
-#include <sys/ubc.h>
 #include "BitI2c.h"
 #include "ErhaiBacklightBoard.h"
 
@@ -183,7 +180,8 @@ bool PianoBacklight::publish(unsigned code, bool calibration) {
     if (!calibration) return true;
     const uint32_t table[] = {lo, kPanel[(kMinLevel + kLastLevel) / 2].nits, hi};
     NativeProperties props(*this);
-    const uint8_t force = 1;
+    // No force-brightness-control, as on the Apple silicon backlight nodes: brightness arrives with the
+    // swap (PianoBacklightNits), and WindowServer's sandbox allows brightness-nits only on AppleARMBacklight.
     return props.number("lMinProduct", table[0]) && props.number("lMidProduct", table[1]) &&
         props.number("lMaxProduct", table[2]) && props.number("lMinPanel", table[0]) &&
         props.number("lMidPanel", table[1]) && props.number("lMaxPanel", table[2]) &&
@@ -192,7 +190,6 @@ bool PianoBacklight::publish(unsigned code, bool calibration) {
         props.data("LmaxProduct", &table[2], sizeof(table[2])) &&
         props.scalar("LminProduct", (table[0] + 32768) >> 16) &&
         props.scalar("LmidProduct", (table[1] + 32768) >> 16) &&
-        props.data("force-brightness-control", &force, sizeof(force)) &&
         setProperty("backlight-control", true);
 }
 
@@ -292,11 +289,8 @@ IOReturn PianoBacklight::setProperties(OSObject *properties) {
     OSNumber *value = OSDynamicCast(OSNumber, dict->getObject(autoRequest ? "piano-backlight-auto" : "brightness-nits"));
     if (dict->getCount() != 1 || !value || (value->numberOfBits() != 32 && value->numberOfBits() != 64))
         return kIOReturnBadArgument;
-    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
-        proc_t proc = current_proc();
-        const char *identity = proc && csproc_get_platform_binary(proc) ? cs_identity_get(proc) : nullptr;
-        if (!identity || strcmp(identity, "com.apple.WindowServer")) return kIOReturnNotPrivileged;
-    }
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
+        return kIOReturnNotPrivileged;
     if (autoRequest) {
         if (!ambientAllowed) return kIOReturnUnsupported;
         const uint64_t mode = value->unsigned64BitValue();
