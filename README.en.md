@@ -48,21 +48,21 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | ✅ | Trackpad gestures | Tap, drag, secondary click, scroll, zoom; three or four fingers switch desktops and open Mission Control, four-finger pinch shows the desktop |
 | ✅ | Wi‑Fi | Connects to 5 GHz WPA2 networks from the system Wi‑Fi menu |
 | ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
-| ✅ | Battery and charging | Battery level; 9 V charging from USB PD chargers, stopping when full, with the charge voltage and current following the cell temperature. A computer's USB port supplies too little power, so the battery still drains |
+| ✅ | Battery and charging | Battery level; the stock 67 W SUPERVOOC charger and USB PD chargers with PPS charge directly through the two charge pumps, other USB PD and QC chargers at 9 V; charging stops when full, with the charge voltage and current following the cell temperature. A computer's USB port supplies too little power, so the battery still drains |
 | ✅ | Sleep and wake | Wake by power key, opening the keyboard cover or timer; Wi‑Fi reconnects after wake; closing the cover turns the screen off |
 | ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
 | 🟡 | Camera | Photos with front and rear cameras through the ErhaiCamera app (fixed focus); video recording is not yet supported and other apps cannot access the cameras |
 | ✅ | Flashlight | Run `piano-torch on` or `piano-torch off` in Terminal |
 | ✅ | Multi-boot | Coexists with Ubuntu and Android; Ubuntu starts by default, and its menu restarts into macOS |
-| 🟡 | Bluetooth | Scans for nearby devices; pairing keyboards, mice and headphones is not yet supported |
+| ✅ | USB-C peripherals | External USB keyboards, mice, flash drives and other devices |
+| 🟡 | Bluetooth | Pairs with the Apple Magic Mouse; pairing keyboards and headphones is not yet supported |
 | 🟡 | Video playback | Hardware decoding is off by default; the CPU decodes in software, which plays normally at higher power consumption |
 | ❌ | External displays | Video output is not yet supported |
-| ❌ | USB-C peripherals | USB keyboards, mice and other devices are not yet recognized |
-| ❌ | Stock 67 W fast charging, deep standby | In development |
+| ❌ | Deep standby | In development |
 | ❌ | Apple Account, iCloud, App Store, online system updates, FileVault | They depend on a Mac's security chip, which this device lacks |
 | ❌ | x86 apps | Only arm64 apps are supported |
 
-**Roadmap**: choosing the system at boot; stock 67 W fast charging and deep standby; external displays, Bluetooth pairing and stylus charging.
+**Roadmap**: choosing the system at boot; deep standby; external displays, Bluetooth keyboards and headphones, stylus charging.
 
 ## Install
 

@@ -74,7 +74,7 @@ Known limitations:
 - The installer supports only the 512 GB model.
 - Video and the aerial lock-screen wallpaper are decoded in software and use a lot of power; see [the next question](#why-video-and-the-aerial-lock-screen-use-so-much-power).
 
-Planned, roughly in this order, with no promised version: choosing the system at power-on; the original 67 W fast charging and deep standby; external displays, pairing Bluetooth peripherals and charging the pen.
+Planned, roughly in this order, with no promised version: choosing the system at power-on; deep standby; external displays, pairing Bluetooth keyboards and headphones, and charging the pen.
 
 ## Why video and the aerial lock screen use so much power
 
