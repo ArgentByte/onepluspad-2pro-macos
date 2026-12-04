@@ -54,7 +54,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | 🟡 | Camera | Photos with front and rear cameras through the ErhaiCamera app (fixed focus); video recording is not yet supported and other apps cannot access the cameras |
 | ✅ | Flashlight | Run `piano-torch on` or `piano-torch off` in Terminal |
 | ✅ | Multi-boot | Coexists with Ubuntu and Android; Ubuntu starts by default, and its menu restarts into macOS |
-| ✅ | USB-C peripherals | External USB keyboards, mice, flash drives and other devices |
+| 🟡 | USB-C peripherals | External USB devices and docks are not yet supported; with a dock attached the tablet may restart repeatedly during startup, so unplug it before starting up |
 | 🟡 | Bluetooth | Pairs with the Apple Magic Mouse; pairing keyboards and headphones is not yet supported |
 | 🟡 | Video playback | Hardware decoding is off by default; the CPU decodes in software, which plays normally at higher power consumption |
 | ❌ | External displays | Video output is not yet supported |
