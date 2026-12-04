@@ -228,10 +228,11 @@ def backlight_version():
 
 
 def touch_version():
-    state = hashlib.sha256()
+    panel = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']
+    state = hashlib.sha256(json.dumps(panel, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
     folder = REPO / 'drivers/board/erhai/touch'
-    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.json'))
+    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.json', '.py'))
     for path in [REPO / 'tools/build-support/drivers.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -813,6 +814,8 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
         console = config['ramoops_base'] + config['console_offset']
         args = f'-v pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} vm_compression_limit=1572864'
     args += f' piano-usb-shell={int(development)} piano-usb-hid={int(development)}'
+    if development:
+        args += ' erhai-touch-inject=1'
     if reset_after:
         args += f' piano-reset-after={reset_after}'
     else:

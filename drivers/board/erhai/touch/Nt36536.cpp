@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // HID integration derived from PianoTouch, copyright 2026 Leo Zhang and macOS-DroidVM contributors.
-// Origin: lenzhang/UniXNU-xiaomipad8pro@2438556c77c90c22c7b76e57eb8b40c44b35f1af
+// Origin: lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311 (native touch screen and injection).
 // Register sequence references drivers/input/touchscreen/nt36536 (linux-sm8750
 // 658c139dd9f3f51acd019545febb65f7a7956be2) and the XN242 cascade SRAM layout in
 // linux0922/UniXNU-erhai@5d1f305549cb2c5376f583e08a628546efca064b.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IONotifier.h>
 #include <kern/thread.h>
 // Shared IRQ dispatcher: lenzhang/UniXNU-xiaomipad8pro@3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
 // IRQ and recovery facts: linux-sm8750@91cf63eb6f80c6dec942f7bdc95cb6b031677387,
@@ -17,16 +19,24 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOUserClient.h>
 #include <kern/clock.h>
+#include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <sys/vnode.h>
 #include <sys/proc.h>
 #include <libkern/crypto/sha2.h>
 #include "ErhaiBoard.h"
-#include "TouchGesture.h"
 #include "TouchRotation.h"
+#include "TouchScreenHid.h"
+#include "TouchNative.h"
+#include "TouchInject.h"
 #include "StylusHid.h"
 
 using namespace erhai;
 using namespace pianotouch;
+
+static_assert(erhai::height == erhaitouchboard::panel_width && erhai::width == erhaitouchboard::panel_height,
+              "NT36536 sensor axes must match board.toml panel active size");
 
 namespace {
 struct Pin {
@@ -66,6 +76,40 @@ struct Pin {
     }
 };
 
+uint64_t nowMs() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+
+uint32_t bootArgU32(const char *name, uint32_t fallback) {
+    uint32_t value = fallback;
+    return PE_parse_boot_argn(name, &value, sizeof(value)) ? value : fallback;
+}
+
+bool panelDisplayUuid(char *out, size_t size) {
+    bool found = false;
+    OSDictionary *match = IOService::serviceMatching("NativeGopDisplay");
+    if (!match) return false;
+    if (OSIterator *it = IOService::getMatchingServices(match)) {
+        while (OSObject *o = it->getNextObject()) {
+            IOService *svc = OSDynamicCast(IOService, o);
+            if (!svc) continue;
+            const OSString *role = OSDynamicCast(OSString, svc->getProperty("NativeGopDisplayRole"));
+            if (role && role->isEqualTo("piano-dp-fake")) continue;
+            const OSString *u = OSDynamicCast(OSString, svc->getProperty("IOMFBUUID"));
+            if (u && screenUuidValid(u->getCStringNoCopy())) {
+                strlcpy(out, u->getCStringNoCopy(), size);
+                found = true;
+                break;
+            }
+        }
+        it->release();
+    }
+    match->release();
+    return found;
+}
+
 IOBufferMemoryDescriptor *loadImage() {
     auto ctx = vfs_context_kernel();
     vnode_t file = nullptr;
@@ -92,6 +136,8 @@ IOBufferMemoryDescriptor *loadImage() {
 }
 }
 
+constexpr uint32_t kStylusVendorId = 0x1af4, kStylusProductId = 0x5055;
+
 class ErhaiStylusHID : public IOHIDDevice {
     OSDeclareDefaultStructors(ErhaiStylusHID)
 public:
@@ -102,14 +148,35 @@ public:
     }
     OSString *newTransportString() const override{return OSString::withCString("SPI");}
     OSString *newProductString() const override{return OSString::withCString("NT36536 Active Pen");}
-    OSNumber *newVendorIDNumber() const override{return OSNumber::withNumber(kVendorId,32);}
-    OSNumber *newProductIDNumber() const override{return OSNumber::withNumber(kProductId+1,32);}
+    OSNumber *newVendorIDNumber() const override{return OSNumber::withNumber(kStylusVendorId,32);}
+    OSNumber *newProductIDNumber() const override{return OSNumber::withNumber(kStylusProductId,32);}
     OSNumber *newPrimaryUsagePageNumber() const override{return OSNumber::withNumber(0x0d,32);}
     OSNumber *newPrimaryUsageNumber() const override{return OSNumber::withNumber(2,32);}
 };
 OSDefineMetaClassAndStructors(ErhaiStylusHID,IOHIDDevice)
 
-class ErhaiTouchHID : public IOHIDDevice {
+// Standard HID Digitizer / Touch Screen (TouchScreenHid.h) for macOS 27.3's direct-touch stack.
+class ErhaiTouchScreenHID : public IOHIDDevice {
+    OSDeclareDefaultStructors(ErhaiTouchScreenHID)
+public:
+    IOReturn newReportDescriptor(IOMemoryDescriptor **d) const override {
+        *d = IOBufferMemoryDescriptor::withBytes(kScreenDescriptor.bytes,
+                     kScreenDescriptor.length, kIODirectionNone);
+        return *d ? kIOReturnSuccess : kIOReturnNoMemory;
+    }
+    OSString *newTransportString() const override { return OSString::withCString("SPI"); }
+    OSString *newManufacturerString() const override { return OSString::withCString("OnePlus"); }
+    OSString *newProductString() const override { return OSString::withCString("NT36536 Touch Screen"); }
+    OSString *newSerialNumberString() const override { return OSString::withCString("ErhaiTouchScreen"); }
+    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(kScreenVendorId, 32); }
+    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(kScreenProductId, 32); }
+    OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(kScreenLocationId, 32); }
+    OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(kPageDigitizer, 32); }
+    OSNumber *newPrimaryUsageNumber() const override { return OSNumber::withNumber(kUsageTouchScreen, 32); }
+};
+OSDefineMetaClassAndStructors(ErhaiTouchScreenHID, IOHIDDevice)
+
+class ErhaiTouchHID : public IOService {
     OSDeclareDefaultStructors(ErhaiTouchHID)
     Pin bus[4]{}, interrupt{};
     pianoirq::tlmm::Pin irqPin{};
@@ -122,8 +189,6 @@ class ErhaiTouchHID : public IOHIDDevice {
     void serviceReport();
     static void pollTick(OSObject *owner, IOTimerEventSource *timer);
     uint64_t edges = 0;
-    uint32_t age[10]{};
-    Gesture gesture{};
     PatRotation rotation{};
     bool contactsDown = false;
     ErhaiStylusHID *pen=nullptr;
@@ -132,6 +197,29 @@ class ErhaiTouchHID : public IOHIDDevice {
     bool penApplied=false,penKnown=false;
     uint8_t penReport[10]={1};
     uint32_t penAngle=0;
+
+    // Native multi-touch screen (TouchScreenHid.h, TouchNative.h) and dev-only injection
+    // (lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311, 8 ms frame step).
+    bool injectEnabled = false;
+    uint32_t injectPeriodMs = 8;
+    ErhaiTouchScreenHID *screen = nullptr;
+    IONotifier *eventPublished = nullptr;
+    IOLock *screenLock = nullptr;
+    NativeRouter nativeRouter{};
+    volatile uint32_t nativeSent = 0, nativeErrors = 0, nativeDropped = 0;
+    const char *volatile nativeDriver = "none";
+    volatile int32_t nativeDispInt = -1, nativeBuiltIn = -1, nativeCollection = -1, nativeUuidOnService = -1;
+    volatile uint32_t nativePage = 0, nativeUsage = 0;
+    char nativeUuid[40]{};
+    uint64_t nativeDeferredStartMs = 0, nativeDeferredTryMs = 0;
+
+    // Dev-only touch frame injection (allocated dynamically when erhai-touch-inject=1).
+    IOLock *injectLock = nullptr;
+    InjectScript *injectNext = nullptr, *injectPlay = nullptr;
+    volatile uint32_t injectPending = 0;
+    uint32_t injectPlayed = 0, injectRefused = 0;
+    char injectStatus[160] = "none";
+
     bool applyPenScan(){
         bool wanted=__atomic_load_n(&penWanted,__ATOMIC_ACQUIRE);
         bool ok=pianotouch::stylus::scanCommand(wanted,
@@ -153,6 +241,17 @@ class ErhaiTouchHID : public IOHIDDevice {
         if(!pen)return;
         auto *data=IOBufferMemoryDescriptor::withBytes(penReport,sizeof(penReport),kIODirectionNone);
         if(data){pen->handleReport(data);data->release();}
+    }
+    static bool eventServicePublished(void *target, void *, IOService *service, IONotifier *);
+    bool publishNative();
+    void nativeDeferred(uint64_t now);
+    void deliverNative(const NativeOut &o);
+    void publishNativeProps();
+    void processContacts(const InjectPoint *pts, unsigned count);
+    void cancelAllTouches();
+    void playInject();
+    void kickWorker() {
+        if (irqPin.ok) pianoirq::kick(&irqPin.s->gen[irqPin.slot]);
     }
     IOReturn requestRotation(uint64_t degrees);
     // Mode 0: bound both clock phases independently, including on fast CPUs.
@@ -227,22 +326,358 @@ class ErhaiTouchHID : public IOHIDDevice {
     void releaseBus();
 
 public:
+    void nativeStatus(char *out, size_t size);
+    void injectStatusLine(char *out, size_t size);
+    int injectWrite(const char *text, unsigned len);
     IOReturn setProperties(OSObject *properties) override;
     IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2,
                                   void *p3, void *p4) override;
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
-    IOReturn newReportDescriptor(IOMemoryDescriptor **d) const override {
-        *d = IOBufferMemoryDescriptor::withBytes(kTouchDescriptorDefault.bytes,
-                     kTouchDescriptorDefault.length, kIODirectionNone);
-        return *d ? kIOReturnSuccess : kIOReturnNoMemory;
-    }
-    OSString *newTransportString() const override { return OSString::withCString("SPI"); }
-    OSString *newProductString() const override { return OSString::withCString("NT36536 Touch Screen"); }
-    OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(kVendorId, 32); }
-    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(kProductId, 32); }
 };
-OSDefineMetaClassAndStructors(ErhaiTouchHID, IOHIDDevice)
+OSDefineMetaClassAndStructors(ErhaiTouchHID, IOService)
+
+namespace {
+ErhaiTouchHID *volatile gTouch = nullptr;
+struct sysctl_oid gOidTouchNative{}, gOidTouchInject{};
+bool gRegisteredNative = false, gRegisteredInject = false;
+
+int sysctlTouchNative(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    ErhaiTouchHID *t = __atomic_load_n(&gTouch, __ATOMIC_ACQUIRE);
+    if (!t) return ENOENT;
+    char line[512];
+    t->nativeStatus(line, sizeof(line));
+    return SYSCTL_OUT(req, line, strlen(line) + 1);
+}
+
+int sysctlTouchInject(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    ErhaiTouchHID *t = __atomic_load_n(&gTouch, __ATOMIC_ACQUIRE);
+    if (!t) return ENOENT;
+    char line[320];
+    t->injectStatusLine(line, sizeof(line));
+    int e = SYSCTL_OUT(req, line, strlen(line) + 1);
+    if (e || !req->newptr) return e;
+    const size_t len = req->newlen;
+    if (!len || len >= kInjectMaxText) return EINVAL;
+    char *text = static_cast<char *>(IOMallocZeroData(kInjectMaxText));
+    if (!text) return ENOMEM;
+    e = SYSCTL_IN(req, text, len);
+    if (!e) e = t->injectWrite(text, unsigned(len));
+    IOFreeData(text, kInjectMaxText);
+    return e;
+}
+
+void registerOid(struct sysctl_oid &oid, const char *name, int kind,
+                 int (*handler)(struct sysctl_oid *, void *, int, struct sysctl_req *), const char *descr) {
+    oid = {};
+    oid.oid_parent = &sysctl__machdep_children;
+    oid.oid_number = OID_AUTO;
+    oid.oid_kind = kind;
+    oid.oid_name = name;
+    oid.oid_handler = handler;
+    oid.oid_fmt = "A";
+    oid.oid_descr = descr;
+    oid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&oid);
+}
+
+void registerTouchSysctls(ErhaiTouchHID *t, bool inject) {
+    __atomic_store_n(&gTouch, t, __ATOMIC_RELEASE);
+    if (!gRegisteredNative) {
+        registerOid(gOidTouchNative, "erhai_touch_native",
+                    int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2), sysctlTouchNative,
+                    "ErhaiTouch native touch screen status");
+        gRegisteredNative = true;
+    }
+    if (inject && !gRegisteredInject) {
+        registerOid(gOidTouchInject, "erhai_touch_inject",
+                    int(CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2), sysctlTouchInject,
+                    "DEV ONLY (erhai-touch-inject=1): root writes a keyframe touch script");
+        gRegisteredInject = true;
+    }
+}
+
+void unregisterTouchSysctls() {
+    __atomic_store_n(&gTouch, nullptr, __ATOMIC_RELEASE);
+    if (gRegisteredInject) { sysctl_unregister_oid(&gOidTouchInject); gRegisteredInject = false; }
+    if (gRegisteredNative) { sysctl_unregister_oid(&gOidTouchNative); gRegisteredNative = false; }
+}
+}  // namespace
+
+void ErhaiTouchHID::publishNativeProps() {
+    char uuid[40]{};
+    bool published = false;
+    if (screenLock) {
+        IOLockLock(screenLock);
+        strlcpy(uuid, nativeUuid, sizeof(uuid));
+        published = screen != nullptr;
+        IOLockUnlock(screenLock);
+    }
+    setProperty("ErhaiTouchNativePublished", published);
+    setProperty("ErhaiTouchNativeDriver", nativeDriver);
+    setProperty("ErhaiTouchNativeDisplayUUID", uuid[0] ? uuid : "none");
+    setProperty("ErhaiTouchNativeUUIDOnService", uint64_t(nativeUuidOnService >= 0 ? nativeUuidOnService : 0), 32);
+    setProperty("ErhaiTouchNativeDisplayIntegrated", nativeDispInt == 1);
+    setProperty("ErhaiTouchNativeBuiltIn", nativeBuiltIn == 1);
+    setProperty("ErhaiTouchNativeCollectionDispatch", nativeCollection == 1);
+    setProperty("ErhaiTouchNativeReports", uint64_t(nativeRouter.reports), 64);
+    setProperty("ErhaiTouchNativeSent", uint64_t(__atomic_load_n(&nativeSent, __ATOMIC_RELAXED)), 64);
+    setProperty("ErhaiTouchNativeErrors", uint64_t(__atomic_load_n(&nativeErrors, __ATOMIC_RELAXED)), 64);
+    setProperty("ErhaiTouchNativeDowns", uint64_t(nativeRouter.downs), 64);
+    setProperty("ErhaiTouchNativeUps", uint64_t(nativeRouter.ups), 64);
+    setProperty("ErhaiTouchNativeCancels", uint64_t(nativeRouter.cancels), 64);
+    setProperty("ErhaiTouchNativePalms", uint64_t(nativeRouter.palms), 64);
+    setProperty("ErhaiTouchNativeMaxFingers", uint64_t(nativeRouter.maxFingers), 64);
+    setProperty("ErhaiTouchInjectEnabled", injectEnabled);
+    if (injectEnabled) {
+        setProperty("ErhaiTouchInjectPlayed", uint64_t(injectPlayed), 64);
+        setProperty("ErhaiTouchInjectRefused", uint64_t(injectRefused), 64);
+        setProperty("ErhaiTouchInjectStatus", injectStatus);
+    }
+}
+
+bool ErhaiTouchHID::eventServicePublished(void *target, void *, IOService *service, IONotifier *) {
+    auto *self = static_cast<ErhaiTouchHID *>(target);
+    for (IOService *provider = service->getProvider(); provider; provider = provider->getProvider()) {
+        if (OSDynamicCast(ErhaiTouchScreenHID, provider)) {
+            auto flag = [service](const char *key) {
+                const OSObject *o = service->getProperty(key);
+                return o == kOSBooleanTrue ? 1 : o == kOSBooleanFalse ? 0 : -1;
+            };
+            self->nativeDriver = service->getMetaClass()->getClassName();
+            self->nativeDispInt = flag("DisplayIntegrated");
+            self->nativeBuiltIn = flag("Built-In");
+            const OSDictionary *dig = OSDynamicCast(OSDictionary, service->getProperty("Digitizer"));
+            const OSObject *cd = dig ? dig->getObject("collectionDispatch") : nullptr;
+            self->nativeCollection = cd == kOSBooleanTrue ? 1 : cd == kOSBooleanFalse ? 0 : -1;
+            const OSNumber *pg = OSDynamicCast(OSNumber, service->getProperty("PrimaryUsagePage"));
+            const OSNumber *us = OSDynamicCast(OSNumber, service->getProperty("PrimaryUsage"));
+            self->nativePage = pg ? pg->unsigned32BitValue() : 0;
+            self->nativeUsage = us ? us->unsigned32BitValue() : 0;
+            // Attach displayUUID to the event service in first-publish, before WindowServer/BackBoard reads it.
+            const char *loggedUuid = "none";
+            if (OSString *uuid = OSDynamicCast(OSString, provider->getProperty("displayUUID"))) {
+                service->setProperty("displayUUID", uuid);
+                if (OSDynamicCast(OSString, service->getProperty("displayUUID"))) {
+                    self->nativeUuidOnService = 1;
+                    loggedUuid = uuid->getCStringNoCopy();
+                } else {
+                    self->nativeUuidOnService = 0;
+                }
+            } else {
+                self->nativeUuidOnService = 0;
+            }
+            self->publishNativeProps();
+            IOLog("ErhaiTouch: native event service %s: DisplayIntegrated=%d Built-In=%d collectionDispatch=%d "
+                  "usage=%#x/%#x displayUUID=%s\n",
+                  self->nativeDriver, self->nativeDispInt, self->nativeBuiltIn, self->nativeCollection,
+                  self->nativePage, self->nativeUsage, loggedUuid);
+            break;
+        }
+    }
+    return true;
+}
+
+bool ErhaiTouchHID::publishNative() {
+    char uuid[40]{};
+    IOLockLock(screenLock);
+    strlcpy(uuid, nativeUuid, sizeof(uuid));
+    IOLockUnlock(screenLock);
+
+    auto *s = new ErhaiTouchScreenHID;
+    if (!s || !s->init()) {
+        OSSafeReleaseNULL(s);
+        IOLog("ErhaiTouch: native screen init failed\n");
+        return false;
+    }
+    s->setProperty("Built-In", true);
+    s->setProperty("DisplayIntegrated", true);
+    s->setProperty("DigitizerCollectionDispatch", true);
+    if (uuid[0]) s->setProperty("displayUUID", uuid);
+    if (!s->attach(this)) {
+        OSSafeReleaseNULL(s);
+        IOLog("ErhaiTouch: native screen attach failed\n");
+        return false;
+    }
+    if (!s->start(this)) {
+        s->detach(this);
+        OSSafeReleaseNULL(s);
+        IOLog("ErhaiTouch: native screen start failed\n");
+        return false;
+    }
+    s->registerService();
+    nativeReset(nativeRouter);
+    IOLockLock(screenLock);
+    screen = s;
+    IOLockUnlock(screenLock);
+    publishNativeProps();
+    IOLog("ErhaiTouch: native touch screen published (%u-byte descriptor, displayUUID=%s)\n",
+          kScreenDescriptor.length, uuid[0] ? uuid : "none");
+    return true;
+}
+
+void ErhaiTouchHID::nativeDeferred(uint64_t now) {
+    if (now - nativeDeferredTryMs < 500) return;
+    nativeDeferredTryMs = now;
+    char uuid[40]{};
+    if (panelDisplayUuid(uuid, sizeof(uuid))) {
+        IOLockLock(screenLock);
+        strlcpy(nativeUuid, uuid, sizeof(uuid));
+        IOLockUnlock(screenLock);
+        IOLog("ErhaiTouch: native displayUUID found after %llu ms\n",
+              (unsigned long long)(now - nativeDeferredStartMs));
+    } else if (now - nativeDeferredStartMs < 60000) {
+        return;
+    } else {
+        IOLog("ErhaiTouch: no NativeGopDisplay IOMFBUUID after 60 s; publishing native touch screen without displayUUID\n");
+    }
+    nativeDeferredStartMs = 0;
+    publishNative();
+}
+
+void ErhaiTouchHID::nativeStatus(char *out, size_t size) {
+    char uuid[40]{};
+    bool published = false;
+    if (screenLock) {
+        IOLockLock(screenLock);
+        strlcpy(uuid, nativeUuid, sizeof(uuid));
+        published = screen != nullptr;
+        IOLockUnlock(screenLock);
+    }
+    snprintf(out, size,
+             "published=%u driver=%s dispint=%d builtin=%d collection=%d usage=%#x/%#x "
+             "uuid=%s uuidservice=%d deferred=%u reports=%u sent=%u errors=%u dropped=%u "
+             "downs=%u ups=%u cancels=%u palms=%u full=%u maxfingers=%u",
+             published ? 1u : 0u, nativeDriver, nativeDispInt, nativeBuiltIn, nativeCollection,
+             nativePage, nativeUsage, uuid[0] ? uuid : "none", nativeUuidOnService,
+             nativeDeferredStartMs ? 1u : 0u, nativeRouter.reports,
+             __atomic_load_n(&nativeSent, __ATOMIC_RELAXED), __atomic_load_n(&nativeErrors, __ATOMIC_RELAXED),
+             __atomic_load_n(&nativeDropped, __ATOMIC_RELAXED), nativeRouter.downs, nativeRouter.ups,
+             nativeRouter.cancels, nativeRouter.palms, nativeRouter.full, nativeRouter.maxFingers);
+}
+
+void ErhaiTouchHID::injectStatusLine(char *out, size_t size) {
+    snprintf(out, size, "inject=%u period_ms=%u played=%u refused=%u last=\"%s\"",
+             injectEnabled ? 1u : 0u, injectPeriodMs, injectPlayed, injectRefused, injectStatus);
+}
+
+int ErhaiTouchHID::injectWrite(const char *text, unsigned len) {
+    if (!injectEnabled || !injectLock || !injectNext || !irqPin.ok) return ENOTSUP;
+    IOLockLock(injectLock);
+    const unsigned err = injectParse(text, len, erhaitouchboard::panel_width, erhaitouchboard::panel_height, *injectNext);
+    if (!err) __atomic_store_n(&injectPending, 1u, __ATOMIC_RELEASE);
+    const unsigned segments = injectNext->count, ms = injectNext->totalMs;
+    IOLockUnlock(injectLock);
+    if (err) {
+        snprintf(injectStatus, sizeof(injectStatus), "parse error at char %u", err);
+        return EINVAL;
+    }
+    IOLog("ErhaiTouch: inject queued %u segments (%u ms)\n", segments, ms);
+    kickWorker();
+    return 0;
+}
+
+void ErhaiTouchHID::deliverNative(const NativeOut &o) {
+    for (unsigned i = 0; i < o.count; ++i) {
+        auto *report = IOBufferMemoryDescriptor::withBytes(o.report[i], kScreenReportBytes, kIODirectionNone);
+        ErhaiTouchScreenHID *target = nullptr;
+        if (screenLock) {
+            IOLockLock(screenLock);
+            target = screen;
+            if (target) target->retain();
+            IOLockUnlock(screenLock);
+        }
+        const IOReturn rc = !report ? kIOReturnNoMemory : target ? target->handleReport(report) : kIOReturnOffline;
+        if (target) target->release();
+        OSSafeReleaseNULL(report);
+        if (rc == kIOReturnOffline) {
+            __atomic_add_fetch(&nativeDropped, 1u, __ATOMIC_RELAXED);
+            continue;
+        }
+        __atomic_add_fetch(&nativeSent, 1u, __ATOMIC_RELAXED);
+        if (rc != kIOReturnSuccess && __atomic_add_fetch(&nativeErrors, 1u, __ATOMIC_RELAXED) <= 5)
+            IOLog("ErhaiTouch: native handleReport %#x\n", rc);
+    }
+    if (o.noteCount) publishNativeProps();
+}
+
+void ErhaiTouchHID::cancelAllTouches() {
+    contactsDown = false;
+    if (!screen) return;
+    NativeOut no;
+    nativeCancel(nativeRouter, no);
+    deliverNative(no);
+}
+
+void ErhaiTouchHID::processContacts(const InjectPoint *pts, unsigned count) {
+    unsigned mask = 0;
+    NativeContact nc[10];
+    unsigned outCount = 0;
+    for (unsigned i = 0; i < count && outCount < 10; ++i) {
+        const unsigned id = pts[i].id;
+        if (!id || id > 10 || (mask & (1u << (id - 1)))) continue;
+        mask |= 1u << (id - 1);
+        nc[outCount++] = NativeContact{uint8_t(id), pts[i].palm, pts[i].px, pts[i].py};
+    }
+    contactsDown = outCount != 0;
+    if (!screen) return;
+    NativeOut no;
+    nativeUpdate(nativeRouter, nc, outCount, height, width, no);
+    deliverNative(no);
+}
+
+void ErhaiTouchHID::playInject() {
+    IOLockLock(injectLock);
+    *injectPlay = *injectNext;
+    __atomic_store_n(&injectPending, 0u, __ATOMIC_RELEASE);
+    IOLockUnlock(injectLock);
+
+    const char *why = recoveryPending ? "firmware recovery pending"
+                    : !screen ? "native touch screen not published"
+                    : contactsDown ? "a finger is on the panel"
+                    : !nativeIdle(nativeRouter) ? "a touch is active" : nullptr;
+    if (why) {
+        ++injectRefused;
+        snprintf(injectStatus, sizeof(injectStatus), "refused %u: %s", injectRefused, why);
+        publishNativeProps();
+        IOLog("ErhaiTouch: inject %s\n", injectStatus);
+        return;
+    }
+
+    const InjectScript &sc = *injectPlay;
+    const uint32_t downsBefore = nativeRouter.downs, upsBefore = nativeRouter.ups;
+    const uint32_t cancelsBefore = nativeRouter.cancels;
+    const uint32_t sentBefore = __atomic_load_n(&nativeSent, __ATOMIC_RELAXED);
+    const uint64_t t0 = nowMs();
+    uint32_t frames = 0;
+    InjectPoint pts[kInjectMaxContacts];
+    for (uint32_t t = 0;; t += injectPeriodMs) {
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) break;
+        if (t > sc.totalMs) t = sc.totalMs;
+        const unsigned n = injectAt(sc, t, pts);
+        processContacts(pts, n);
+        ++frames;
+        if (t >= sc.totalMs) break;
+        // Pace synthetic keyframes to script timestamps (lenzhang/UniXNU-xiaomipad8pro@ba3f4c8).
+        const uint64_t due = t0 + t + injectPeriodMs, cur = nowMs();
+        if (due > cur) IOSleep(uint32_t(due - cur));
+    }
+    // Ensure every injected finger lifts cleanly after the final segment (lenzhang/UniXNU-xiaomipad8pro@ba3f4c8).
+    for (unsigned k = 0; k < 4 && (contactsDown || !nativeIdle(nativeRouter)); ++k) {
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) break;
+        IOSleep(injectPeriodMs);
+        processContacts(nullptr, 0);
+        ++frames;
+    }
+    ++injectPlayed;
+    snprintf(injectStatus, sizeof(injectStatus),
+             "played %u: %u frames in %llu ms; native reports=%u downs=%u ups=%u cancels=%u",
+             injectPlayed, frames, (unsigned long long)(nowMs() - t0),
+             __atomic_load_n(&nativeSent, __ATOMIC_RELAXED) - sentBefore,
+             nativeRouter.downs - downsBefore, nativeRouter.ups - upsBefore, nativeRouter.cancels - cancelsBefore);
+    publishNativeProps();
+    IOLog("ErhaiTouch: inject %s\n", injectStatus);
+}
 
 IOReturn ErhaiTouchHID::requestRotation(uint64_t degrees) {
     if (degrees > 270 || !pat_valid(degrees)) return kIOReturnBadArgument;
@@ -261,11 +696,11 @@ IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
         if(IOUserClient::clientHasPrivilege(current_task(),kIOClientPrivilegeAdministrator)!=kIOReturnSuccess &&
            IOUserClient::clientHasPrivilege(current_task(),"console")!=kIOReturnSuccess)return kIOReturnNotPrivileged;
         __atomic_store_n(&penWanted,enabled->isTrue()?1u:0u,__ATOMIC_RELEASE);
-        if (irqPin.ok) pianoirq::kick(&irqPin.s->gen[irqPin.slot]);
+        kickWorker();
         return kIOReturnSuccess;
     }
     auto *value = dict ? dict->getObject(PAT_PROPERTY) : nullptr;
-    if (!value) return IOHIDDevice::setProperties(properties);
+    if (!value) return IOService::setProperties(properties);
     auto *number = OSDynamicCast(OSNumber, value);
     if (!number || dict->getCount() != 1) return kIOReturnBadArgument;
     if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess &&
@@ -277,7 +712,7 @@ IOReturn ErhaiTouchHID::setProperties(OSObject *properties) {
 IOReturn ErhaiTouchHID::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2,
                                              void *p3, void *p4) {
     if (name && name->isEqualTo(PAT_FUNCTION)) return requestRotation(reinterpret_cast<uintptr_t>(p1));
-    return IOHIDDevice::callPlatformFunction(name, wait, p1, p2, p3, p4);
+    return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
 }
 
 bool ErhaiTouchHID::download(const uint8_t *image) {
@@ -346,8 +781,9 @@ void ErhaiTouchHID::report() {
     for (unsigned i = 0; i < 6; ++i) recovery &= frame[i] == 0x77;
     if (recovery) {
         recoveryPending = true;
-        // Release every contact before reloading firmware on the same thread.
-        bzero(frame, sizeof frame);
+        releasePen();
+        cancelAllTouches();
+        return;
     }
     if(penApplied){
         pianotouch::stylus::PenSample sample;
@@ -362,37 +798,24 @@ void ErhaiTouchHID::report() {
     uint8_t sum=0;
     for (unsigned i=0; i<65; ++i) sum+=frame[i];
     if (sum) return;
-    GestureContact contacts[10];
-    unsigned count=0, mask=0;
-    PatPoint point = pat_rotate(rotation.shown, 0, 0, height, width);
-    for (unsigned slot=0; slot<10; ++slot) {
-        const auto *p=frame+6*slot;
-        unsigned id=p[0]>>3, status=p[0]&7;
-        if (!id || id>10 || (status!=1 && status!=2) || (mask & (1u<<(id-1)))) continue;
-        int x=wide ? ((p[1]<<8)|p[2])/10 : (p[1]<<4)|(p[3]>>4);
-        int y=wide ? ((p[3]<<8)|p[4])/10 : (p[2]<<4)|(p[3]&15);
-        if (x>=width || y>=height) continue;
-        mask |= 1u<<(id-1);
-        if (!contactsDown && !count) pat_latch(&rotation, true);
-        point = pat_rotate(rotation.shown, y, width-1-x, height, width);
-        contacts[count++]={uint8_t(id),false,point.x,point.y,++age[id-1]};
+    InjectPoint pts[10];
+    unsigned count = 0, mask = 0;
+    for (unsigned slot = 0; slot < 10; ++slot) {
+        const auto *p = frame + 6 * slot;
+        unsigned id = p[0] >> 3, status = p[0] & 7;
+        if (!id || id > 10 || (status != 1 && status != 2) || (mask & (1u << (id - 1)))) continue;
+        int x = wide ? ((p[1] << 8) | p[2]) / 10 : (p[1] << 4) | (p[3] >> 4);
+        int y = wide ? ((p[3] << 8) | p[4]) / 10 : (p[2] << 4) | (p[3] & 15);
+        if (x >= width || y >= height) continue;
+        mask |= 1u << (id - 1);
+        pts[count++] = InjectPoint{uint8_t(id), false, y, width - 1 - x};
     }
-    for (unsigned i=0; i<10; ++i) if (!(mask & (1u<<i))) age[i]=0;
-    contactsDown = count != 0;
-    GestureOut out{};
-    uint64_t ns;
-    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
-    gestureUpdate(gesture,contacts,count,ns/1000000,out);
-    for (unsigned i=0; i<out.n; ++i) {
-        uint8_t bytes[kMaxReportBytes];
-        auto n=pointerReport(out.r[i],point.width,point.height,false,bytes);
-        auto *data=IOBufferMemoryDescriptor::withBytes(bytes,n,kIODirectionNone);
-        if (data) { handleReport(data); data->release(); }
-    }
+    processContacts(pts, count);
 }
 
 // Both execution paths serialize SPI transfers on their sole worker.
 void ErhaiTouchHID::serviceReport() {
+    if (nativeDeferredStartMs) nativeDeferred(nowMs());
     const bool want = __atomic_load_n(&penWanted, __ATOMIC_ACQUIRE);
     if (!penKnown || want != penApplied) {
         if (!applyPenScan()) __atomic_store_n(&penWanted, penApplied, __ATOMIC_RELEASE);
@@ -427,17 +850,22 @@ void ErhaiTouchHID::irqThread(void *context, wait_result_t) {
     while (!__atomic_load_n(&dev->stopping, __ATOMIC_ACQUIRE)) {
         const uint32_t seen = pianoirq::generation(event);
         dev->serviceReport();
+        if (dev->injectEnabled && __atomic_load_n(&dev->injectPending, __ATOMIC_ACQUIRE)) {
+            dev->playInject();
+            continue;
+        }
         if (dev->irqPin.live()) dev->irqPin.arm();
-        if (dev->recoveryPending || !dev->irqPin.live()) {
-            // Firmware recovery uses Linux's ESD interval. A failed summary line
-            // degrades to latch polling without holding the primary interrupt.
-            pianoirq::waitFor(event, seen, dev->recoveryPending ? 1500 : 20);
+        if (dev->recoveryPending || !dev->irqPin.live() || dev->nativeDeferredStartMs) {
+            // Firmware recovery uses Linux's ESD interval; deferred displayUUID checks every 500 ms.
+            const uint32_t waitMs = dev->recoveryPending ? 1500u : (!dev->irqPin.live() ? 20u : 500u);
+            pianoirq::waitFor(event, seen, waitMs);
             continue;
         }
         // No timer in the healthy path. The generation closes the wake-before-wait race.
         assert_wait((event_t)(uintptr_t)event, THREAD_UNINT);
         if (__atomic_load_n(&dev->stopping, __ATOMIC_ACQUIRE) ||
-            pianoirq::generation(event) != seen || dev->irqPin.latched())
+            pianoirq::generation(event) != seen || dev->irqPin.latched() ||
+            (dev->injectEnabled && __atomic_load_n(&dev->injectPending, __ATOMIC_ACQUIRE)))
             clear_wait(current_thread(), THREAD_AWAKENED);
         thread_block(THREAD_CONTINUE_NULL);
     }
@@ -447,6 +875,7 @@ void ErhaiTouchHID::irqThread(void *context, wait_result_t) {
 }
 
 void ErhaiTouchHID::releaseBus() {
+    unregisterTouchSysctls();
     __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
     if (pollAdded) {
         pollTimer->cancelTimeout();
@@ -463,6 +892,19 @@ void ErhaiTouchHID::releaseBus() {
         __atomic_store_n(&irqPin.s->gpio1[irqPin.slot], 0u, __ATOMIC_RELEASE);
         irqPin.ok = false;
     }
+    if (eventPublished) { eventPublished->remove(); eventPublished = nullptr; }
+    if (screen) {
+        cancelAllTouches();
+        IOLockLock(screenLock);
+        ErhaiTouchScreenHID *old = screen;
+        screen = nullptr;
+        IOLockUnlock(screenLock);
+        if (old) { old->terminate(kIOServiceSynchronous); old->release(); }
+    }
+    if (screenLock) { IOLockFree(screenLock); screenLock = nullptr; }
+    if (injectLock) { IOLockFree(injectLock); injectLock = nullptr; }
+    if (injectNext) { IOFreeData(injectNext, sizeof(InjectScript)); injectNext = nullptr; }
+    if (injectPlay) { IOFreeData(injectPlay, sizeof(InjectScript)); injectPlay = nullptr; }
     if(pen){releasePen();pen->terminate(kIOServiceSynchronous);pen->release();pen=nullptr;}
     if (configured) {
         interrupt.regs[2]=interrupt.intr;
@@ -475,6 +917,12 @@ void ErhaiTouchHID::releaseBus() {
 }
 
 bool ErhaiTouchHID::start(IOService *provider) {
+    injectEnabled = bootArgU32("erhai-touch-inject", 0) != 0;
+    // Keyframe step bounds from lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311.
+    injectPeriodMs = bootArgU32("erhai-touch-inject-ms", 8);
+    if (injectPeriodMs < 4) injectPeriodMs = 4;
+    if (injectPeriodMs > 50) injectPeriodMs = 50;
+
     auto *img=loadImage();
     if (!img) { IOLog("ErhaiTouch: missing or invalid %s\n",firmwarePath); return false; }
     bool ready=interrupt.open(irq);
@@ -503,15 +951,42 @@ bool ErhaiTouchHID::start(IOService *provider) {
     if (!ready) { dumpPins(); releaseBus(); IOLog("ErhaiTouch: controller startup failed\n"); return false; }
     interrupt.regs[2]=(interrupt.intr & ~0x1fu) | 0x1a;
     interrupt.regs[3]=0;
-    gesture.cfg.minFrames=1;
+    nativeReset(nativeRouter);
     setProperty(PAT_PROPERTY, 0ULL, 32);
     setProperty("Built-In",true);
-    if (!IOHIDDevice::start(provider)) { releaseBus(); return false; }
+    if (!IOService::start(provider)) { releaseBus(); return false; }
     pen=new ErhaiStylusHID;
-    if(!pen || !pen->init()){OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
-    if(!pen->attach(this)){OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
-    if(!pen->start(this)){pen->detach(this);OSSafeReleaseNULL(pen);releaseBus();IOHIDDevice::stop(provider);return false;}
+    if(!pen || !pen->init()){OSSafeReleaseNULL(pen);releaseBus();IOService::stop(provider);return false;}
+    if(!pen->attach(this)){OSSafeReleaseNULL(pen);releaseBus();IOService::stop(provider);return false;}
+    if(!pen->start(this)){pen->detach(this);OSSafeReleaseNULL(pen);releaseBus();IOService::stop(provider);return false;}
     pen->registerService();
+
+    screenLock = IOLockAlloc();
+    if (!screenLock) { releaseBus(); IOService::stop(provider); return false; }
+    if (OSDictionary *matching = IOService::serviceMatching("IOHIDEventService")) {
+        eventPublished = IOService::addMatchingNotification(gIOFirstPublishNotification, matching,
+                                                            eventServicePublished, this, nullptr);
+        matching->release();
+    }
+    if (panelDisplayUuid(nativeUuid, sizeof(nativeUuid))) {
+        publishNative();
+    } else {
+        nativeDeferredStartMs = nowMs();
+        nativeDeferredTryMs = nativeDeferredStartMs;
+        publishNativeProps();
+        IOLog("ErhaiTouch: waiting for NativeGopDisplay IOMFBUUID before publishing native touch screen\n");
+    }
+
+    if (injectEnabled) {
+        injectLock = IOLockAlloc();
+        injectNext = static_cast<InjectScript *>(IOMallocZeroData(sizeof(InjectScript)));
+        injectPlay = static_cast<InjectScript *>(IOMallocZeroData(sizeof(InjectScript)));
+        if (!injectLock || !injectNext || !injectPlay) {
+            injectEnabled = false;
+            IOLog("ErhaiTouch: dev injection allocation failed\n");
+        }
+    }
+
     char why[160]{};
     if (!irqPin.open("ErhaiTouch", irq, reinterpret_cast<uintptr_t>(interrupt.regs),
                      pianoirq::tlmm::Trigger::falling, why, sizeof why)) {
@@ -522,21 +997,25 @@ bool ErhaiTouchHID::start(IOService *provider) {
         pollAdded = pollLoop && pollTimer && pollLoop->addEventSource(pollTimer) == kIOReturnSuccess;
         if (!pollAdded) {
             IOLog("ErhaiTouch: polling worker setup failed\n");
-            releaseBus(); IOHIDDevice::stop(provider); return false;
+            releaseBus(); IOService::stop(provider); return false;
         }
+        registerTouchSysctls(this, false);
         pollTimer->setTimeoutMS(2);
+        registerService();
         return true;
     }
+    registerTouchSysctls(this, injectEnabled);
     thread_t worker = nullptr;
     running = 1;
     if (kernel_thread_start(irqThread, this, &worker) != KERN_SUCCESS) {
         running = 0;
-        releaseBus(); IOHIDDevice::stop(provider); return false;
+        releaseBus(); IOService::stop(provider); return false;
     }
     thread_deallocate(worker);
+    registerService();
     return true;
 }
 void ErhaiTouchHID::stop(IOService *provider) {
     releaseBus();
-    IOHIDDevice::stop(provider);
+    IOService::stop(provider);
 }

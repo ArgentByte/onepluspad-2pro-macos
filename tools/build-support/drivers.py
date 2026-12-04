@@ -413,6 +413,8 @@ def sensors_driver():
 def touch_driver():
     common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
     touch = DRIVERS / 'board/erhai/touch'
+    stage_common_headers()
+    run(sys.executable, touch / 'board-header.py', PROJECT / 'boards/erhai/board.toml', INCLUDE / 'TouchBoard.h')
     compile_driver('ErhaiTouch', [touch / 'Nt36536.cpp'], [INCLUDE, PACKAGE / 'common'], common, touch / 'ErhaiTouch.json')
 
 
