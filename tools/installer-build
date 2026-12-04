@@ -138,8 +138,9 @@ def main():
                                                        addresses=linux['addresses'],
                                                        boot_bytes=build['boot_board']()['boot_bytes'])))
     image = build['container_image'](args.inputs.resolve(), work)
+    cpus = str(max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
     subprocess.run(['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
-                    '--memory=14g', '--memory-swap=20g', '--cpus', str(min(8, os.cpu_count() or 1)), '--user', f'{os.getuid()}:{os.getgid()}',
+                    '--memory=14g', '--memory-swap=20g', '--cpus', cpus, '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{REPO}:/project:ro', '-v', f'{work}:/work', '-e', 'PYTHONDONTWRITEBYTECODE=1',
                     '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin', image, 'python3', '-c',
                     'import runpy; from pathlib import Path; runpy.run_path("/project/tools/installer-build")["native"](Path("/work"))'],

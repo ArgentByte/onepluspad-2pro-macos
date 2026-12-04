@@ -3,6 +3,7 @@
 """Build the OS/SystemOS root container, the packed APFS Data and the packed project image on Linux."""
 import errno
 import hashlib
+import json
 import os
 from pathlib import Path
 import runpy
@@ -42,11 +43,26 @@ def stage_encrypted(source, target, member):
         os.replace(tmp.name, target / key)
 
 
+def verify_apple_file(path, want, message):
+    """Verify a pinned Apple input once per (dev, ino, size, mtime_ns) identity."""
+    path = Path(path)
+    stamp = path.with_name(path.name + '.verified')
+    st = path.stat()
+    seen = f'{st.st_dev} {st.st_ino} {st.st_size} {st.st_mtime_ns} {want}\n'
+    if not stamp.is_file() or stamp.read_text() != seen:
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != want:
+                raise ValueError(message)
+        stamp.write_text(seen)
+
+
 def prepare_guest(work, inputs, guest):
     base = work / 'tools'
     base.mkdir(exist_ok=True)
     root = base / ('guest-' + guest['release'])
-    if root.is_dir():
+    expected = hashlib.sha256(json.dumps([guest['release'], *(d['sha256'] for d in guest['debs'])]).encode()).hexdigest()
+    stamp = root / '.debs.sha256'
+    if root.is_dir() and stamp.is_file() and stamp.read_text() == expected:
         return root
     stage_file = runpy.run_path(str(REPO / 'tools/build'))['stage_file']
     with tempfile.TemporaryDirectory(dir=base) as temp:
@@ -61,10 +77,13 @@ def prepare_guest(work, inputs, guest):
                 print(f"Trying Ubuntu's Launchpad copy of {pin['filename']}", file=sys.stderr)
                 stage_file(dict(pin, url=pin['mirror']), inputs, deb)
             subprocess.run(['dpkg-deb', '-x', deb, extracted], check=True)
+        (extracted / '.debs.sha256').write_text(expected)
+        if root.exists():
+            shutil.rmtree(root, ignore_errors=True)
         try:
             extracted.rename(root)
         except OSError as error:
-            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not root.is_dir():
+            if error.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not (root / '.debs.sha256').is_file():
                 raise
     return root
 
@@ -99,14 +118,7 @@ def build(output, inputs, recipe, size):
                             '--source', version, '--only', m['file']], check=True)
         path = cache / name
         want = m.get('plain_sha256', m['sha256'])
-        # Each member is hashed once per file: the stamp names the file (device, inode, size, mtime) it verified.
-        stamp, st = cache / (name + '.verified'), path.stat()
-        seen = f'{st.st_dev} {st.st_ino} {st.st_size} {st.st_mtime_ns} {want}\n'
-        if not stamp.is_file() or stamp.read_text() != seen:
-            with path.open('rb') as stream:
-                if hashlib.file_digest(stream, 'sha256').hexdigest() != want:
-                    raise ValueError(f'Wrong {name} digest; supply the pinned input at {local}')
-            stamp.write_text(seen)
+        verify_apple_file(path, want, f'Wrong {name} digest; supply the pinned input at {local}')
         images[m['component']] = path
         digests.append(want)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')

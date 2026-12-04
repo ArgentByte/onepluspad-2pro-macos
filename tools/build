@@ -21,6 +21,58 @@ REPO = Path(__file__).resolve().parents[1]
 PIN = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
 
 
+def ensure_native_checkout(output, inputs):
+    target = output / 'driver-inputs/native'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
+    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
+    checkout('native', native, inputs, target)
+    return target
+
+
+def ensure_mac_sdk(output, inputs):
+    pin = PIN['mac_sdk']
+    target = output / 'driver-inputs' / pin['directory']
+    settings = target / 'SDKSettings.json'
+    if settings.is_file() and digest(settings) == pin['settings_sha256']:
+        return target
+    source = inputs / pin['directory']
+    if not (source / 'SDKSettings.json').is_file() or digest(source / 'SDKSettings.json') != pin['settings_sha256']:
+        sys.exit(f'Copy {pin["directory"]} from Xcode to {source}')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.sdk-') as tmp:
+        staged = Path(tmp) / target.name
+        shutil.copytree(source, staged, symlinks=True)
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        staged.rename(target)
+    return target
+
+
+def ensure_rcodesign(output, inputs):
+    directory = output / 'graphics-tools'
+    directory.mkdir(exist_ok=True)
+    signer = PIN['signer']
+    tool = directory / 'rcodesign'
+    stamp = directory / '.rcodesign.sha256'
+    if tool.is_file() and stamp.is_file() and stamp.read_text() == signer['sha256']:
+        return tool
+    archive = directory / signer['filename']
+    stage_file(signer, inputs, archive)
+    with tempfile.TemporaryDirectory(dir=directory, prefix='.rcodesign-') as tmp:
+        staged = Path(tmp) / 'rcodesign'
+        with tarfile.open(archive) as tar:
+            member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
+            with tar.extractfile(member) as src, staged.open('wb') as dst:
+                shutil.copyfileobj(src, dst)
+        staged.chmod(0o755)
+        staged.replace(tool)
+    stamp.write_text(signer['sha256'])
+    return tool
+
+
 def run(*args, **kwargs):
     subprocess.run([str(a) for a in args], check=True, **kwargs)
 
@@ -118,14 +170,8 @@ def drivers(output, inputs):
     # The utilities, Bluetooth and rotation builds check out driver-inputs/native first when they run before this.
     directory = output / 'driver-inputs'
     directory.mkdir(exist_ok=True)
-    sdk = inputs / PIN['mac_sdk']['directory']
-    if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
-        sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {sdk}')
-    if not (directory / sdk.name).is_dir():
-        shutil.copytree(sdk, directory / sdk.name, symlinks=True)
-    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
-    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
-    checkout('native', native, inputs, directory / 'native')
+    ensure_mac_sdk(output, inputs)
+    ensure_native_checkout(output, inputs)
     sources = json.loads((output / 'builder/configs/sources.lock.json').read_text())
     checkout('lzfse', sources['sources']['lzfse'], inputs, directory / 'lzfse')
     apple = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
@@ -572,18 +618,102 @@ def collection(output, inputs, persistent):
 
 def kernel_version():
     root = REPO / 'kernel/patches/xnu-12377.121.6'
-    state = hashlib.sha256((REPO / 'pins/kernel.lock.toml').read_bytes())
-    for path in [root / 'series', *sorted(root.rglob('*.patch'))]:
-        state.update(path.read_bytes())
-    state.update((REPO / 'tools/build-support/kernel.py').read_bytes())
-    state.update((REPO / 'VERSION').read_bytes())
+    meta = {k: PIN[k] for k in ('builder', 'container', 'cltools', 'kdk', 'sdk', 'mac17j_segments')}
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    paths = [
+        REPO / 'pins/kernel.lock.toml',
+        root / 'series',
+        *sorted(root.rglob('*.patch')),
+        REPO / 'tools/build-support/kernel.py',
+        REPO / 'tools/build-support/kdk-headers.py',
+        REPO / 'tools/build-support/openstep_parser-2.0.3-py3-none-any.whl',
+        REPO / 'tools/xnu-tree',
+        REPO / 'tools/project_identity.py',
+        REPO / 'VERSION',
+    ]
+    for path in paths:
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
+
+
+def kernel_toolchain_version():
+    """Subset of kernel inputs built only on a fresh build (kernel.py --incremental skips tools and headers)."""
+    meta = {k: PIN[k] for k in ('builder', 'container', 'cltools', 'kdk', 'sdk')}
+    meta['xnu'] = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())['xnu']
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    for path in (
+        REPO / 'tools/build-support/kernel.py',
+        REPO / 'tools/build-support/kdk-headers.py',
+        REPO / 'tools/build-support/openstep_parser-2.0.3-py3-none-any.whl',
+        REPO / 'kernel/patches/xnu-12377.121.6/platform/armdt-options.patch',
+    ):
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    return state.hexdigest()
+
+
+def has_local_kernel_tree(output):
+    sources = output / 'builder'
+    tc_stamp = sources / 'out/k27/kernel.toolchain.sha256'
+    return ((sources / 'toolchains/linux').is_dir()
+            and (sources / 'out/k27/xnu/.git').exists()
+            and tc_stamp.is_file()
+            and tc_stamp.read_text() == kernel_toolchain_version()
+            and (sources / 'out/x12377/build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf').is_file())
+
+
+def build_kernel_fresh(output, inputs, *, replace=False):
+    kver = kernel_version()
+    sdk = inputs / PIN['sdk']['directory']
+    if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['sdk']['settings_sha256']:
+        sys.exit(f'Copy the iPhoneOS 26.5 SDK from Xcode to {sdk}')
+    output.mkdir(parents=True, exist_ok=True)
+    if replace:
+        for name in ('builder', 'downloads'):
+            shutil.rmtree(output / name, ignore_errors=True)
+    elif any((output / name).exists() for name in ('builder', 'downloads')):
+        sys.exit(f'Choose a fresh output for a clean kernel build: {output}')
+    sources = output / 'builder'
+    checkout('builder', PIN['builder'], inputs, sources)
+    lock = json.loads((sources / 'configs/env.lock.json').read_text())
+    recipes = sources / 'compat/xnu-linux'
+    tool_sources = json.loads((recipes / 'linux/sources.json').read_text())
+    for name in ('bootstrap_cmds-linux', 'cctools-port-linux'):
+        checkout(name, tool_sources[name], inputs, sources / 'toolchains/linux-sources' / name)
+    for name in ('refer-libdispatch', 'refer-libplatform', 'refer-AvailabilityVersions', 'ArmCpu', 'ArmDTPlatform'):
+        pin = lock['git'][name]
+        checkout(name, pin, inputs, sources / pin['path'])
+
+    xnu = sources / 'out/k27/xnu'
+    reference = inputs / 'git/xnu'
+    run(sys.executable, REPO / 'tools/xnu-tree', 'sync', xnu, *(['--reference', reference] if reference.is_dir() else []))
+    # Firehose uses the original XNU headers.
+    original = sources / lock['git']['xnu']['path']
+    run('git', 'clone', '-q', '--local', '--no-checkout', xnu, original)
+    run('git', '-C', original, 'checkout', '-q', '--detach', lock['git']['xnu']['commit'])
+    shutil.copytree(sdk, sources / lock['toolchain']['sdk'], symlinks=True)
+
+    downloads = output / 'downloads'
+    downloads.mkdir()
+    for name in ('cltools', 'kdk'):
+        pin = PIN[name]
+        stage_file(pin, inputs, downloads / pin['filename'])
+
+    image = container_image(inputs, downloads)
+    in_container(output, image, 'kernel.py')
+    (xnu.parent / 'kernel.inputs.sha256').write_text(kver)
+    (xnu.parent / 'kernel.toolchain.sha256').write_text(kernel_toolchain_version())
+    print(output / 'builder/out/k27/kernel.macho')
 
 
 def update_kernel(output, inputs):
     # Fast-forward an existing generated source tree. A temporary xnu-tree sync
     # validates the complete public series without changing timestamps on the old
     # kernel's unaffected inputs or touching the SDK, toolchain or userland.
+    if not has_local_kernel_tree(output):
+        build_kernel_fresh(output, inputs, replace=True)
+        for name in ('kernelcollection', 'kernelcollection-persistent'):
+            (output / (name + '.storage-version')).unlink(missing_ok=True)
+        return
     tree = output / 'builder/out/k27/xnu'
     git = ['git', '-C', tree]
     if not (output / 'builder/out/k27/kernel.macho').is_file():
@@ -726,12 +856,18 @@ def volatile_data_mib(memory_map):
 
 def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_after=300, memory_map=None, development=False, root_image=None,
               project=None):
+    ensure_native_checkout(output, inputs)
     directory = output / 'boot-inputs'
     directory.mkdir(exist_ok=True)
-    for key in ('dtc', 'libfdt'):
-        deb = directory / PIN[key]['filename']
-        stage_file(PIN[key], inputs, deb)
-        run('dpkg-deb', '-x', deb, directory / 'tools')
+    dtc_stamp = directory / 'tools/.dtc-inputs.sha256'
+    dtc_key = PIN['dtc']['sha256'] + PIN['libfdt']['sha256']
+    if not (dtc_stamp.is_file() and dtc_stamp.read_text() == dtc_key and (directory / 'tools/usr/bin/dtc').is_file()):
+        shutil.rmtree(directory / 'tools', ignore_errors=True)
+        for key in ('dtc', 'libfdt'):
+            deb = directory / PIN[key]['filename']
+            stage_file(PIN[key], inputs, deb)
+            run('dpkg-deb', '-x', deb, directory / 'tools')
+        dtc_stamp.write_text(dtc_key)
     (directory / 'erhai-abl.dtb').write_bytes(linux_release(inputs, directory)['dtb'])
     firmware_lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     suffix = '-persistent' if persistent else ''
@@ -903,14 +1039,7 @@ def graphics_compile(output, inputs, script):
     # Every graphics compile runs in the Turnip work directory and links with the builder's Apple tools, whichever target asks first.
     (output / 'turnip').mkdir(parents=True, exist_ok=True)
     checkout('builder', PIN['builder'], inputs, output / 'turnip/builder')
-    sdk = output / 'metal/builder/toolchains/sdks/MacOSX26.1.sdk'
-    if not sdk.is_dir():
-        sdk = output / 'turnip/MacOSX26.1.sdk'
-        source = inputs / PIN['mac_sdk']['directory']
-        if not (source / 'SDKSettings.json').is_file() or digest(source / 'SDKSettings.json') != PIN['mac_sdk']['settings_sha256']:
-            sys.exit(f'Copy the macOS 26.1 SDK from Xcode to {source}')
-        if not sdk.is_dir():
-            shutil.copytree(source, sdk, symlinks=True)
+    sdk = ensure_mac_sdk(output, inputs)
     shared_tmp = output / 'graphics-tmp'
     shared_tmp.mkdir(exist_ok=True)
     service = runpy.run_path(str(REPO / 'tools/build-support/darling.py'))
@@ -971,16 +1100,7 @@ def graphics(output, inputs):
         (output / 'metal.inputs.sha256').write_text(graphics_versions()['metal'])
     if not graphics_current(output, 'turnip'):
         turnip(output, inputs)
-    directory = output / 'graphics-tools'
-    directory.mkdir(exist_ok=True)
-    signer = PIN['signer']
-    archive = directory / signer['filename']
-    stage_file(signer, inputs, archive)
-    with tarfile.open(archive) as tar:
-        member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
-        with tar.extractfile(member) as src, (directory / 'rcodesign').open('wb') as dst:
-            shutil.copyfileobj(src, dst)
-    (directory / 'rcodesign').chmod(0o755)
+    ensure_rcodesign(output, inputs)
     graphics_compile(output, inputs, 'graphics.py')
     (output / 'graphics.inputs.sha256').write_text(graphics_versions()['graphics'])
 
@@ -1154,6 +1274,7 @@ def main():
             current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
             merged = output / 'wifi/wifi.trustcache'
             if args.trust_cache or current.is_file():
+                wifi['source'](output, inputs, checkout)
                 merged.write_bytes(wifi['trust'](output, current.read_bytes()))
             else:
                 merged.unlink(missing_ok=True)
@@ -1167,6 +1288,7 @@ def main():
             current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
             merged = output / 'bluetooth/bluetooth.trustcache'
             if args.trust_cache or current.is_file():
+                ensure_native_checkout(output, inputs)
                 merged.write_bytes(bt['trust'](output, current.read_bytes()))
             else:
                 merged.unlink(missing_ok=True)
@@ -1174,23 +1296,13 @@ def main():
             print(output / 'bluetooth/install.tar')
             return
     if args.target in ('rotate', 'desktop'):
-        if not (output / 'graphics-tools/rcodesign').is_file():
-            directory = output / 'graphics-tools'
-            directory.mkdir(exist_ok=True)
-            signer = PIN['signer']
-            archive = directory / signer['filename']
-            stage_file(signer, inputs, archive)
-            with tarfile.open(archive) as tar:
-                member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
-                with tar.extractfile(member) as src, (directory / 'rcodesign').open('wb') as dst:
-                    shutil.copyfileobj(src, dst)
-            (directory / 'rcodesign').chmod(0o755)
         rot = rotate_tools()
         rot['artifacts'](output, inputs, globals())
         if args.target == 'rotate':
             current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
             merged = output / 'rotate/rotate.trustcache'
             if args.trust_cache or current.is_file():
+                ensure_native_checkout(output, inputs)
                 merged.write_bytes(rot['trust'](output, current.read_bytes()))
             else:
                 merged.unlink(missing_ok=True)
@@ -1277,42 +1389,7 @@ def main():
     if args.target == 'collection' and kernel.is_file():
         collection(output, inputs, args.persistent_data)
         return
-    sdk = inputs / PIN['sdk']['directory']
-    if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['sdk']['settings_sha256']:
-        sys.exit(f'Copy the iPhoneOS 26.5 SDK from Xcode to {sdk}')
-    output.mkdir(parents=True, exist_ok=True)
-    if any((output / name).exists() for name in ('builder', 'downloads')):
-        sys.exit(f'Choose a fresh output for a clean kernel build: {output}')
-    sources = output / 'builder'
-    checkout('builder', PIN['builder'], inputs, sources)
-    lock = json.loads((sources / 'configs/env.lock.json').read_text())
-    recipes = sources / 'compat/xnu-linux'
-    tool_sources = json.loads((recipes / 'linux/sources.json').read_text())
-    for name in ('bootstrap_cmds-linux', 'cctools-port-linux'):
-        checkout(name, tool_sources[name], inputs, sources / 'toolchains/linux-sources' / name)
-    for name in ('refer-libdispatch', 'refer-libplatform', 'refer-AvailabilityVersions', 'ArmCpu', 'ArmDTPlatform'):
-        pin = lock['git'][name]
-        checkout(name, pin, inputs, sources / pin['path'])
-
-    xnu = sources / 'out/k27/xnu'
-    reference = inputs / 'git/xnu'
-    run(sys.executable, REPO / 'tools/xnu-tree', 'sync', xnu, *(['--reference', reference] if reference.is_dir() else []))
-    # Firehose uses the original XNU headers.
-    original = sources / lock['git']['xnu']['path']
-    run('git', 'clone', '-q', '--local', '--no-checkout', xnu, original)
-    run('git', '-C', original, 'checkout', '-q', '--detach', lock['git']['xnu']['commit'])
-    shutil.copytree(sdk, sources / lock['toolchain']['sdk'], symlinks=True)
-
-    downloads = output / 'downloads'
-    downloads.mkdir()
-    for name in ('cltools', 'kdk'):
-        pin = PIN[name]
-        stage_file(pin, inputs, downloads / pin['filename'])
-
-    image = container_image(inputs, downloads)
-    in_container(output, image, 'kernel.py')
-    (xnu.parent / 'kernel.inputs.sha256').write_text(kernel_version())
-    print(kernel)
+    build_kernel_fresh(output, inputs)
     if args.target == 'collection':
         collection(output, inputs, args.persistent_data)
 

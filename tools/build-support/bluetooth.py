@@ -82,9 +82,8 @@ def _extract_bluetoothd_from_os(output, inputs, dest):
                 subprocess.run([sys.executable, PROJECT / 'tools/fetch-inputs.py', 'fetch',
                                 '--lock', fetch_lock, '--cache', (vol_work / 'apple').resolve(),
                                 '--source', version, '--only', member['file']], check=True)
-    digest = hashlib.file_digest(os_img.open('rb'), 'sha256').hexdigest()
-    if digest != member.get('plain_sha256', member['sha256']):
-        raise ValueError(f'Wrong OS DMG digest for bluetoothd extraction: {os_img}')
+    want = member.get('plain_sha256', member['sha256'])
+    volumes_mod['verify_apple_file'](os_img, want, f'Wrong OS DMG digest for bluetoothd extraction: {os_img}')
 
     tools_lock = tomllib.loads((PROJECT / 'pins/image-tools.lock.toml').read_text())
     guest_root = volumes_mod['prepare_guest'](vol_work, inputs, tools_lock['guest'])
@@ -263,10 +262,10 @@ def trust(output, original):
 
 def artifacts(output, inputs, build):
     native = output / 'driver-inputs/native'
-    if not native.is_dir():
-        image_lock = tomllib.loads((PROJECT / 'pins/image-tools.lock.toml').read_text())
-        pin = image_lock['native-desktop-recipe']
-        build['checkout']('native', {'url': pin['git'], 'commit': pin['commit']}, inputs, native)
+    native.parent.mkdir(exist_ok=True)
+    image_lock = tomllib.loads((PROJECT / 'pins/image-tools.lock.toml').read_text())
+    pin = image_lock['native-desktop-recipe']
+    build['checkout']('native', {'url': pin['git'], 'commit': pin['commit']}, inputs, native)
     src = native / 'tooling/native/piano-bluetooth'
     bt = output / 'bluetooth'
     work = bt / 'build'
@@ -277,25 +276,21 @@ def artifacts(output, inputs, build):
     if stamp.is_file() and stamp.read_text() == version and (bt / 'install.tar').is_file() and all(p.is_file() for p, _ in install_entries(install)):
         return install
 
-    # Ensure rcodesign is available cleanly before invoking container build.
-    tools_dir = output / 'graphics-tools'
-    tools_dir.mkdir(exist_ok=True)
-    if not (tools_dir / 'rcodesign').is_file():
-        signer = build['PIN']['signer']
-        archive = tools_dir / signer['filename']
-        build['stage_file'](signer, inputs, archive)
-        with tarfile.open(archive) as tar:
-            member, = [m for m in tar.getmembers() if m.isfile() and Path(m.name).name == 'rcodesign']
-            with tar.extractfile(member) as s, (tools_dir / 'rcodesign').open('wb') as d:
-                shutil.copyfileobj(s, d)
-        (tools_dir / 'rcodesign').chmod(0o755)
+    build['ensure_rcodesign'](output, inputs)
 
     for d in (bt, work, runtime, *(runtime / sub for sub in ('bin', 'lib', 'helpers'))):
         d.mkdir(parents=True, exist_ok=True)
 
+    pin_kb = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
+    build_id = pin_kb['desktop_collection']['build']
+    apple_lock = tomllib.loads((PROJECT / 'pins/apple.lock.toml').read_text())
+    os_member = next(m for m in apple_lock['member'] if m['source'] == build_id and m['component'] == 'OS')
+    os_sha = os_member.get('plain_sha256', os_member['sha256'])
     orig = bt / 'bluetoothd.orig'
-    if not orig.is_file():
+    orig_stamp = bt / 'bluetoothd.orig.os-sha256'
+    if not orig.is_file() or not orig_stamp.is_file() or orig_stamp.read_text() != os_sha:
         _extract_bluetoothd_from_os(output, inputs, orig)
+        orig_stamp.write_text(os_sha)
 
     sys.dont_write_bytecode = True
     patcher_dir = str(src / 'patcher')

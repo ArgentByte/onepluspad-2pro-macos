@@ -47,11 +47,15 @@ def _container_compile():
 
 
 def artifacts(output, inputs, build):
+    work = output / 'rotate'
+    work.mkdir(exist_ok=True)
+    root = work / 'install'
+    build['ensure_rcodesign'](output, inputs)
+    shutil.rmtree(work / 'package', ignore_errors=True)
+    shutil.rmtree(root, ignore_errors=True)
     pin = tomllib.loads((PROJECT / 'pins/sensors.lock.toml').read_text())['source']
     tree = output / 'sensors-upstream'
     build['checkout']('sensors', pin, inputs, tree, objects_only=True)
-    work = output / 'rotate'
-    work.mkdir(exist_ok=True)
     archive = subprocess.check_output(['git', '-C', tree, 'archive', pin['commit'],
                                        'package/PianoAuto', 'package/PianoSensors', 'package/include'])
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -59,7 +63,6 @@ def artifacts(output, inputs, build):
     subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i',
                     PROJECT / 'drivers/soc/sensors/erhai-rotated.patch'], cwd=work, check=True)
     build['graphics_compile'](output, inputs, 'rotate.py')
-    root = work / 'install'
     temp = work / 'install.tar.tmp'
     with tarfile.open(temp, 'w') as tar:
         for (path, mode), src in zip(install_entries(root), (work / NAME, work / 'package/PianoAuto/daemon' / JOB)):

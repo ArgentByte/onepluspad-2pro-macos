@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -54,24 +55,11 @@ def _container_compile():
 def artifacts(output, inputs, build):
     work = output / 'utilities'
     work.mkdir(exist_ok=True)
-    native = output / 'driver-inputs/native'
-    if not native.is_dir():
-        native.parent.mkdir(exist_ok=True)
-        lock = tomllib.loads((PROJECT / 'pins/kernel.lock.toml').read_text())
-        pin = next(o for o in lock['origin'] if o['name'] == 'native')
-        build['checkout']('native', pin, inputs, native)
-    signer = output / 'graphics-tools/rcodesign'
-    if not signer.is_file():
-        signer.parent.mkdir(exist_ok=True)
-        pin = build['PIN']['signer']
-        archive = signer.parent / pin['filename']
-        build['stage_file'](pin, inputs, archive)
-        with tarfile.open(archive) as tar:
-            member, = [m for m in tar.getmembers() if m.isfile() and Path(m.name).name == 'rcodesign']
-            signer.write_bytes(tar.extractfile(member).read())
-        signer.chmod(0o755)
-    build['graphics_compile'](output, inputs, 'utilities.py')
     root = work / 'install'
+    shutil.rmtree(root, ignore_errors=True)
+    build['ensure_native_checkout'](output, inputs)
+    build['ensure_rcodesign'](output, inputs)
+    build['graphics_compile'](output, inputs, 'utilities.py')
     with tarfile.open(work / 'install.tar', 'w') as tar:
         for path, mode in install_entries(root):
             path.chmod(mode)

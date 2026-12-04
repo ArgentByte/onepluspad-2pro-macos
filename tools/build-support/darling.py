@@ -34,7 +34,9 @@ def linker_tools(output, inputs, stage_file):
                         '--directory', directory, '--image', image], check=True)
     installed = directory / 'apple-tools'
     linker = installed / 'Library/Developer/CommandLineTools/usr/bin/ld-classic'
-    if not linker.is_file():
+    stamp = installed / '.cltools.sha256'
+    if not linker.is_file() or not stamp.is_file() or stamp.read_text() != PIN['cltools']['sha256']:
+        shutil.rmtree(installed, ignore_errors=True)
         with tempfile.TemporaryDirectory(dir=directory) as temp:
             with (directory / meta['file']).open('rb') as package:
                 package.seek(meta['payload_offset'])
@@ -52,6 +54,7 @@ def linker_tools(output, inputs, stage_file):
                     unpack.stdin.close()
                     if unpack.wait():
                         raise ValueError('CLTools linker extraction failed')
+            (Path(temp) / '.cltools.sha256').write_text(PIN['cltools']['sha256'])
             shutil.move(temp, installed)
     return image, installed
 

@@ -46,7 +46,10 @@ def replace_exact(text, old, new, label):
 
 def compile_driver(name, sources, includes=(), defines=(), descriptor=None, destination=OUTPUT):
     stage_common_headers()
+    if (INPUTS / PIN['mac_sdk']['directory']).is_dir():
+        sdk_headers()
     target = destination / name
+    shutil.rmtree(target, ignore_errors=True)
     run('python3', K27 / 'build-native-kext.py', name, *sources, GLUE, '--obj', 'native-obj',
         '--out', target, *(v for path in includes for v in ('-I', path)),
         *(v for define in defines for v in ('-D', define)))
@@ -61,20 +64,24 @@ def compile_driver(name, sources, includes=(), defines=(), descriptor=None, dest
     (destination / (name + '.json')).write_text(json.dumps(spec, indent=2) + '\n')
 
 
+def _ensure_link(dst, src):
+    if dst.is_symlink() and os.readlink(dst) == str(src):
+        return
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    dst.symlink_to(src)
+
+
 def sdk_headers():
     stage_common_headers()
     sdk = INPUTS / PIN['mac_sdk']['directory']
     headers = sdk / 'System/Library/Frameworks/Kernel.framework/Headers'
     (INCLUDE / 'IOKit').mkdir(parents=True, exist_ok=True)
     for group in ('storage', 'graphics', 'hidsystem', 'hid', 'hidevent'):
-        dst = INCLUDE / 'IOKit' / group
-        if not dst.is_symlink():
-            dst.symlink_to(headers / 'IOKit' / group)
-    for dst, src in ((INCLUDE / 'IOKit/network', DRIVERS / 'common/network/include'),
-                     (INCLUDE / 'HIDDriverKit', headers / 'HIDDriverKit'),
-                     (INCLUDE / 'TargetConditionals.h', sdk / 'usr/include/TargetConditionals.h')):
-        if not dst.is_symlink():
-            dst.symlink_to(src)
+        _ensure_link(INCLUDE / 'IOKit' / group, headers / 'IOKit' / group)
+    _ensure_link(INCLUDE / 'IOKit/network', DRIVERS / 'common/network/include')
+    _ensure_link(INCLUDE / 'HIDDriverKit', headers / 'HIDDriverKit')
+    _ensure_link(INCLUDE / 'TargetConditionals.h', sdk / 'usr/include/TargetConditionals.h')
     return headers
 
 
@@ -88,7 +95,9 @@ def display_abi():
     linux_tool.write_text(source)
     for key in ('display_reference', 'desktop_collection'):
         pin = PIN[key]
-        run('python3', linux_tool, INPUTS / 'apple' / pin['build'] / pin['member'], INPUTS / (key + '.bin'),
+        out_bin = INPUTS / (key + '.bin')
+        out_bin.unlink(missing_ok=True)
+        run('python3', linux_tool, INPUTS / 'apple' / pin['build'] / pin['member'], out_bin,
             '--sha256', pin['sha256'])
     ref = INPUTS / 'display_reference.bin'
     base = INPUTS / 'desktop_collection.bin'
@@ -97,6 +106,7 @@ def display_abi():
     run('python3', NATIVE / 'tooling/k273/check-family-abi.py', '--vtables-only', ref, base,
         *(f'{cls}@{family}' for cls in classes))
     header = INCLUDE / 'IOMobileFramebufferABI.h'
+    header.unlink(missing_ok=True)
     run('python3', WORK / 'scripts/gen-iomfb-abi.py', ref, header)
     lines = header.read_text().splitlines(keepends=True)
     updated = []
@@ -223,6 +233,7 @@ def usb_host():
         abi = stage / 'tooling/k27/xhci-abi.py'
         base = INPUTS / 'desktop_collection.bin'
         out = OUTPUT / 'PianoXhciHost'
+        shutil.rmtree(out, ignore_errors=True)
         out.mkdir(exist_ok=True)
         obj = out / 'PianoXhciHost.o'
         thunks = out / 'xhci-thunks.o'
@@ -430,6 +441,7 @@ def extra_driver(name):
         run(sys.executable, DRIVERS / 'soc' / name / 'compile.py')
         return
     root = Path('/build/camera')
+    shutil.rmtree(OUTPUT / 'PianoCamera', ignore_errors=True)
     run(sys.executable, DRIVERS / 'soc/camera/board-header.py', PROJECT / 'boards/erhai/board.toml', root / 'ErhaiCameraBoard.h')
     run(sys.executable, DRIVERS / 'soc/camera/build-kext.py',
         WORK / 'out/x12377/build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json',

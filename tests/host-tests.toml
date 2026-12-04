@@ -338,3 +338,8 @@ run = "python3 tests/select/test_compose.py"
 name = "apple-sdk"
 paths = ["tests/tools/test_apple_sdk.py", "tools/apple-sdk"]
 run = "python3 tests/tools/test_apple_sdk.py"
+
+[[test]]
+name = "build-cache"
+paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py"]
+run = "python3 tests/build/test_build_cache.py"
