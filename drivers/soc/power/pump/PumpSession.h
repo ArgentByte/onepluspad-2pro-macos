@@ -241,7 +241,10 @@ private:
     static constexpr int kFastChgSvoocMin = 2;         // adsp_fastchg_svooc_min
     static constexpr int kVoocRealType = 9;            // adsp_vooc_real_type
     static constexpr uint64_t kAttachSettleMs = 300, kAttachPollMs = 250;
-    static constexpr uint64_t kCurveSampleMs = 500, kSustainedMs = 5000, kCommuTimeoutMs = 200;
+    static constexpr uint64_t kCurveSampleMs = 500, kSustainedMs = 5000;
+    // The vendor's frame watchdog (oplus_voocphy.h VOOC_COMMU_EVENT_TIME): every valid frame restarts it, and a
+    // declined ASK_FASTCHG_ORNOT stops it (the dummy start, commu_process_handle(false)).
+    static constexpr uint64_t kCommuTimeoutMs = 200;
     static constexpr uint64_t kWatchdogMs = 1000;      // REG09 0x13
     static constexpr uint32_t kGaugeMaxAgeMs = 1000;   // not in Linux, which reads the gauge on every tick
     static constexpr int kStepDebounce = 4, kReservoMax = 4;
@@ -412,6 +415,7 @@ private:
     bool slaveCheckPending_ = false, slaveTrouble_ = false;
     unsigned lowIbusCount_ = 0;
     bool frameSeen_ = false;
+    bool declined_ = false;   // the last valid frame was a post-curve ASK_FASTCHG_ORNOT answered without permission
     uint64_t lastFrameMs_ = 0, fedAt_ = 0;
     int masterEnabled_ = -1, slaveEnabled_ = -1, serialReg06_ = -1;
     uint64_t loadSince_ = 0;
@@ -1061,8 +1065,9 @@ private:
         deferredReservo_ = reservo;
         immediate_ = true;
     }
+    // A declined ask leaves the adapter to re-poll at its own pace; the allow deadline bounds that wait.
     bool serialTimedOut(uint64_t t) const {
-        return state_ == Deliver && frameSeen_ && t >= lastFrameMs_ + kCommuTimeoutMs;
+        return state_ == Deliver && frameSeen_ && !declined_ && t >= lastFrameMs_ + kCommuTimeoutMs;
     }
     // One frame. Returns true when the interrupt was a frame or a TX completion.
     bool voocphyIsr(uint64_t arrived) {
@@ -1108,6 +1113,7 @@ private:
             if (requestPending_ && (flag_ & kTxDataWrFail)) requestMissed();
             frameSeen_ = true;
             lastFrameMs_ = arrived;
+            declined_ = askCmd_ == kAskFastchgOrNot && curveSent_ && !allowSent_;
             // The stock 100 ms per-leg check, after replying.
             if (cpEnabled_ && now_ >= nextLegCheck_) {
                 const int master = getIbus(chip_[0]);
@@ -1235,7 +1241,7 @@ private:
     // ---- session control ----
 
     void serialClearSample() {
-        frameSeen_ = false;
+        frameSeen_ = declined_ = false;
         rx_ = flag_ = 0;
         masterEnabled_ = slaveEnabled_ = serialReg06_ = -1;
         firstRequest_ = serialRequest_ = pendingRequest_ = 0;
@@ -1506,8 +1512,9 @@ private:
             autoFinish("hw-ovp-ocp");
             return;
         }
-        if (curveSent_ && !buckReady_ && now_ >= allowDeadline_) {
-            autoReservo("buck-still-drawing");
+        // No permission within the window after the curve: the buck still draws, or the adapter did not ask again.
+        if (curveSent_ && !allowSent_ && now_ >= allowDeadline_) {
+            autoReservo(buckReady_ ? "allow-unasked" : "buck-still-drawing");
             return;
         }
         if (cpEnabled_) checkLegCurrent(cibus, slaveMa);

@@ -1041,6 +1041,63 @@ void irqDefers() {
     assert(feed.out.status.end == PumpStatus::Running && !feed.pump[0].on());
     printf("  irq: bad connection and feed failure finished in the next step\n");
 }
+
+// 25. The buck suspension is acknowledged after the adapter's post-curve ASK_FASTCHG_ORNOT: the declined ask stops
+// the frame watchdog until the adapter's next frame, as the vendor's dummy start stops its commu timer (OnePlusOSS
+// sm8750 pad_2_pro cc463675855a, oplus_ap_voocphy.c L2466-2472, L5112-5119, L6424-6427); the adapter re-polls at
+// 5 V with the gaps of an original 67 W adapter, 828 and 987 ms, and the third poll is allowed. Once current flows
+// a silent adapter re-handshakes after 200 ms (VOOC_COMMU_EVENT_TIME), seen by the next monitor tick. An adapter
+// silent after the decline is re-armed at the allow deadline.
+void declinedAsk() {
+    {
+        Sim sim;
+        sim.open();
+        sim.handshake();
+        sim.flow(250);
+        assert(sim.out.status.delivering);
+        sim.buckUA = 50000;   // the buck still draws: no qualifying sample
+        sim.curve();
+        const uint64_t curved = sim.now - 20;
+        assert(!bit(sim.send(svooc(AskFastchg)), 0));
+        for (uint64_t gap : {828, 987}) {
+            sim.run(gap - 20);
+            assert(!bit(sim.send(svooc(AskFastchg)), 0));
+            assert(sim.s.rehandshakes == 0 && sim.out.status.delivering);
+        }
+        sim.buckUA = 2000;
+        sim.run(900 - 20);
+        assert(sim.out.status.buckReady && sim.s.rehandshakes == 0);
+        assert(bit(sim.send(svooc(AskFastchg)), 0));
+        const uint64_t allowed = sim.now - 20 - curved;
+        sim.pump[0].vbusMv = 2 * sim.pump[0].vbatMv + 150;
+        sim.pump[0].ibusMa = sim.pump[1].ibusMa = 2000;
+        sim.send(svooc(IsVbusOk));
+        assert(sim.pump[0].on() && msbFirst(sim.send(svooc(AskCurrent))) == 61);
+        sim.flow(600);
+        assert(sim.pump[1].on() && sim.s.rehandshakes == 0 && sim.out.status.delivering);
+        const uint64_t last = sim.now - 50;
+        while (!sim.s.rehandshakes && sim.now < last + 2000) sim.run(10);
+        assert(sim.s.rehandshakes == 1 && !strcmp(sim.s.lastRetry, "frame-timeout"));
+        assert(sim.now - last >= 200 && sim.now - last <= 200 + 250 + 10);
+        assert(!sim.pump[0].on() && !sim.pump[1].on() && sim.out.status.end == PumpStatus::Running);
+        printf("  declined ask: allowed %llu ms after the curve; silent in delivery, re-handshake after %llu ms\n",
+               (unsigned long long)allowed, (unsigned long long)(sim.now - last));
+    }
+    {
+        Sim sim;
+        sim.open();
+        sim.handshake();
+        sim.flow(250);
+        sim.buckUA = 50000;
+        sim.curve();
+        const uint64_t curveAt = sim.now - 20;   // the last row, which sets the allow deadline
+        assert(!bit(sim.send(svooc(AskFastchg)), 0));
+        sim.buckUA = 2000;
+        while (!sim.s.rehandshakes && sim.now < curveAt + 6000) sim.run(10);
+        assert(sim.s.rehandshakes == 1 && !strcmp(sim.s.lastRetry, "allow-unasked"));
+        assert(sim.now - curveAt >= 4000 && sim.now - curveAt <= 4000 + 260);
+    }
+}
 }  // namespace
 
 int main() {
@@ -1069,5 +1126,6 @@ int main() {
     ppsCollapse();
     ppsFull();
     irqDefers();
-    puts("pump session: 25 scenarios ok");
+    declinedAsk();
+    puts("pump session: 26 scenarios ok");
 }
