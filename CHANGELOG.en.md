@@ -3,7 +3,11 @@
 
 [中文](CHANGELOG.md)
 
-## Unreleased
+## 0.3.0
+
+2026-12-05
+
+Major release: the cover's trackpad goes through the native trackpad driver, the stock charger starts fast charging soon after it is plugged in, and the on-screen keyboard works on the lock screen and in the login window.
 
 - **Keyboard cover**: the trackpad is now handled by the system's native trackpad driver: scrolling with momentum, smooth zoom and three- and four-finger gestures that follow the fingers, adjustable in System Settings → Trackpad. The driver used to turn contacts into mouse motion and scroll-wheel steps (PR #16, by EnglandLobster).
 - **Charging**: fast charging starts soon after the stock SUPERVOOC charger is plugged in. It used to charge at about 10 W for about a minute first: the adapter's first ask at the end of the handshake came before we were ready and was declined, and the pause before it asked again was taken for a lost connection, so the handshake restarted four times before falling back. As in the vendor driver, a declined ask now stops the frame timeout.
