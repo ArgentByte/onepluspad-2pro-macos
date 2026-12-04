@@ -816,6 +816,7 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     args += f' piano-usb-shell={int(development)} piano-usb-hid={int(development)}'
     if development:
         args += ' erhai-touch-inject=1'
+        args += ' erhai-keyboard-sim=1'
     if reset_after:
         args += f' piano-reset-after={reset_after}'
     else:

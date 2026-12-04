@@ -4,6 +4,7 @@
 // The standard IOHIDDevice publication/report pattern follows PianoKeyboard
 // (UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119).
 #include "PogoProtocol.h"
+#include "CoverAttach.h"
 #include "TrackpadFeatures.h"
 #include "KeyboardBoard.h"
 #include <IOKit/IOLocks.h>
@@ -18,6 +19,8 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 
 namespace {
 using erhaiwire::little16;
@@ -83,9 +86,39 @@ struct Session {
     int touchpadState,touchpadAtSync;
     unsigned touchpadChanges,touchpadReports,heartbeatLength;
     bool touchpadOnSent;
+    erhaiwire::AttachState attach;
 };
 Session session;
+Session &coverSession() { return session; }
 static volatile uint32_t sleepWant, sleepDone;
+static volatile int32_t attachSim = -1;
+static struct sysctl_oid gOidAttachSim{};
+static bool gAttachSimRegistered = false;
+
+int sysctlAttachSim(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    int32_t value = __atomic_load_n(&attachSim, __ATOMIC_ACQUIRE);
+    int err = sysctl_handle_int(nullptr, &value, 0, req);
+    if (err || !req->newptr) return err;
+    if (value < -1 || value > 1) return EINVAL;
+    __atomic_store_n(&attachSim, value, __ATOMIC_RELEASE);
+    erhaiuart::notify();
+    return 0;
+}
+
+void registerAttachSimSysctl() {
+    if (gAttachSimRegistered) return;
+    gOidAttachSim = {};
+    gOidAttachSim.oid_parent = &sysctl__machdep_children;
+    gOidAttachSim.oid_number = OID_AUTO;
+    gOidAttachSim.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    gOidAttachSim.oid_name = "erhai_keyboard_attach_sim";
+    gOidAttachSim.oid_handler = sysctlAttachSim;
+    gOidAttachSim.oid_fmt = "I";
+    gOidAttachSim.oid_descr = "DEV ONLY (erhai-keyboard-sim=1): cover attach override (-1 hardware, 0 detached, 1 attached)";
+    gOidAttachSim.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&gOidAttachSim);
+    gAttachSimRegistered = true;
+}
 using erhaimt::surface;
 // Publish the output generation and its bit together, including concurrent HID callers.
 uint64_t requestedCaps;
@@ -113,7 +146,7 @@ public:
         IOHIDDevice::free();
     }
     IOReturn feature(IOMemoryDescriptor *report, IOOptionBits options, bool write) {
-        __atomic_add_fetch(write ? &session.featureSets : &session.featureGets, 1u, __ATOMIC_RELAXED);
+        __atomic_add_fetch(write ? &coverSession().featureSets : &coverSession().featureGets, 1u, __ATOMIC_RELAXED);
         IOReturn result = kIOReturnUnsupported;
         IOLockLock(featureLock);
         if (closed) result = kIOReturnOffline;
@@ -151,7 +184,7 @@ public:
         }
         IOLockUnlock(featureLock);
         if (result != kIOReturnSuccess)
-            __atomic_add_fetch(&session.featureFailures, 1u, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&coverSession().featureFailures, 1u, __ATOMIC_RELAXED);
         return result;
     }
     IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override {
@@ -195,10 +228,21 @@ ErhaiCoverHID *devices[2];
 void phase(const char *name) {
     session.owner->setProperty("CoverPhase",name);
 }
-void setCoverAttached(bool attached) {
+void publishCoverAttached(bool attached) {
     session.owner->setProperty("CoverConnected",attached?kOSBooleanTrue:kOSBooleanFalse);
     session.owner->setProperty("piano-keyboard-attached",attached?kOSBooleanTrue:kOSBooleanFalse);
     session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("piano-keyboard-attached"));
+}
+void setCoverAttached(bool attached) {
+    if(session.attach.setHardware(attached)) publishCoverAttached(session.attach.published);
+}
+void syncAttachSim() {
+    const int sim = __atomic_load_n(&attachSim, __ATOMIC_ACQUIRE);
+    if (sim == session.attach.overrideState) return;
+    session.attach.setOverride(sim);
+    if (sim >= 0) session.owner->setProperty("CoverAttachSim", uint64_t(sim), 32);
+    else session.owner->removeProperty("CoverAttachSim");
+    if (session.attach.consumeChange()) publishCoverAttached(session.attach.published);
 }
 void count(const char *name,uint64_t v){session.owner->setProperty(name,v,64);}
 void counts() {
@@ -698,6 +742,7 @@ void worker(void *,wait_result_t) {
             __atomic_store_n(&sleepDone,1u,__ATOMIC_RELEASE);
             erhaiuart::wait(seen,200);continue;
         }
+        syncAttachSim();
         int hall=erhaiuart::hallOpen();
         if(hall>=0 && hall!=lastHall){
             lastHall=hall;
@@ -787,11 +832,12 @@ class ErhaiKeyboard : public IOService {
     OSDeclareDefaultStructors(ErhaiKeyboard);
 public:
     bool start(IOService *provider) override {
-        if(!IOService::start(provider) || session.owner)return false;
-        uint32_t trace=0;
-        session.traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;
-        session.owner=this;thread_t t=THREAD_NULL;
-        if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS){session.owner=nullptr;return false;}
+        if(!IOService::start(provider) || coverSession().owner)return false;
+        uint32_t trace=0, sim=0;
+        coverSession().traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;
+        if(PE_parse_boot_argn("erhai-keyboard-sim",&sim,sizeof(sim)) && sim==1) registerAttachSimSysctl();
+        coverSession().owner=this;thread_t t=THREAD_NULL;
+        if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS){coverSession().owner=nullptr;return false;}
         thread_deallocate(t);retain();
         static IOPMPowerState states[2]={
             {kIOPMPowerStateVersion1,0,0,0,0,0,0,0,0,0,0,0},
@@ -814,6 +860,7 @@ public:
             }
             IOLog("ErhaiKeyboard: sleep %s\n",ack?"parked":"timeout");
         } else {
+            __atomic_store_n(&attachSim,-1,__ATOMIC_RELEASE);
             __atomic_store_n(&sleepWant,0u,__ATOMIC_RELEASE);
             erhaiuart::notify();
             IOLog("ErhaiKeyboard: wake\n");

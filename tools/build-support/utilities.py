@@ -12,7 +12,8 @@ import tomllib
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/piano-torch', 'usr/local/bin/erhai-pen',
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
-            'usr/local/bin/erhai-bench', 'usr/local/libexec/pianousb-shell')
+            'usr/local/bin/erhai-bench', 'usr/local/libexec/pianousb-shell',
+            'usr/local/libexec/erhai-osk')
 
 
 def install_entries(directory):
@@ -45,6 +46,8 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/camera/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/usb-shell/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'userland/osk/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
 
 

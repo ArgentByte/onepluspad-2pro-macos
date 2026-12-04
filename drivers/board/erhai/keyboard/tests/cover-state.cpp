@@ -3,6 +3,7 @@
 // android_kernel_modules_and_devicetree_oneplus_sm8750 cc463675855a),
 // pogo_keyboard_mod_data_process and pogo_keyboard_set_touch_status.
 #include "../PogoProtocol.h"
+#include "../CoverAttach.h"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -59,5 +60,27 @@ int main() {
     assert(parser.junk==expected && parser.junkTail[(parser.junk-1)%16]==0xfe);
     feed(touch);
     assert(frames==4 && parser.touchHeaders==1 && parser.junk==expected);
+
+    // Cover attach state machine + development-only simulation override (-1 hardware, 0 detached, 1 attached).
+    erhaiwire::AttachState attach{};
+    assert(attach.setHardware(false) && !attach.published);
+    assert(!attach.setHardware(false)); // duplicate state deduplicated
+    assert(attach.setHardware(true) && attach.published);
+    assert(!attach.setHardware(true));
+    // Invalid override values are rejected.
+    assert(!attach.setOverride(-2) && !attach.setOverride(2));
+    // Simulate detach while hardware stays attached.
+    assert(attach.setOverride(0) && attach.consumeChange() && !attach.published);
+    assert(!attach.consumeChange());
+    // Hardware changes while overridden do not leak until override clears.
+    assert(!attach.setHardware(false));
+    assert(!attach.setHardware(true));
+    // Restoring hardware mode (-1) re-exposes live hardware state (attached).
+    assert(attach.setOverride(-1) && attach.consumeChange() && attach.published);
+    // Simulate attach while hardware is detached.
+    assert(attach.setHardware(false) && !attach.published);
+    assert(attach.setOverride(1) && attach.consumeChange() && attach.published);
+    assert(attach.setOverride(-1) && attach.consumeChange() && !attach.published);
+
     puts("cover state PASS");
 }
