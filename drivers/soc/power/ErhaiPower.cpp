@@ -338,6 +338,9 @@ static void dispatch(const Frame &f, uint64_t now) {
         if (asked < PbmFields && (result == PbmAnswer || result == PbmCycleDone) && pagani_bm_has(&b, asked))
             session.readAt[asked] = now;
         if (result == PbmEnabled) session.awaitingSubscription = false;
+        // A sink on the port wants VBUS, or it is gone (qcom_battmgr notification 0x50/0x51).
+        if (result == PbmNotified && (b.last_notification == PBM_NOTIFY_OTG_ENABLE || b.last_notification == PBM_NOTIFY_OTG_DISABLE))
+            session.model.otgRequest = b.last_notification == PBM_NOTIFY_OTG_ENABLE;
         if (!responses && b.responses) {
             flag("FirstScalarReply", true); number("FirstReplyUptimeMS", now, 64);
             number("FirstReplyProperty", pbat_le32(f.bytes+12)); number("FirstReplyResult", pbat_le32(f.bytes+20));
@@ -432,6 +435,9 @@ static void telemetry(uint64_t clock) {
     put("UCSITimeouts", session.contract.timeouts);
     put("UCSIRelinks", relinks);
     d->setObject("UCSIQuarantined", session.contract.quarantined ? kOSBooleanTrue : kOSBooleanFalse);
+    d->setObject("OTGRequest", m.otgRequest ? kOSBooleanTrue : kOSBooleanFalse);
+    d->setObject("OTGVbus", m.otgVbus ? kOSBooleanTrue : kOSBooleanFalse);
+    d->setObject("OTGSourceDetection", m.otgReady ? kOSBooleanTrue : kOSBooleanFalse);
     runtime.service->setProperty("ChargeModel", d);
     d->release();
 }
@@ -704,6 +710,7 @@ static bool start(IOService *service) {
     session.model.fixedMv = ERHAI_FIXED_PD_MV;
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
     session.model.pumpSourceUA = ERHAI_PUMP_SOURCE_5V_UA;
+    session.model.otgBoostMa = ERHAI_OTG_BOOST_MA;
     flag("ChargerServiceReady", false); flag("TelemetryValid", false); flag("PMICChannelUp", false);
     thread_t th;
     if (kernel_thread_start(worker, nullptr, &th) != KERN_SUCCESS) {

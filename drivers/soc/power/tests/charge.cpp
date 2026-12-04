@@ -588,6 +588,35 @@ int main() {
         assert(!s.m.online && s.find(PpsEn, 0, at) >= 0 && s.find(Pdo, 5000, at) >= 0 && !s.m.supply.ppsDirty);
         at = s.mark(); s.run(20000); assert(s.mark() == at);
     }
+    { // The port as a USB source (qcom_battmgr_otg_init/otg_worker): source detection once, the boost only on the
+      // firmware's request and after charging stood down, the current limit first, off at once when the sink leaves.
+        Sim s; s.m.otgBoostMa = 1250; s.tick();
+        const int ap = s.find(OtgAp, 1), sw = s.find(OtgSwitch, 1);
+        assert(ap > s.find(ChgEn, 1) && sw > ap && s.m.otgReady && s.count(OtgVbus) == 0);
+        size_t at = s.mark(); s.run(20000); assert(s.count(OtgAp, at) == 0 && s.count(OtgVbus, at) == 0);
+        // A sink is attached: the charger input goes away, the firmware asks for VBUS.
+        s.f.usb.online = true; s.f.port.sink = false; s.f.port.pd = false; s.f.port.pdos = 0; s.f.usb.adapterType = 0;
+        s.m.otgRequest = true; at = s.mark(); s.run(8000);
+        const int ma = s.find(OtgMa, 1250, at), on = s.find(OtgVbus, 1, at);
+        assert(ma >= 0 && on > ma && s.m.otgVbus && !s.m.online);
+        assert(s.count(Pdo, unsigned(on)) == 0 && s.count(Icl, unsigned(on)) == 0);   // no charging writes on our own bus
+        at = s.mark(); s.run(20000); assert(s.mark() == at);
+        // The sink leaves: off first, nothing else before it.
+        s.m.otgRequest = false; s.f.usb.online = false; at = s.mark(); s.tick();
+        assert(s.seq(at, {{true, OtgVbus, 0}}) && !s.m.otgVbus);
+        // A refused boost is retried after the retry period, a refused current limit is not.
+        Sim r; r.m.otgBoostMa = 900; r.tick(); r.f.usb.online = false; r.run(8000);
+        r.m.otgRequest = true; r.results = {7, 0, 7}; at = r.mark(); r.tick();
+        assert(r.seq(at, {{true, OtgMa, 900}, {true, OtgVbus, 1}}) && r.m.otgVbus);
+        r.m.otgRequest = false; r.tick(); assert(r.count(OtgVbus) == 2 && r.m.otgVbus);   // off refused: still on
+        r.run(8000); assert(r.count(OtgVbus) == 3 && !r.m.otgVbus);
+        // A restarted firmware starts with the boost off: detection is enabled again.
+        r.m.firmwareReset(); at = r.mark(); r.tick();
+        assert(r.find(OtgAp, 1, at) >= 0 && r.find(OtgSwitch, 1, at) >= 0 && !r.m.otgVbus);
+        // Without a positive board limit (otgBoostMa == 0) nothing of this is written.
+        Sim n; n.m.otgRequest = true; n.run(20000);
+        assert(n.count(OtgAp) == 0 && n.count(OtgVbus) == 0 && n.count(OtgMa) == 0);
+    }
     UsbcPanState pan = {1, 0, 0, 0}; uint8_t wire[32] = {};
     assert(usbc_pan_next(&pan, wire) == 24);
     pbat_put32(wire, USBC_PAN_OWNER); pbat_put32(wire + 4, 2); pbat_put32(wire + 8, 0x16);

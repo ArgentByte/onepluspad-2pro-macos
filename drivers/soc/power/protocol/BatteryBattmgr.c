@@ -186,7 +186,9 @@ static int set_allowed(const PbmState *b, uint32_t opcode, uint32_t property)
         return property == PbmPropUsbInputLimit ||
                (oplus && (property == PbmPropOplusRerunAicl || property == PbmPropOplusPpsVolt ||
                           property == PbmPropOplusPpsCurr || property == PbmPropOplusPpsMosCtrl ||
-                          property == PbmPropOplusPpsCpModeInit || property == PbmPropOplusPpsEnable));
+                          property == PbmPropOplusPpsCpModeInit || property == PbmPropOplusPpsEnable ||
+                          property == PbmPropOplusOtgApEnable || property == PbmPropOplusOtgSwitch ||
+                          property == PbmPropOplusOtgVbus || property == PbmPropOplusOtgCurrent));
     if (opcode != PBM_OP_BATTERY_SET) return 0;
     if (property == PbmPropFloatVoltage || property == PbmPropChargeControlLimit) return 1;
     return oplus && (property == PbmPropOplusChargeEnable || property == PbmPropOplusSetPdo ||

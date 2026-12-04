@@ -239,6 +239,7 @@ static void test_sets(void)
     CHECK(pagani_bm_set(&b, PBM_OP_BATTERY_SET, 27, 1, 1) == -2);
     CHECK(pagani_bm_set(&b, PBM_OP_BATTERY_SET, 12, 1, 1) == -2);
     CHECK(pagani_bm_set(&b, PBM_OP_USB_SET, 7, 1, 1) == -2);
+    CHECK(pagani_bm_set(&b, PBM_OP_USB_SET, PbmPropOplusOtgVbus, 1, 1) == -2);   /* vendor: not before the layout */
     CHECK(pagani_bm_set(&b, PBM_OP_BATTERY_GET, 10, 1, 1) == -2);
     CHECK(pagani_bm_set(&b, 0x36, 0, 1, 1) == -2);   /* BC_SHIP_MODE_REQ_SET */
     pagani_bm_refresh(&b, 0);
@@ -261,6 +262,12 @@ static void test_sets(void)
         CHECK(pagani_bm_set(&q, PBM_OP_BATTERY_SET, PbmPropOplusFastchgAllow, 1, 1) == 0);
         CHECK(pagani_bm_set(&q, PBM_OP_USB_SET, PbmPropOplusSetQc, 9000, 1) == -2);
         CHECK(pagani_bm_set(&q, PBM_OP_USB_SET, PbmPropOplusFastchgAllow, 1, 1) == -2);
+        /* the USB source (OTG) properties, USB opcode only */
+        static const uint8_t otg[] = {PbmPropOplusOtgApEnable, PbmPropOplusOtgSwitch, PbmPropOplusOtgVbus, PbmPropOplusOtgCurrent};
+        for (unsigned i = 0; i < sizeof otg; ++i) {
+            q.queued = 0;
+            CHECK(pagani_bm_set(&q, PBM_OP_USB_SET, otg[i], 1, 1) == 0);
+        }
     }
     /* a write waits for the field in flight, then goes before the next field */
     pagani_bm_refresh(&b, 0);

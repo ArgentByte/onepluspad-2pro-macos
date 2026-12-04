@@ -246,6 +246,23 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 '''
 
 [[test]]
+name = "usb-host-dock-power"
+paths = ["drivers/soc/usb/", "drivers/common/smmu/", "pins/usb-host.lock.toml", "boards/erhai/board.toml"]
+needs = ["BUILD"]
+run = '''
+c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/usb-host.lock.toml | head -n1)
+git -C "$BUILD/usb-host-upstream" archive "$c" package | tar -x -C "$OUT"
+for p in erhai-usb-host erhai-usb-host-loan session-lifecycle nub-interrupt host-role ../patches/usb-shared smmu-dram dock-power; do
+  patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/usb/host/$p.patch"
+done
+python3 drivers/soc/usb/host/board-header.py boards/erhai/board.toml "$OUT/ErhaiUsbHostBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" -I"$OUT/package/include" \
+  -I"$OUT/package/PianoUsbHost" -I"$OUT/package/PianoDwc3" -I"$OUT/package/PianoPower" -Idrivers/common/smmu \
+  drivers/soc/usb/host/tests/dock_power.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "smmu-dram-stage1"
 paths = ["drivers/common/smmu/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/smmu drivers/common/smmu/tests/dram_stage1.cpp -o $OUT/t && $OUT/t"

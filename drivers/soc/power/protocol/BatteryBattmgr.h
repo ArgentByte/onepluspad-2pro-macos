@@ -58,7 +58,15 @@ enum {
     PbmPropOplusPpsMosCtrl = 39,    /* usb, OPLUS layout only: the PPS bypass switch, 0/1 */
     PbmPropOplusPpsCpModeInit = 40, /* usb, OPLUS layout only: the pumps' PPS mode, 1 */
     PbmPropOplusPpsEnable = 49,     /* usb, OPLUS layout only: the firmware's PPS path to the pumps, 0/1 */
+    PbmPropOplusOtgApEnable = 17,   /* usb, OPLUS layout only: the AP lets the firmware detect a sink, 1 */
+    PbmPropOplusOtgSwitch = 18,     /* usb, OPLUS layout only: the source role switch, 1 */
+    PbmPropOplusOtgVbus = 24,       /* usb, OPLUS layout only: the 5 V boost on the connector, 0/1 */
+    PbmPropOplusOtgCurrent = 64,    /* usb, OPLUS layout only: the boost's current limit, mA */
 };
+
+/* Notifications of the OPLUS firmware (the 'what' word): a sink is on the port and wants VBUS, or it is gone. */
+#define PBM_NOTIFY_OTG_ENABLE 0x50u
+#define PBM_NOTIFY_OTG_DISABLE 0x51u
 
 /* The fields a refresh reads, in order (at most 64: valid has a bit per field). */
 enum {
