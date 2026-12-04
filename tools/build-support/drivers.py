@@ -66,11 +66,15 @@ def sdk_headers():
     sdk = INPUTS / PIN['mac_sdk']['directory']
     headers = sdk / 'System/Library/Frameworks/Kernel.framework/Headers'
     (INCLUDE / 'IOKit').mkdir(parents=True, exist_ok=True)
-    for group in ('storage', 'graphics', 'hidsystem', 'hid'):
-        (INCLUDE / 'IOKit' / group).symlink_to(headers / 'IOKit' / group)
-    (INCLUDE / 'IOKit/network').symlink_to(DRIVERS / 'common/network/include')
-    (INCLUDE / 'HIDDriverKit').symlink_to(headers / 'HIDDriverKit')
-    (INCLUDE / 'TargetConditionals.h').symlink_to(sdk / 'usr/include/TargetConditionals.h')
+    for group in ('storage', 'graphics', 'hidsystem', 'hid', 'hidevent'):
+        dst = INCLUDE / 'IOKit' / group
+        if not dst.is_symlink():
+            dst.symlink_to(headers / 'IOKit' / group)
+    for dst, src in ((INCLUDE / 'IOKit/network', DRIVERS / 'common/network/include'),
+                     (INCLUDE / 'HIDDriverKit', headers / 'HIDDriverKit'),
+                     (INCLUDE / 'TargetConditionals.h', sdk / 'usr/include/TargetConditionals.h')):
+        if not dst.is_symlink():
+            dst.symlink_to(src)
     return headers
 
 
@@ -391,6 +395,7 @@ def video_driver():
 
 
 def sensors_driver():
+    sdk_headers()
     folder = DRIVERS / 'soc/sensors'
     pin = tomllib.loads((PROJECT / 'pins/sensors.lock.toml').read_text())['source']
     with tempfile.TemporaryDirectory(dir='/build') as tmp:
@@ -407,10 +412,9 @@ def sensors_driver():
         run(sys.executable, folder / 'board-header.py', PROJECT / 'boards/erhai/board.toml',
             sensors / 'ErhaiSensorsBoard.h')
         auto = pkg / 'PianoAuto'
-        sources = [sensors / 'PianoSensors.cpp', *sorted(sensors.glob('*.c')),
-                   auto / 'AutoStream.c', auto / 'AutoLight.c']
+        sources = [sensors / 'PianoSensors.cpp', *sorted(sensors.glob('*.c')), auto / 'AutoStream.c']
         compile_driver('PianoSensors', sources, [sensors, auto, pkg / 'include', INCLUDE],
-                       descriptor=folder / 'PianoSensors.json')
+                       ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=folder / 'PianoSensors.json')
 
 
 def touch_driver():

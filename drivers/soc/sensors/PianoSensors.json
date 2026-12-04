@@ -7,6 +7,7 @@
   "start": "_native_kext_start",
   "stop": "_native_kext_stop",
   "libraries": {
+    "com.apple.iokit.IOHIDFamily": "2.0.0",
     "com.apple.kpi.bsd": "18.0.0",
     "com.apple.kpi.iokit": "18.0.0",
     "com.apple.kpi.libkern": "18.0.0",
@@ -25,5 +26,14 @@
       "IOProbeScore": 100,
       "IOMatchCategory": "PianoSensors"
     }
+  },
+  "vtable": {
+    "class": "PianoAlsService",
+    "base": "IOHIDEventService",
+    "base_kext": "com.apple.iokit.IOHIDFamily",
+    "slots": 326,
+    "ignore_slots": [
+      16
+    ]
   }
 }
