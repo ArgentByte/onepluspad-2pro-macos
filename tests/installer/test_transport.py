@@ -22,6 +22,11 @@ from transport import Fastboot, Serial
 
 
 class TransportTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Scratch files live under out/, which a clean checkout does not have.
+        (REPO / 'out').mkdir(exist_ok=True)
+
     def test_serial_roundtrip_and_exit_status(self):
         master, slave = pty.openpty()
         with tempfile.TemporaryDirectory(dir=REPO / 'out') as directory:
