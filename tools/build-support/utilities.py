@@ -17,14 +17,23 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/piano-torch', 'usr/local/bi
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
             'usr/local/bin/erhai-bench', 'usr/local/libexec/pianousb-shell',
             'usr/local/libexec/erhai-osk')
-REQUIRED = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
+DEV_BINARIES = ('usr/local/bin/erhai-bt-probe',)
+REQUIRED = (*BINARIES, *DEV_BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
             'Library/LaunchDaemons/com.unixnu.pianousb-shell.plist',
             'Library/LaunchAgents/org.erhai.osk.plist')
 
 
-def install_entries(directory):
-    return [(p, 0o755 if p.relative_to(directory).as_posix() in BINARIES else 0o644)
-            for p in sorted(directory.rglob('*')) if p.is_file()]
+def install_entries(directory, development=False):
+    executables = set(BINARIES + (DEV_BINARIES if development else ()))
+    entries = []
+    for p in sorted(directory.rglob('*')):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(directory).as_posix()
+        if not development and rel in DEV_BINARIES:
+            continue
+        entries.append((p, 0o755 if rel in executables else 0o644))
+    return entries
 
 
 def version():
@@ -48,7 +57,7 @@ def version():
         PROJECT / 'tools/build-support/utilities.py',
         PROJECT / 'tools/build-support/darwin-ld',
         PROJECT / 'tools/build-support/darling.py',
-        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'usb-shell', 'osk')),
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'usb-shell', 'osk', 'bt-probe')),
         *sorted((PROJECT / 'drivers/soc/camera').glob('*.h')),
     ]
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -83,6 +92,8 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/usb-shell/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/osk/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
 
 
@@ -122,12 +133,13 @@ def artifacts(output, inputs, build):
     return root
 
 
-def trust(output, base_trustcache):
+def trust(output, base_trustcache, development=False):
     tooling = output / 'driver-inputs/native/tooling/k27'
     sys.path[:0] = [str(tooling), str(PROJECT / 'image')]
     os.environ['PIANO_K27_TREE'] = str(output)
     stage = runpy.run_path(str(tooling / 'stage-soft-metal.py'))
-    hashes = [stage['cdhash'](output / 'utilities/install' / name) for name in BINARIES]
+    names = BINARIES + (DEV_BINARIES if development else ())
+    hashes = [stage['cdhash'](output / 'utilities/install' / name) for name in names]
     if any(not h or len(h) != 20 for h in hashes):
         raise ValueError('Missing utility CDHash')
     return stage['trust_bundle'](hashes, base_trustcache)

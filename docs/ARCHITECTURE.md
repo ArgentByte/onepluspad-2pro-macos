@@ -96,7 +96,7 @@ fastboot -s DEVICE_SERIAL boot /path/to/macos-boot.img
 | 主动笔 | HID 笔输入、压感、倾斜与扫描开关 |
 | 键盘盖 | 键盘、媒体键、Caps 状态同步、睡眠停机；每次控制会话打开盖子 MCU 的触控板开关；独立 HID 子设备以 MT2 USB 格式发送五槽绝对触点和机械点击，经 AppleMultitouchTrackpadHIDEventDriver 和 AppleMultitouchDevice 交给 WindowServer 识别手势 |
 | Wi‑Fi | PianoWifi、WCN7860 固件、supplicant、桌面开关和 CoreWLAN 入网程序；5 GHz WPA2、系统接口关联、DHCP、DNS 与 HTTPS 访问 |
-| 蓝牙 | WCN7860 固件从原厂 `bluetooth_a` 分区加载，HCI 传输与 BLE 扫描接入 |
+| 蓝牙 | WCN7860 固件从原厂 `bluetooth_a` 分区加载，经内核 POSIX H4 串口兼容垫片接入原版 `BlueTool` 与 `bluetoothd`（经典蓝牙与 BLE 发现、配对及 A2DP 音频传输） |
 | 声音 | 系统原生音频输出、六路 AW88261 功放；ADSP 固件从原厂 `modem_a` 分区只读加载；WCD9390 双麦 48 kHz 双声道录音 |
 | 电池与充电 | 系统电量、电源接入与净充放电状态；按来源选择充电通路：原装 SUPERVOOC 与 PPS 经两颗 SC8547A 电荷泵直充，标准 PD 与 QC 固定 9 V，失败时回到 5 V 并退避重试；电芯监督：判满与再充、按温度调整充电电压与电流、过压停充；充电期间保持唤醒 |
 | 背光 | 系统亮度调节、两颗 KTZ8868 双背光同步与显示熄屏/唤醒 |

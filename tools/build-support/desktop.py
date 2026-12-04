@@ -32,7 +32,6 @@ PROJECT_MOUNTS = (
     'System/Library/LaunchAgents',
     'System/Library/LaunchDaemons',
     'opt/erhai',
-    'private/var/piano',
 )
 # Directories that the user and other software install into stay writable directories of the Data volume. A component staged for
 # one of them goes to the image's own tree instead, and text files that name its path are rewritten. The third field says whether
@@ -124,7 +123,7 @@ def touch_firmware():
     return src, path
 
 
-def desktop_recipe(output, recipe, work):
+def desktop_recipe(output, recipe, work, development=False):
     graphics = output / 'graphics'
     bundle = graphics / BUNDLE
     options = tomllib.loads(recipe.read_text()) if recipe else {}
@@ -147,16 +146,12 @@ def desktop_recipe(output, recipe, work):
     entries = runpy.run_path(str(SUPPORT / 'wifi.py'))['install_entries'](wifi)
     for file, mode in entries:
         add(file, str(file.relative_to(wifi)), mode=mode)
-    bt = output / 'bluetooth/install'
-    bt_entries = runpy.run_path(str(SUPPORT / 'bluetooth.py'))['install_entries'](bt)
-    for file, mode in bt_entries:
-        add(file, str(file.relative_to(bt)), mode=mode)
     rot = output / 'rotate/install'
     rot_entries = runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot)
     for file, mode in rot_entries:
         add(file, str(file.relative_to(rot)), mode=mode)
     utilities = output / 'utilities/install'
-    for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities):
+    for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities, development=development):
         add(file, str(file.relative_to(utilities)), mode=mode)
     for src, target in firmware_entries():
         add(src, target, 'SystemOS')
@@ -329,10 +324,10 @@ def drop_stale(directory, digests, root_identity):
             (work / stale).unlink(missing_ok=True)
 
 
-def build(output, inputs, recipe, size):
+def build(output, inputs, recipe, size, development=False):
     directory = output / 'desktop'
     directory.mkdir(exist_ok=True)
-    profile = desktop_recipe(output, recipe, directory)
+    profile = desktop_recipe(output, recipe, directory, development=development)
     digests = _recipe_volume_digests(profile)
     root_identity = root_inputs.identity(digests['SystemOS'])
     drop_stale(directory, digests, root_identity)

@@ -373,10 +373,6 @@ def wifi_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
 
 
-def bluetooth_tools():
-    return runpy.run_path(str(REPO / 'tools/build-support/bluetooth.py'))
-
-
 def thermal_version():
     state = hashlib.sha256(audio_tools()['compiler_inputs']())
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['thermal']
@@ -1479,7 +1475,7 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'bluetooth', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1500,7 +1496,7 @@ def main():
     parser.add_argument('--esp-files', type=Path, help='bundle: extra ESP file tree (video firmware, sensor pack)')
     parser.add_argument('--dry-run', action='store_true', help='bundle: print the steps without running them')
     args = parser.parse_args()
-    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi', 'bluetooth', 'rotate') or
+    if args.persistent_data and (args.target not in ('boot', 'desktop', 'collection', 'wifi', 'rotate') or
                                  (args.target == 'boot' and not args.data_seed)):
         parser.error('--persistent-data requires desktop, collection, wifi, or boot with a matching seed and trust cache')
     mode = ['--persistent-data'] if args.persistent_data else []
@@ -1514,11 +1510,11 @@ def main():
         parser.error('--esp requires boot or desktop')
     if args.recipe and args.target not in ('volumes', 'desktop', 'bundle'):
         parser.error('--recipe requires volumes, desktop or bundle')
-    if args.target in ('wifi', 'bluetooth', 'rotate') and args.data_seed:
+    if args.target in ('wifi', 'rotate') and args.data_seed:
         parser.error('--data-seed requires boot')
     if args.project_image and (args.target != 'boot' or not args.data_seed):
         parser.error('--project-image requires boot with --data-seed')
-    if args.target not in ('wifi', 'bluetooth', 'rotate') and (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
+    if args.target not in ('wifi', 'rotate') and (args.data_seed or args.trust_cache) and (args.target != 'boot' or not (args.data_seed and args.trust_cache)):
         parser.error('--data-seed and --trust-cache must be supplied together for boot')
     if args.layout and args.target not in ('desktop', 'volumes', 'bundle'):
         parser.error('--layout requires desktop, volumes or bundle')
@@ -1563,7 +1559,7 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
         if args.target == 'utilities':
             print(output / 'utilities/install.tar')
             return
-    if args.target in ('wifi', 'bluetooth', 'rotate', 'desktop'):
+    if args.target in ('wifi', 'rotate', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
     if args.target in ('wifi', 'desktop'):
         wifi = wifi_tools()
@@ -1578,20 +1574,6 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
                 merged.unlink(missing_ok=True)
             run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
             print(output / 'wifi/install.tar')
-            return
-    if args.target in ('bluetooth', 'desktop'):
-        bt = bluetooth_tools()
-        bt['artifacts'](output, inputs, globals())
-        if args.target == 'bluetooth':
-            current = args.trust_cache or output / 'desktop/volumes/graphics.trustcache'
-            merged = output / 'bluetooth/bluetooth.trustcache'
-            if args.trust_cache or current.is_file():
-                ensure_native_checkout(output, inputs)
-                merged.write_bytes(bt['trust'](output, current.read_bytes()))
-            else:
-                merged.unlink(missing_ok=True)
-            run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
-            print(output / 'bluetooth/install.tar')
             return
     if args.target in ('rotate', 'desktop'):
         rot = rotate_tools()
@@ -1610,7 +1592,7 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
     if args.target == 'desktop':
         graphics(output, inputs)
         module = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))
-        work = module['build'](output, inputs, args.recipe, data_size)
+        work = module['build'](output, inputs, args.recipe, data_size, development=args.development)
         run(sys.executable, __file__, 'boot', '--inputs', inputs, '--output', output, *mode,
             *(['--esp'] if args.esp else []), *(['--development'] if args.development else []), '--reset-after', args.reset_after,
             '--memory-map', memory_map, '--data-seed', work / 'scratch-data.img', '--trust-cache', work / 'graphics.trustcache',

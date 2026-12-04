@@ -192,14 +192,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## 蓝牙与待机（WCN7860 / `s2idle`）
 
-桌面构建默认包含 `PianoBluetooth`（直接从原厂 `bluetooth_a` 分区加载 WCN7860 固件）、`PianoPolicy` 及 `s2idle` 系统待机支持（`piano-sleep=1 piano-policy=2 piano-bt=5`）。为已有持久 Data 单独构建内核集合与蓝牙用户态安装包时，传入当前信任缓存：
-
-```sh
-tools/build bluetooth --persistent-data --inputs /path/to/inputs --output /path/to/build \
-  --trust-cache /path/to/current.trustcache
-```
-
-产物为 `kernelcollection-persistent.bin`、`bluetooth/install.tar` 和合并 5 个蓝牙 Mach-O CDHash 的 `bluetooth/bluetooth.trustcache`。在 macOS 上以 root 执行 `/usr/bin/tar -xpf /path/to/install.tar -C /`，下次使用匹配的内核集合与信任缓存启动时由 launchd 自动挂载蓝牙运行视图。并行度默认按 `ERHAI_BUILD_JOBS` 或宿主全部 CPU 核数设置。
+桌面构建默认包含 `PianoBluetooth`（直接从原厂 `bluetooth_a` 分区加载 WCN7860 固件，在内核侧向原版未修改的 `BlueTool` 和 `bluetoothd` 提供 POSIX H4 串口兼容垫片，无须用户态补丁包）、`PianoPolicy` 及 `s2idle` 系统待机支持（`piano-sleep=1 piano-policy=2 piano-bt=5`）。更新蓝牙驱动只需重新链接内核集合（`tools/build collection`）并刷新启动包；开发构建（`--development`）额外包含命令行验证工具 `/usr/local/bin/erhai-bt-probe`。并行度默认按 `ERHAI_BUILD_JOBS` 或宿主全部 CPU 核数设置。
 
 ## 原生显示（DPU 零拷贝与 PCC）、硬件视频解码、传感器与 USB 主机
 

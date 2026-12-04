@@ -453,27 +453,32 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
     def test_userland_keys_track_their_inputs(self):
         repo = cloned_repo(self.root, ['boards', 'tools', 'userland', 'drivers', 'VERSION'])
+        self.assertFalse((repo / 'tools/build-support/bluetooth.py').exists())
+        for script in [repo / 'tools/build', *sorted((repo / 'tools/build-support').glob('*.py'))]:
+            self.assertNotIn('bluetooth-user', script.read_text(), f'{script.name} still references bluetooth-user')
         util = runpy.run_path(str(repo / 'tools/build-support/utilities.py'))
         wifi = runpy.run_path(str(repo / 'tools/build-support/wifi.py'))
         rot = runpy.run_path(str(repo / 'tools/build-support/rotate.py'))
-        bt = runpy.run_path(str(repo / 'tools/build-support/bluetooth.py'))
 
         u0 = util['version']()
         w0 = wifi['artifacts_version']()
         r0 = rot['version']()
-        b0 = bt['_runtime_version']()
         self.assertEqual(len(u0), 64)
         self.assertEqual(len(w0), 64)
         self.assertEqual(len(r0), 64)
-        self.assertEqual(len(b0), 64)
         self.assertIn('usr/local/libexec/erhai-osk', util['REQUIRED'])
         self.assertIn('Library/LaunchAgents/org.erhai.osk.plist', util['REQUIRED'])
+        self.assertIn('usr/local/bin/erhai-bt-probe', util['DEV_BINARIES'])
+        self.assertIn('usr/local/bin/erhai-bt-probe', util['REQUIRED'])
+        self.assertNotIn('usr/local/bin/erhai-bt-probe', util['BINARIES'])
 
-        # Utilities track userland sources (including usb-shell patch and osk), camera ABI headers, and VERSION.
+        # Utilities track userland sources (including usb-shell patch, osk and bt-probe), camera ABI headers, and VERSION.
         for rel in (
             'userland/torch/piano-torch.c',
             'userland/usb-shell/nonblocking-relay.patch',
             'userland/osk/erhai-osk.m',
+            'userland/bt-probe/erhai-bt-probe.m',
+            'userland/bt-probe/build.py',
             'drivers/soc/camera/PianoCameraABI.h',
         ):
             p = repo / rel

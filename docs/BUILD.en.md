@@ -192,14 +192,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## Bluetooth and suspend-to-idle (WCN7860 / `s2idle`)
 
-Desktop builds include `PianoBluetooth` (loading WCN7860 firmware directly from the stock `bluetooth_a` partition), `PianoPolicy` and `s2idle` system suspend (`piano-sleep=1 piano-policy=2 piano-bt=5`). To build just the kernel collection and Bluetooth userspace package for an existing persistent Data volume, pass its current trust cache:
-
-```sh
-tools/build bluetooth --persistent-data --inputs /path/to/inputs --output /path/to/build \
-  --trust-cache /path/to/current.trustcache
-```
-
-This produces `kernelcollection-persistent.bin`, `bluetooth/install.tar` and `bluetooth/bluetooth.trustcache` with the five Bluetooth Mach-O CDHashes merged. Unpack on macOS as root with `/usr/bin/tar -xpf /path/to/install.tar -C /`; launchd mounts the verified runtime view automatically on the next boot with the matching kernel collection and trust cache. Build parallelism defaults to `ERHAI_BUILD_JOBS` or all host CPU cores.
+Desktop builds include `PianoBluetooth` (loading WCN7860 firmware directly from the stock `bluetooth_a` partition and presenting an in-kernel POSIX H4 UART compatibility shim to stock unmodified `BlueTool` and `bluetoothd`, with no userspace overlay), `PianoPolicy` and `s2idle` system suspend (`piano-sleep=1 piano-policy=2 piano-bt=5`). Updating Bluetooth requires only relinking the kernel collection (`tools/build collection`) and refreshing the boot bundle; development builds (`--development`) also include `/usr/local/bin/erhai-bt-probe`. Build parallelism defaults to `ERHAI_BUILD_JOBS` or all host CPU cores.
 
 ## Native display (zero-copy DPU & PCC), hardware video decode, sensors, and USB host
 
