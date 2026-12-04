@@ -16,6 +16,8 @@ typedef struct {
 // Feeds the Gunyah watchdog: EFI_SUCCESS when the hypervisor accepted it.
 EFI_STATUS DarwinPingWatchdog(VOID);
 
+#define DARWIN_PREV_BUNDLE_PATH L"\\EFI\\DARWIN\\BOOT.PREV.BIN"
+
 // Reads BundlePath (EFI/DARWIN/BOOT.BIN when NULL or empty) and the identity from the volume into allocated pages.
 EFI_STATUS DarwinReadBundle(
     struct mailbox *Box,

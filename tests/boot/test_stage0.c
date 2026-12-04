@@ -37,7 +37,11 @@ static void test_layout_invariants(void)
 	CHECK(STAGE0_MAILBOX_BYTES == 4096u, "mailbox 4 KiB");
 	CHECK(STAGE0_REQUEST_OFFSET == 0x00u, "request at +0x00");
 	CHECK(STAGE0_HANDOFF_OFFSET == 0x40u, "handoff at +0x40");
-	CHECK(STAGE0_REQUEST_MAGIC != STAGE0_HANDOFF_MAGIC, "distinct magics");
+	CHECK(STAGE0_GUARD_OFFSET == 0x80u, "guard at +0x80");
+	CHECK(STAGE0_MAILBOX_USED == 0xC0u, "mailbox used 192 B");
+	CHECK(STAGE0_REQUEST_MAGIC != STAGE0_HANDOFF_MAGIC &&
+	      STAGE0_REQUEST_MAGIC != STAGE0_GUARD_MAGIC &&
+	      STAGE0_HANDOFF_MAGIC != STAGE0_GUARD_MAGIC, "distinct magics");
 
 	CHECK(sizeof(struct stage0_record) == 64u, "record size 64");
 	CHECK(offsetof(struct stage0_record, magic) == 0u, "magic offset 0");
@@ -549,6 +553,73 @@ static void test_fdt_bootmode(void)
 	      "NULL FDT is INVALID");
 }
 
+static void test_guard_record_and_attempt_lifecycle(void)
+{
+	stage0_u8 mailbox[STAGE0_MAILBOX_BYTES];
+	struct stage0_record g, ho;
+	struct stage0_in in_uefi = { 1, 1, 1, STAGE0_MODE_NORMAL, STAGE0_ID_NONE, 0u };
+	struct stage0_out out_uefi;
+	unsigned pending_req = 0u;
+
+	memset(mailbox, 0, sizeof(mailbox));
+	CHECK(stage0_guard_read(mailbox, &g) == 0, "empty +0x80 returns 0");
+	CHECK(g.target == 0u && g.attempts[0] == 0u && g.attempts[1] == 0u &&
+	      g.attempts[2] == 0u && g.attempts[3] == 0u, "empty guard zeroed");
+
+	/* Launcher increments preserve OS attempts; OS attempt increments reset launcher_attempts. */
+	CHECK(stage0_guard_note_launcher(mailbox) == 1u, "launcher attempt 1");
+	CHECK(stage0_guard_note_launcher(mailbox) == 2u, "launcher attempt 2");
+	CHECK(stage0_guard_read(mailbox, &g) == 1 && g.target == 2u, "launcher count read back");
+
+	CHECK(stage0_guard_note_attempt(mailbox, STAGE0_ID_LINUX) == 1u, "linux attempt 1");
+	CHECK(stage0_guard_read(mailbox, &g) == 1 && g.target == 0u && g.attempts[STAGE0_ID_LINUX] == 1u,
+	      "OS attempt resets launcher_attempts and increments Linux");
+	CHECK(stage0_guard_note_launcher(mailbox) == 1u, "launcher attempt with OS count");
+	CHECK(stage0_guard_clear_launcher(mailbox) == 0, "clear launcher only");
+	CHECK(stage0_guard_read(mailbox, &g) == 1 && g.target == 0u && g.attempts[STAGE0_ID_LINUX] == 1u,
+	      "clear_launcher preserves OS attempts");
+
+	/* Every single-bit flip across +0x80 (512 bits) must be rejected and read as all-zero. */
+	for (unsigned byte = 0u; byte < STAGE0_RECORD_BYTES; ++byte) {
+		for (unsigned bit = 0u; bit < 8u; ++bit) {
+			stage0_u8 bad_mb[STAGE0_MAILBOX_BYTES];
+			struct stage0_record tmp;
+
+			memcpy(bad_mb, mailbox, sizeof(bad_mb));
+			bad_mb[STAGE0_GUARD_OFFSET + byte] ^= (stage0_u8)(1u << bit);
+			CHECK(stage0_guard_read(bad_mb, &tmp) == 0,
+			      "corrupt guard byte %u bit %u accepted", byte, bit);
+			CHECK(tmp.target == 0u && tmp.attempts[STAGE0_ID_LINUX] == 0u,
+			      "corrupt guard zeroed");
+		}
+	}
+
+	/* Cross-reboot persistence: UEFI consumes +0x40 (zeroing +0x40 magic),
+	 * OS hangs and resets, next Stage 0 run still emits incremented attempts to UEFI. */
+	stage0_decide(&in_uefi, &out_uefi);
+	stage0_u32 hf_flags = stage0_finalize_decision(&in_uefi, &out_uefi, 1);
+	stage0_emit_handoff(mailbox, &in_uefi, &out_uefi, hf_flags);
+	CHECK(stage0_handoff_consume(mailbox, &ho) == 1 && ho.attempts[STAGE0_ID_LINUX] == 1u,
+	      "boot 1 UEFI sees Linux attempts=1 and consumes +0x40");
+	CHECK(stage0_handoff_consume(mailbox, &ho) == 0, "+0x40 consumed");
+
+	/* UEFI notes second Linux attempt, OS hangs again -> next Stage 0 run sees attempts=2! */
+	CHECK(stage0_guard_note_attempt(mailbox, STAGE0_ID_LINUX) == 2u, "linux attempt 2");
+	stage0_emit_handoff(mailbox, &in_uefi, &out_uefi, hf_flags);
+	CHECK(stage0_handoff_consume(mailbox, &ho) == 1 && ho.attempts[STAGE0_ID_LINUX] == 2u,
+	      "boot 2 UEFI sees Linux attempts=2 after +0x40 was consumed on boot 1");
+
+	/* OS reaches login/desktop -> stage0_guard_clear zeroes +0x80 without touching +0x00 request. */
+	CHECK(stage0_request_write(mailbox, STAGE0_ID_MACOS) == 0, "write +0x00 request");
+	CHECK(stage0_guard_clear(mailbox) == 0, "clear guard");
+	CHECK(stage0_guard_read(mailbox, &g) == 0, "+0x80 cleared");
+	CHECK(stage0_request_read(mailbox, &pending_req) == 1 && pending_req == STAGE0_ID_MACOS,
+	      "+0x00 request untouched by stage0_guard_clear");
+	CHECK(stage0_request_clear(mailbox) == 1, "clear +0x00");
+	CHECK(stage0_guard_note_attempt(mailbox, STAGE0_ID_ANDROID) == 0u &&
+	      stage0_guard_read(mailbox, &g) == 0, "Android is never counted in +0x80");
+}
+
 int main(void)
 {
 	test_layout_invariants();
@@ -557,6 +628,7 @@ int main(void)
 	test_named_decisions_and_mailbox_flows();
 	test_exhaustive_decisions();
 	test_fdt_bootmode();
+	test_guard_record_and_attempt_lifecycle();
 	printf("%s: %d checks, %d failures\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
 	return g_fails != 0;
 }

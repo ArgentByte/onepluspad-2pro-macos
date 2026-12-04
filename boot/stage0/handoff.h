@@ -6,7 +6,10 @@
  *              UEFI / macOS kext / Linux reboot-to tool; cleared only by Stage 0).
  *       +0x40: 64-byte handoff record (STAGE0_HANDOFF_MAGIC, written by Stage 0
  *              when entering UEFI; consumed and magic-cleared by UEFI).
- *   - Request and handoff records share `struct stage0_record` and the same
+ *       +0x80: 64-byte boot-guard record (STAGE0_GUARD_MAGIC, cross-reboot attempt
+ *              counters incremented before starting an entry / launcher and cleared
+ *              once an OS reaches its login screen or desktop).
+ *   - Request, handoff and guard records share `struct stage0_record` and the same
  *     CRC-32 sealing, validation and magic-last MMIO write primitives,
  *     distinguished by their 64-bit magic numbers.
  *   - Freestanding C11 / C++17 with zero external header dependencies so Stage 0,
@@ -46,18 +49,25 @@ static inline int stage0_id_is_request_target(unsigned id)
 	return id >= STAGE0_ID_ANDROID && id <= STAGE0_ID_MENU;
 }
 
-/* ---- 4 KiB retained-memory mailbox layout (+0x00 request, +0x40 handoff) ---- */
+/* ---- 4 KiB retained-memory mailbox layout (+0x00 request, +0x40 handoff, +0x80 guard) ---- */
 
 #define STAGE0_MAILBOX_BYTES    4096u
 #define STAGE0_REQUEST_OFFSET   0x00u
 #define STAGE0_HANDOFF_OFFSET   0x40u
-#define STAGE0_MAILBOX_USED     0x80u
+#define STAGE0_GUARD_OFFSET     0x80u
+#define STAGE0_MAILBOX_USED     0xC0u
 
 #define STAGE0_REQUEST_MAGIC    0x5152304547415453ULL /* "STAGE0RQ" little-endian */
 #define STAGE0_HANDOFF_MAGIC    0x4F48304547415453ULL /* "STAGE0HO" little-endian */
+#define STAGE0_GUARD_MAGIC      0x4447304547415453ULL /* "STAGE0GD" little-endian */
 #define STAGE0_RECORD_VERSION   1u
 #define STAGE0_RECORD_BYTES     64u
 #define STAGE0_RECORD_BODY      60u
+
+/* Attempt counter slots in `attempts[4]` and pause/fallback thresholds. */
+#define STAGE0_ATTEMPT_BOOT_BIN 0u
+#define STAGE0_MAX_ATTEMPTS     2u
+#define STAGE0_ATTEMPT_CAP      0xFFFFu
 
 #define STAGE0_HANDOFF_VERSION  STAGE0_RECORD_VERSION
 #define STAGE0_HANDOFF_BYTES    STAGE0_RECORD_BYTES
@@ -90,7 +100,7 @@ static inline int stage0_id_is_request_target(unsigned id)
  *   - Handoff record (+0x40): `magic = STAGE0_HANDOFF_MAGIC`, `version = 1`,
  *     `flags`, `request_target` (valid target read at +0x00, or 0), `target`
  *     (resolved enum stage0_id 0..4), `keys`, `boot_mode`, `attempts[4]`
- *     ([0]=BOOT.BIN, [1]=Android, [2]=macOS, [3]=Linux), `checksum`.
+ *     ([0]=BOOT.BIN, [1]=0, [2]=macOS, [3]=Linux), `checksum`.
  */
 struct stage0_record {
 	stage0_u64 magic;          /*  0: STAGE0_REQUEST_MAGIC or STAGE0_HANDOFF_MAGIC (written last) */
@@ -107,6 +117,12 @@ struct stage0_record {
 
 typedef char stage0_record_size_check[(sizeof(struct stage0_record) == STAGE0_RECORD_BYTES) ? 1 : -1];
 
+#if defined(__GNUC__) || defined(__clang__)
+typedef stage0_u32 stage0_word_a __attribute__((__may_alias__));
+#else
+typedef stage0_u32 stage0_word_a;
+#endif
+
 static inline void stage0_mb(void)
 {
 #if defined(__aarch64__)
@@ -118,7 +134,7 @@ static inline void stage0_mb(void)
 
 static inline void stage0_record_zero(struct stage0_record *r)
 {
-	stage0_u32 *words = (stage0_u32 *)r;
+	stage0_word_a *words = (stage0_word_a *)r;
 	unsigned i;
 
 	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i) {
@@ -141,6 +157,18 @@ static inline volatile void *stage0_handoff_slot(volatile void *mailbox_base)
 	return mailbox_base
 		? (volatile void *)((volatile stage0_u8 *)mailbox_base + STAGE0_HANDOFF_OFFSET)
 		: (volatile void *)0;
+}
+
+static inline volatile void *stage0_guard_slot(volatile void *mailbox_base)
+{
+	return mailbox_base
+		? (volatile void *)((volatile stage0_u8 *)mailbox_base + STAGE0_GUARD_OFFSET)
+		: (volatile void *)0;
+}
+
+static inline stage0_u32 stage0_sat_inc(stage0_u32 value)
+{
+	return value < STAGE0_ATTEMPT_CAP ? (value + 1u) : STAGE0_ATTEMPT_CAP;
 }
 
 /* Table-free IEEE 802.3 CRC-32 (polynomial 0xEDB88320): emits no .rodata. */
@@ -188,6 +216,18 @@ static inline int stage0_record_valid(const struct stage0_record *r, stage0_u64 
 			return 0;
 		if (r->boot_mode > STAGE0_MODE_INVALID)
 			return 0;
+	} else if (expected_magic == STAGE0_GUARD_MAGIC) {
+		unsigned i;
+
+		if (r->flags || r->request_target || r->keys || r->boot_mode ||
+		    r->attempts[STAGE0_ID_ANDROID])
+			return 0;
+		if (r->target > STAGE0_ATTEMPT_CAP)
+			return 0;
+		for (i = 0u; i < 4u; ++i) {
+			if (r->attempts[i] > STAGE0_ATTEMPT_CAP)
+				return 0;
+		}
 	} else {
 		return 0;
 	}
@@ -205,7 +245,7 @@ static inline void stage0_record_write_mmio(
 	stage0_u64 magic)
 {
 	volatile stage0_u32 *dst = (volatile stage0_u32 *)slot;
-	const stage0_u32 *src = (const stage0_u32 *)r;
+	const stage0_word_a *src = (const stage0_word_a *)r;
 	unsigned i;
 
 	stage0_record_seal(r, magic);
@@ -236,10 +276,11 @@ static inline int stage0_request_write(volatile void *mailbox_base, unsigned tar
 	if (!slot || !stage0_id_is_request_target(target))
 		return -1;
 	stage0_record_zero(&req);
+	stage0_record_zero(&verify);
 	req.target = (stage0_u32)target;
 	stage0_record_write_mmio(slot, &req, STAGE0_REQUEST_MAGIC);
 	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
-		((stage0_u32 *)&verify)[i] = src[i];
+		((stage0_word_a *)&verify)[i] = src[i];
 	if (!stage0_record_valid(&verify, STAGE0_REQUEST_MAGIC) || verify.target != target)
 		return -1;
 	return 0;
@@ -260,9 +301,10 @@ static inline int stage0_request_read(const volatile void *mailbox_base, unsigne
 		*target_out = STAGE0_ID_NONE;
 	if (!mailbox_base || !target_out)
 		return 0;
+	stage0_record_zero(&rec);
 	src = (const volatile stage0_u32 *)((const volatile stage0_u8 *)mailbox_base + STAGE0_REQUEST_OFFSET);
 	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
-		((stage0_u32 *)&rec)[i] = src[i];
+		((stage0_word_a *)&rec)[i] = src[i];
 	if (!stage0_record_valid(&rec, STAGE0_REQUEST_MAGIC))
 		return 0;
 	*target_out = rec.target;
@@ -307,11 +349,12 @@ static inline void stage0_handoff_write(volatile void *mailbox_base, struct stag
 static inline int stage0_handoff_consume(volatile void *mailbox_base, struct stage0_record *out)
 {
 	volatile stage0_u32 *slot = (volatile stage0_u32 *)stage0_handoff_slot(mailbox_base);
-	stage0_u32 *dst = (stage0_u32 *)out;
+	stage0_word_a *dst = (stage0_word_a *)out;
 	unsigned i;
 
 	if (!slot || !out)
 		return 0;
+	stage0_record_zero(out);
 	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
 		dst[i] = slot[i];
 	if (!stage0_record_valid(out, STAGE0_HANDOFF_MAGIC))
@@ -320,6 +363,155 @@ static inline int stage0_handoff_consume(volatile void *mailbox_base, struct sta
 	slot[1] = 0u;
 	stage0_mb();
 	return 1;
+}
+
+/*
+ * Read and validate the cross-reboot boot-guard record at `mailbox_base + 0x80`.
+ * `out->target` holds `launcher_attempts` (consecutive unconfirmed UniXNULaunchDxe
+ * starts); `out->attempts` holds [0]=BOOT.BIN, [2]=macOS, [3]=Linux counts
+ * (Android is never counted). Zeroes `*out` and returns 0 when absent or invalid.
+ */
+static inline int stage0_guard_read(const volatile void *mailbox_base, struct stage0_record *out)
+{
+	const volatile stage0_u32 *src;
+	unsigned i;
+
+	if (!out)
+		return 0;
+	stage0_record_zero(out);
+	if (!mailbox_base)
+		return 0;
+	src = (const volatile stage0_u32 *)((const volatile stage0_u8 *)mailbox_base + STAGE0_GUARD_OFFSET);
+	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
+		((stage0_word_a *)out)[i] = src[i];
+	if (!stage0_record_valid(out, STAGE0_GUARD_MAGIC)) {
+		stage0_record_zero(out);
+		return 0;
+	}
+	return 1;
+}
+
+/*
+ * Write and verify the cross-reboot boot-guard record at `mailbox_base + 0x80`
+ * with magic written last. Returns 0 on verified write, -1 on failure.
+ */
+static inline int stage0_guard_write(volatile void *mailbox_base, struct stage0_record *g)
+{
+	volatile void *slot = stage0_guard_slot(mailbox_base);
+	const volatile stage0_u32 *src = (const volatile stage0_u32 *)slot;
+	struct stage0_record verify;
+	unsigned i;
+
+	if (!slot || !g)
+		return -1;
+	stage0_record_zero(&verify);
+	g->flags = 0u;
+	g->request_target = 0u;
+	g->keys = 0u;
+	g->boot_mode = 0u;
+	g->attempts[STAGE0_ID_ANDROID] = 0u;
+	if (g->target > STAGE0_ATTEMPT_CAP)
+		g->target = STAGE0_ATTEMPT_CAP;
+	for (i = 0u; i < 4u; ++i) {
+		if (g->attempts[i] > STAGE0_ATTEMPT_CAP)
+			g->attempts[i] = STAGE0_ATTEMPT_CAP;
+	}
+	stage0_record_write_mmio(slot, g, STAGE0_GUARD_MAGIC);
+	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
+		((stage0_word_a *)&verify)[i] = src[i];
+	if (!stage0_record_valid(&verify, STAGE0_GUARD_MAGIC))
+		return -1;
+	if (verify.target != g->target)
+		return -1;
+	for (i = 0u; i < 4u; ++i) {
+		if (verify.attempts[i] != g->attempts[i])
+			return -1;
+	}
+	return 0;
+}
+
+/*
+ * Increment `attempts[slot_index]` (0=BOOT.BIN, 2=macOS, 3=Linux) before
+ * handing off to an OS, resetting `launcher_attempts` (`target`) to 0.
+ * Returns the updated counter (>0) on success, or 0 on error.
+ */
+static inline stage0_u32 stage0_guard_note_attempt(volatile void *mailbox_base, unsigned slot_index)
+{
+	struct stage0_record g;
+
+	if (!mailbox_base || slot_index >= 4u || slot_index == STAGE0_ID_ANDROID)
+		return 0u;
+	(void)stage0_guard_read(mailbox_base, &g);
+	g.target = 0u;
+	g.attempts[slot_index] = stage0_sat_inc(g.attempts[slot_index]);
+	if (stage0_guard_write(mailbox_base, &g) != 0)
+		return 0u;
+	return g.attempts[slot_index];
+}
+
+/*
+ * Increment `launcher_attempts` (`target`) in `+0x80` before starting UniXNU.efi
+ * or entering the launcher failure prompt, preserving OS `attempts[0..3]`.
+ * Returns the updated counter (>0) on success, or 0 on error.
+ */
+static inline stage0_u32 stage0_guard_note_launcher(volatile void *mailbox_base)
+{
+	struct stage0_record g;
+
+	if (!mailbox_base)
+		return 0u;
+	(void)stage0_guard_read(mailbox_base, &g);
+	g.target = stage0_sat_inc(g.target);
+	if (stage0_guard_write(mailbox_base, &g) != 0)
+		return 0u;
+	return g.target;
+}
+
+/*
+ * Reset `launcher_attempts` (`target`) to 0 while preserving OS `attempts[0..3]`.
+ */
+static inline int stage0_guard_clear_launcher(volatile void *mailbox_base)
+{
+	struct stage0_record g;
+
+	if (!mailbox_base)
+		return -1;
+	if (!stage0_guard_read(mailbox_base, &g) || g.target == 0u)
+		return 0;
+	g.target = 0u;
+	return stage0_guard_write(mailbox_base, &g);
+}
+
+/*
+ * Clear all boot-guard counters at `mailbox_base + 0x80` (and any unconsumed
+ * handoff magic at `+0x40`, never touching `+0x00` one-shot requests) once an
+ * OS reaches its login screen or desktop. Verifies magic read-back is 0.
+ * Returns 0 on success, -1 on invalid pointer or read-back failure.
+ */
+static inline int stage0_guard_clear(volatile void *mailbox_base)
+{
+	volatile stage0_u32 *gd = (volatile stage0_u32 *)stage0_guard_slot(mailbox_base);
+	volatile stage0_u32 *ho = (volatile stage0_u32 *)stage0_handoff_slot(mailbox_base);
+	struct stage0_record check_ho;
+	unsigned i;
+
+	if (!gd || !ho)
+		return -1;
+	stage0_record_zero(&check_ho);
+	gd[0] = 0u;
+	gd[1] = 0u;
+	stage0_mb();
+	for (i = 2u; i < STAGE0_RECORD_BYTES / 4u; ++i)
+		gd[i] = 0u;
+	stage0_mb();
+	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
+		((stage0_word_a *)&check_ho)[i] = ho[i];
+	if (stage0_record_valid(&check_ho, STAGE0_HANDOFF_MAGIC)) {
+		ho[0] = 0u;
+		ho[1] = 0u;
+		stage0_mb();
+	}
+	return (gd[0] == 0u && gd[1] == 0u) ? 0 : -1;
 }
 
 /* ---- Stage 0 pure decision state machine ---- */
@@ -437,8 +629,9 @@ static inline stage0_u32 stage0_finalize_decision(
 }
 
 /*
- * Emit the Stage 0 -> UEFI handoff record at `mailbox_base + 0x40`, preserving
- * `attempts` if an unconsumed valid handoff record is already present at `+0x40`.
+ * Emit the Stage 0 -> UEFI handoff record at `mailbox_base + 0x40`, carrying
+ * `attempts` from the persistent guard slot at `+0x80` (or, if `+0x80` is empty,
+ * from an unconsumed valid handoff record already at `+0x40`).
  */
 static inline void stage0_emit_handoff(
 	volatile void *mailbox_base,
@@ -454,11 +647,17 @@ static inline void stage0_emit_handoff(
 	if (!slot)
 		return;
 	stage0_record_zero(&h);
-	for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
-		((stage0_u32 *)&prev)[i] = slot[i];
-	if (stage0_record_valid(&prev, STAGE0_HANDOFF_MAGIC)) {
+	if (stage0_guard_read(mailbox_base, &prev)) {
 		for (i = 0u; i < 4u; ++i)
 			h.attempts[i] = prev.attempts[i];
+	} else {
+		stage0_record_zero(&prev);
+		for (i = 0u; i < STAGE0_RECORD_BYTES / 4u; ++i)
+			((stage0_word_a *)&prev)[i] = slot[i];
+		if (stage0_record_valid(&prev, STAGE0_HANDOFF_MAGIC)) {
+			for (i = 0u; i < 4u; ++i)
+				h.attempts[i] = prev.attempts[i];
+		}
 	}
 	h.flags = flags;
 	h.request_target = stage0_id_is_request_target(in->request_target)

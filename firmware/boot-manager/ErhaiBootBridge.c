@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Board seam for UniXNULib: consume the stage 0 handoff record, write one-shot
-// requests into the retained-memory mailbox, reboot to fastboot, find an
-// embedded Darwin bundle and feed the watchdog while the menu waits.
+// Board seam for UniXNULib: consume the stage 0 handoff record, record and
+// revert pre-OS boot attempt counters in the retained-memory mailbox, write
+// one-shot requests, reboot to fastboot, find an embedded Darwin bundle and
+// feed the watchdog while the menu waits.
 //
 // The mailbox page is mapped uncached in the firmware memory map (checked when
 // the tree is staged), so plain 32-bit volatile accesses reach DRAM directly.
@@ -19,6 +20,8 @@
 #include "BootHandoff.h"
 #include "Checkpoint.h"
 #include "ErhaiBootBoard.h"
+
+#define DARWIN_PREV_BUNDLE_PATH L"\\EFI\\DARWIN\\BOOT.PREV.BIN"
 
 extern EFI_GUID gSiliciumEntryArgHobGuid;
 
@@ -43,8 +46,10 @@ struct entry_handoff_prefix {
 // Linux drivers/spmi/spmi-pmic-arb.c pmic_arb_wait_for_done (1000 us ceiling).
 #define SPMI_POLL_LIMIT_US    1000U
 
-STATIC BOOLEAN mHandoffSeen;
-STATIC BOOLEAN mHaveAndroid;
+STATIC BOOLEAN              mHandoffSeen;
+STATIC BOOLEAN              mHaveAndroid;
+STATIC BOOLEAN              mSavedGuardValid;
+STATIC struct stage0_record mSavedGuard;
 
 STATIC struct entry_handoff_prefix *GetEntryHandoff(VOID)
 {
@@ -78,6 +83,41 @@ VOID ErhaiMenuWatchdogKick(VOID)
     ArmCallSmc(&Args);
 }
 
+VOID ErhaiMenuNoteHealthyExit(VOID)
+{
+    if (ERHAI_MAILBOX_BASE != 0) {
+        (VOID)stage0_guard_clear_launcher((volatile void *)(UINTN)ERHAI_MAILBOX_BASE);
+    }
+}
+
+VOID ErhaiBeforeStartEntry(CONST CHAR8 *EntryId)
+{
+    if (ERHAI_MAILBOX_BASE == 0) {
+        return;
+    }
+    volatile void *Mailbox = (volatile void *)(UINTN)ERHAI_MAILBOX_BASE;
+    mSavedGuardValid = stage0_guard_read(Mailbox, &mSavedGuard) != 0;
+    if (EntryId != NULL && AsciiStrCmp(EntryId, "linux") == 0) {
+        (VOID)stage0_guard_note_attempt(Mailbox, STAGE0_ID_LINUX);
+    } else {
+        (VOID)stage0_guard_clear_launcher(Mailbox);
+    }
+}
+
+VOID ErhaiAfterEntryReturned(CONST CHAR8 *EntryId)
+{
+    (VOID)EntryId;
+    if (ERHAI_MAILBOX_BASE == 0) {
+        return;
+    }
+    volatile void *Mailbox = (volatile void *)(UINTN)ERHAI_MAILBOX_BASE;
+    if (mSavedGuardValid) {
+        (VOID)stage0_guard_write(Mailbox, &mSavedGuard);
+    } else {
+        (VOID)stage0_guard_clear(Mailbox);
+    }
+}
+
 EFI_STATUS ErhaiBootActionAndroid(VOID)
 {
     if (ERHAI_MAILBOX_BASE == 0) {
@@ -88,11 +128,13 @@ EFI_STATUS ErhaiBootActionAndroid(VOID)
         MenuCheckpoint("Menu android unavailable: no Android kernel\n");
         return EFI_NOT_FOUND;
     }
-    // Only stage 0 clears the record; ABL is the only loader that can start Android.
-    if (stage0_request_write((volatile void *)(UINTN)ERHAI_MAILBOX_BASE, STAGE0_ID_ANDROID) != 0) {
+    volatile void *Mailbox = (volatile void *)(UINTN)ERHAI_MAILBOX_BASE;
+    // Only stage 0 clears the one-shot request before jumping to Android.
+    if (stage0_request_write(Mailbox, STAGE0_ID_ANDROID) != 0) {
         MenuCheckpoint("Menu android failed: mailbox read-back\n");
         return EFI_DEVICE_ERROR;
     }
+    (VOID)stage0_guard_clear_launcher(Mailbox);
     MenuCheckpoint("Menu android request written\n");
     // PSCI SYSTEM_RESET, the reset Linux issues for a plain reboot; the mailbox
     // was measured to survive it.
@@ -182,6 +224,9 @@ EFI_STATUS ErhaiBootActionFastboot(VOID)
         MenuCheckpoint("Menu fastboot failed: reboot-reason write\n");
         return Status;
     }
+    if (ERHAI_MAILBOX_BASE != 0) {
+        (VOID)stage0_guard_clear((volatile void *)(UINTN)ERHAI_MAILBOX_BASE);
+    }
     MenuCheckpoint("Menu fastboot reason written\n");
     gRT->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
     return EFI_DEVICE_ERROR;
@@ -212,29 +257,51 @@ STATIC VOID DropAndroidEntries(UNIXNU_CONFIG *Config)
     Config->DefaultIndex = Default < Out ? Default : 0;
 }
 
+STATIC BOOLEAN HasMacosFallbackBundle(CONST UNIXNU_CONFIG *Config)
+{
+    for (UINTN i = 0; i < Config->EntryCount; ++i) {
+        CONST UNIXNU_ENTRY *Entry = &Config->Entries[i];
+        if (Entry->Id != NULL && AsciiStrCmp(Entry->Id, "macos") == 0 && Entry->Volume != NULL) {
+            return UniXNUFileExists(Entry->Volume, DARWIN_PREV_BUNDLE_PATH);
+        }
+    }
+    return FALSE;
+}
+
 VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
 {
     if (Config == NULL || Config->EntryCount == 0 || ERHAI_MAILBOX_BASE == 0) {
         return;
     }
 
+    volatile void *Mailbox = (volatile void *)(UINTN)ERHAI_MAILBOX_BASE;
     struct stage0_record Handoff;
-    if (!stage0_handoff_consume((volatile void *)(UINTN)ERHAI_MAILBOX_BASE, &Handoff)) {
+    if (stage0_handoff_consume(Mailbox, &Handoff)) {
+        mHandoffSeen = TRUE;
+        mHaveAndroid = (Handoff.flags & STAGE0_HF_HAVE_ANDROID) != 0;
+
+        CHAR8 Line[144];
+        AsciiSPrint(Line, sizeof(Line),
+                    "Menu handoff target=%u request=%u keys=%02x flags=%02x mode=%u attempts=%u/%u/%u/%u\n",
+                    Handoff.target, Handoff.request_target, Handoff.keys, Handoff.flags, Handoff.boot_mode,
+                    Handoff.attempts[0], Handoff.attempts[1], Handoff.attempts[2], Handoff.attempts[3]);
+        MenuCheckpoint(Line);
+
+        if (!mHaveAndroid) {
+            DropAndroidEntries(Config);
+        }
+    } else if (stage0_guard_read(Mailbox, &Handoff)) {
+        // Temporary RAM boots enter UEFI without Stage 0; still honor active guard counts.
+        Handoff.target = STAGE0_ID_NONE;
+        Handoff.flags  = 0U;
+        Handoff.keys   = 0U;
+        MenuCheckpoint("Menu handoff absent; guard record active\n");
+    } else {
         MenuCheckpoint("Menu handoff absent\n");
         return;
     }
-    mHandoffSeen = TRUE;
-    mHaveAndroid = (Handoff.flags & STAGE0_HF_HAVE_ANDROID) != 0;
 
-    CHAR8 Line[112];
-    AsciiSPrint(Line, sizeof(Line), "Menu handoff target=%u request=%u keys=%02x flags=%02x mode=%u\n",
-                Handoff.target, Handoff.request_target, Handoff.keys, Handoff.flags, Handoff.boot_mode);
-    MenuCheckpoint(Line);
-
-    if (!mHaveAndroid) {
-        DropAndroidEntries(Config);
-    }
-
+    BOOLEAN HasPrev = HasMacosFallbackBundle(Config);
     CONST CHAR8 **Ids = AllocateZeroPool(Config->EntryCount * sizeof(CHAR8 *));
     if (Ids == NULL) {
         return;
@@ -242,8 +309,9 @@ VOID ErhaiApplyStage0Handoff(UNIXNU_CONFIG *Config)
     for (UINTN i = 0; i < Config->EntryCount; ++i) {
         Ids[i] = Config->Entries[i].Id;
     }
-    struct boot_menu_decision Decision = boot_apply_handoff_policy(
-        Ids, (unsigned)Config->EntryCount, (unsigned)Config->DefaultIndex, (int)Config->Timeout, &Handoff);
+    struct boot_menu_decision Decision = boot_apply_handoff_policy_ex(
+        Ids, (unsigned)Config->EntryCount, (unsigned)Config->DefaultIndex,
+        (int)Config->Timeout, &Handoff, HasPrev ? 1 : 0);
     FreePool(Ids);
 
     Config->DefaultIndex = Decision.default_index;

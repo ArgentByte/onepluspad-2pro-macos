@@ -5,7 +5,9 @@
 // returns, so a boot manager started after it never finds a stale interface.
 //
 // The bundle comes from the SEC handoff when the boot image embeds one, or
-// else from the entry's volume, EFI/DARWIN/BOOT.BIN by default. The firmware's
+// else from the entry's volume: EFI/DARWIN/BOOT.BIN by default, falling back
+// to EFI/DARWIN/BOOT.PREV.BIN when BOOT.BIN failed twice in a row (tracked in
+// the retained-memory mailbox) or cannot be read/validated. The firmware's
 // UFS driver stops the controller at ExitBootServices.
 #include <PiDxe.h>
 #include <Library/BaseLib.h>
@@ -25,6 +27,8 @@
 #include "Handoff.h"
 
 #include "DarwinBundle.h"
+#include "../BootManager/ErhaiBootBoard.h"
+#include "../../../../package/UniXNUPkg/Library/UniXNULib/BootHandoff.h"
 
 extern EFI_GUID gSiliciumEntryArgHobGuid;
 VOID EFIAPI DarwinEnter(UINT64, UINT64, UINT64, UINT64, UINT64, UINT64);
@@ -126,27 +130,39 @@ DarwinLoaderBoot(
     const struct boot_bundle *allocated = NULL;
     UINTN allocatedPages = 0;
     DEVICE_IDENTITY identity;
-    identity.Present = FALSE;
+    EFI_STATUS status = EFI_SUCCESS;
+    BOOLEAN embedded = mHandoff->bundle != NULL &&
+        (Request->Volume == NULL || (Request->KernelPath != NULL && StrCmp(Request->KernelPath, L"\\ram:bundle") == 0));
+    BOOLEAN usedPrev = FALSE;
+    if (!embedded && ERHAI_MAILBOX_BASE != 0) {
+        struct stage0_record guard;
+        (VOID)stage0_guard_read((const volatile void *)(UINTN)ERHAI_MAILBOX_BASE, &guard);
+        usedPrev = boot_darwin_select_bundle(guard.attempts[STAGE0_ATTEMPT_BOOT_BIN]) == BOOT_DARWIN_USE_PREV;
+        if (usedPrev) {
+            checkpoint(box, "DarwinBoot BOOT.BIN failed twice; loading BOOT.PREV.BIN\n");
+        }
+    }
 
-    if (mHandoff->bundle != NULL &&
-        (Request->Volume == NULL || (Request->KernelPath != NULL && StrCmp(Request->KernelPath, L"\\ram:bundle") == 0))) {
+TryBundle:
+    identity.Present = FALSE;
+    if (embedded) {
         input = mHandoff->bundle;
     } else {
         EFI_STATUS loadStatus = DarwinReadBundle(
             box,
             Request->Volume,
-            Request->KernelPath,
+            usedPrev ? DARWIN_PREV_BUNDLE_PATH : Request->KernelPath,
             &allocated,
             &allocatedPages,
             &identity);
         if (EFI_ERROR(loadStatus)) {
             checkpoint(box, "ESP bundle unavailable\n");
-            return loadStatus;
+            status = loadStatus;
+            goto FailBeforeExit;
         }
         input = allocated;
     }
 
-    EFI_STATUS status = EFI_SUCCESS;
     KERNEL kernel;
     status = ParseKernel(input->data, input->kernel_bytes, &kernel);
     if (EFI_ERROR(status)) {
@@ -256,6 +272,14 @@ DarwinLoaderBoot(
         allocated = NULL;
     }
 
+    if (ERHAI_MAILBOX_BASE != 0) {
+        if (embedded) {
+            (VOID)stage0_guard_clear_launcher((volatile void *)(UINTN)ERHAI_MAILBOX_BASE);
+        } else {
+            (VOID)boot_darwin_record_attempt((volatile void *)(UINTN)ERHAI_MAILBOX_BASE, usedPrev ? 1 : 0);
+        }
+    }
+
     // XNU takes the watchdog over; the copies above took time since the last feed.
     checkpoint(box, EFI_ERROR(DarwinPingWatchdog()) ? "DarwinBoot final ping failed\n" : "DarwinBoot final ping\n");
 
@@ -278,6 +302,12 @@ DarwinLoaderBoot(
 FailBeforeExit:
     if (allocated != NULL) {
         FreePages((VOID *)allocated, allocatedPages);
+        allocated = NULL;
+    }
+    if (!embedded && !usedPrev) {
+        checkpoint(box, "DarwinBoot primary bundle failed; trying BOOT.PREV.BIN\n");
+        usedPrev = TRUE;
+        goto TryBundle;
     }
     return status;
 }

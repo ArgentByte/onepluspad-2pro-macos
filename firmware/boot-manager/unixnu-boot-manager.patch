@@ -1,8 +1,19 @@
 diff --git a/package/UniXNUPkg/Library/UniXNULib/Boot.c b/package/UniXNUPkg/Library/UniXNULib/Boot.c
-index 4b1e737..1320d78 100644
+index 4b1e737..6cce408 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
-@@ -28,6 +28,12 @@ RunAction (
+@@ -19,15 +19,23 @@ RunAction (
+   switch (Entry->Action) {
+     case UniXNUActionReset:
+       UniXNULog ("action: reset");
++      ErhaiMenuNoteHealthyExit ();
+       gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+       break;
+     case UniXNUActionShutdown:
+       UniXNULog ("action: shutdown");
++      ErhaiMenuNoteHealthyExit ();
+       gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+       break;
      case UniXNUActionExit:
        UniXNULog ("action: exit");
        return EFI_SUCCESS;
@@ -15,6 +26,18 @@ index 4b1e737..1320d78 100644
      default:
        break;
    }
+@@ -197,9 +205,11 @@ UniXNUBootEntry (
+   }
+ 
+   UniXNULog ("boot: starting %s", Entry->Path);
++  ErhaiBeforeStartEntry (Entry->Id);
+   ExitData     = NULL;
+   ExitDataSize = 0;
+   Status       = gBS->StartImage (Image, &ExitDataSize, &ExitData);
++  ErhaiAfterEntryReturned (Entry->Id);
+   UniXNULog ("boot: %s returned %r", Entry->Path, Status);
+   if (ExitData != NULL) {
+     FreePool (ExitData);
 diff --git a/package/UniXNUPkg/Library/UniXNULib/Config.c b/package/UniXNUPkg/Library/UniXNULib/Config.c
 index 59db487..a227951 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Config.c
@@ -127,7 +150,7 @@ index 59db487..a227951 100644
 +  ErhaiApplyStage0Handoff (Config);
  }
 diff --git a/package/UniXNUPkg/Library/UniXNULib/Internal.h b/package/UniXNUPkg/Library/UniXNULib/Internal.h
-index e3a1220..f00a363 100644
+index e3a1220..effae9a 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
 +++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
 @@ -203,7 +203,9 @@ typedef enum {
@@ -141,7 +164,7 @@ index e3a1220..f00a363 100644
  } UNIXNU_ACTION;
  
  typedef struct {
-@@ -314,6 +316,31 @@ UniXNUConfigLoad (
+@@ -314,6 +316,46 @@ UniXNUConfigLoad (
    OUT UNIXNU_CONFIG   *Config
    );
  
@@ -168,6 +191,21 @@ index e3a1220..f00a363 100644
 +BOOLEAN
 +ErhaiHasEmbeddedDarwinBundle (
 +  VOID
++  );
++
++VOID
++ErhaiMenuNoteHealthyExit (
++  VOID
++  );
++
++VOID
++ErhaiBeforeStartEntry (
++  IN CONST CHAR8  *EntryId OPTIONAL
++  );
++
++VOID
++ErhaiAfterEntryReturned (
++  IN CONST CHAR8  *EntryId OPTIONAL
 +  );
 +
  // ---------------------------------------------------------------------------

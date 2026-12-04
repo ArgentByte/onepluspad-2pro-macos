@@ -7,9 +7,12 @@
 // update keeps as UniXNU.prev.efi. A firmware built without the UFS driver,
 // for a temporary RAM boot, carries the boot manager in its own volume.
 //
-// If no copy starts, or every copy returns, the reasons stay on the screen and
-// in the console checkpoints while the watchdog is fed; the power key shuts
-// down and a volume key restarts.
+// Consecutive unconfirmed starts are counted in the retained-memory mailbox
+// (+0x80 guard record): if UniXNU.efi fails twice in a row (including hangs
+// caught by the Gunyah watchdog), the launcher falls back to UniXNU.prev.efi.
+// If no copy starts, the first failure waits 30 s and cold-resets; on the
+// second consecutive failure it stays on the prompt page feeding the watchdog
+// until a key is pressed (power shuts down, volume restarts).
 #include <Uefi.h>
 #include <Guid/Gpt.h>
 #include <Library/ArmSmcLib.h>
@@ -28,6 +31,13 @@
 
 #include "BoardPartition.h"
 #include "Checkpoint.h"
+#include "ErhaiBootBoard.h"
+
+#if defined(__has_include) && __has_include("BootHandoff.h")
+#  include "BootHandoff.h"
+#else
+#  include "../../../../package/UniXNUPkg/Library/UniXNULib/BootHandoff.h"
+#endif
 
 extern EFI_GUID gSiliciumEntryArgHobGuid;
 
@@ -46,13 +56,16 @@ STATIC CONST CHAR16 *CONST mEspPaths[] = {
 };
 
 // The Gunyah watchdog barks at 30 s and bites at 32 s (tools/boot-build-kc.py); the boot menu feeds it every 5 s.
+#define STOP_WAIT_100NS (30ULL * 10000000ULL)
+#define FEED_WAIT_100NS (5ULL * 10000000ULL)
 
-#define MAX_LINES   8
+#define MAX_LINES   10
 #define LINE_CHARS  96
 
 STATIC struct mailbox *mBox;
 STATIC CHAR8 mLines[MAX_LINES][LINE_CHARS];
 STATIC UINTN mLineCount;
+STATIC BOOLEAN mCountedThisBoot;
 
 STATIC VOID Log(CONST CHAR8 *Line)
 {
@@ -74,8 +87,16 @@ STATIC VOID Note(CONST CHAR8 *Format, ...)
     Log(Line);
 }
 
+STATIC VOID NoteLauncherAttemptOnce(VOID)
+{
+    if (!mCountedThisBoot && ERHAI_MAILBOX_BASE != 0) {
+        (VOID)stage0_guard_note_launcher((volatile void *)(UINTN)ERHAI_MAILBOX_BASE);
+        mCountedThisBoot = TRUE;
+    }
+}
+
 // Returns only if the image could not be started or returned.
-STATIC VOID Launch(EFI_HANDLE Self, CONST CHAR16 *Name, EFI_DEVICE_PATH_PROTOCOL *Path, VOID *Buffer, UINTN Size)
+STATIC VOID Launch(EFI_HANDLE Self, CONST CHAR16 *Name, EFI_DEVICE_PATH_PROTOCOL *Path, VOID *Buffer, UINTN Size, BOOLEAN CountAttempt)
 {
     EFI_HANDLE Image = NULL;
     EFI_STATUS Status = gBS->LoadImage(FALSE, Self, Path, Buffer, Size, &Image);
@@ -86,6 +107,9 @@ STATIC VOID Launch(EFI_HANDLE Self, CONST CHAR16 *Name, EFI_DEVICE_PATH_PROTOCOL
         }
         Note("%s: not loaded (%r)", Name, Status);
         return;
+    }
+    if (CountAttempt) {
+        NoteLauncherAttemptOnce();
     }
     CHAR8 Line[LINE_CHARS];
     AsciiSPrint(Line, sizeof(Line), "%s: starting", Name);
@@ -172,27 +196,50 @@ STATIC VOID FeedWatchdog(VOID)
     ArmCallSmc(&Args);
 }
 
-// The failure page waits one Gunyah watchdog window (it bites 32 s after the last ping, Linux drivers/watchdog/gunyah_wdt.c)
-// for a key, then restarts: an unattended tablet does not stay here, and stage 0's guard decides what a repeated failure boots.
-#define STOP_WAIT_100NS (30ULL * 10000000ULL)
+STATIC VOID ClearLauncherGuardForManualRetry(VOID)
+{
+    if (ERHAI_MAILBOX_BASE != 0) {
+        (VOID)stage0_guard_clear_launcher((volatile void *)(UINTN)ERHAI_MAILBOX_BASE);
+    }
+}
 
-STATIC VOID Stop(VOID)
+STATIC VOID Stop(BOOLEAN HoldOnPage)
 {
     Note("The boot manager did not start.");
-    Note("Power key: shut down. Volume key or 30 s: restart.");
+    if (HoldOnPage) {
+        Note("Failed twice in a row; automatic restart paused.");
+        Note("Power key: shut down. Volume key: restart.");
+    } else {
+        Note("Power key: shut down. Volume key or 30 s: restart.");
+    }
     DrawLines();
     FeedWatchdog();
+
     EFI_EVENT Events[2];
+    EFI_TIMER_DELAY DelayType = HoldOnPage ? TimerPeriodic : TimerRelative;
+    UINT64 Period = HoldOnPage ? FEED_WAIT_100NS : STOP_WAIT_100NS;
     if (EFI_ERROR(gBS->CreateEvent(EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Events[0])) ||
-        EFI_ERROR(gBS->SetTimer(Events[0], TimerRelative, STOP_WAIT_100NS))) {
-        CpuDeadLoop();  // no timer: the watchdog's bite is the restart
+        EFI_ERROR(gBS->SetTimer(Events[0], DelayType, Period))) {
+        while (HoldOnPage) {
+            FeedWatchdog();
+            gBS->Stall(5000000);
+        }
+        CpuDeadLoop();  // no timer: the watchdog's bite is the first restart
     }
+
     UINTN Count = 1;
     if (gST->ConIn != NULL) {
         Events[Count++] = gST->ConIn->WaitForKey;
     }
     UINTN Index;
-    while (!EFI_ERROR(gBS->WaitForEvent(Count, Events, &Index)) && Index == 1) {
+    while (!EFI_ERROR(gBS->WaitForEvent(Count, Events, &Index))) {
+        if (Index == 0) {
+            if (HoldOnPage) {
+                FeedWatchdog();
+                continue;
+            }
+            break;
+        }
         EFI_INPUT_KEY Key;
         if (EFI_ERROR(gST->ConIn->ReadKeyStroke(gST->ConIn, &Key))) {
             continue;
@@ -201,6 +248,9 @@ STATIC VOID Stop(VOID)
             gRT->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
         }
         if (Key.ScanCode == SCAN_UP || Key.ScanCode == SCAN_DOWN) {
+            if (HoldOnPage) {
+                ClearLauncherGuardForManualRetry();
+            }
             break;
         }
     }
@@ -209,31 +259,45 @@ STATIC VOID Stop(VOID)
 
 EFI_STATUS EFIAPI UniXNULaunchEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
+    (VOID)SystemTable;
     VOID *Hob = GetFirstGuidHob(&gSiliciumEntryArgHobGuid);
     if (Hob != NULL && GET_GUID_HOB_DATA_SIZE(Hob) >= sizeof(UINT64)) {
         mBox = (VOID *)(UINTN)*(UINT64 *)GET_GUID_HOB_DATA(Hob);
     }
 
+    struct stage0_record Guard;
+    stage0_record_zero(&Guard);
+    if (ERHAI_MAILBOX_BASE != 0) {
+        (VOID)stage0_guard_read((const volatile void *)(UINTN)ERHAI_MAILBOX_BASE, &Guard);
+    }
+    struct boot_launcher_plan Plan = boot_launcher_plan_for(Guard.target);
+
     EFI_HANDLE Esp = FindEsp();
     for (UINTN i = 0; Esp != NULL && i < ARRAY_SIZE(mEspPaths); ++i) {
+        BOOLEAN Allowed = (i == 0) ? (Plan.try_primary != 0) : (Plan.try_prev != 0);
+        if (!Allowed) {
+            Note("%s: skipped after repeated failures", mEspPaths[i]);
+            continue;
+        }
         EFI_DEVICE_PATH_PROTOCOL *Path = FileDevicePath(Esp, mEspPaths[i]);
         if (Path == NULL) {
             Note("%s: no memory for its path", mEspPaths[i]);
             continue;
         }
-        Launch(ImageHandle, mEspPaths[i], Path, NULL, 0);
+        Launch(ImageHandle, mEspPaths[i], Path, NULL, 0, TRUE);
         FreePool(Path);
     }
 
     VOID *Buffer;
     UINTN Size;
     if (!EFI_ERROR(GetSectionFromAnyFv(&mEmbeddedManager, EFI_SECTION_PE32, 0, &Buffer, &Size))) {
-        Launch(ImageHandle, L"Built-in UniXNU.efi", NULL, Buffer, Size);
+        Launch(ImageHandle, L"Built-in UniXNU.efi", NULL, Buffer, Size, FALSE);
         FreePool(Buffer);
     } else if (Esp == NULL) {
         Note("No %s partition with the EFI system type", UFS_ESP_NAME);
     }
 
-    Stop();
+    NoteLauncherAttemptOnce();
+    Stop(Plan.hold_on_failure != 0);
     return EFI_DEVICE_ERROR;
 }
