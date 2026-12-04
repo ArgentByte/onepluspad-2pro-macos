@@ -43,7 +43,8 @@ else
   install -D -m 0755 ../compose-coexist "$kit_dir/compose-coexist"
   install -D -m 0644 ../../../tools/build-support/avbtool.py "$kit_dir/avbtool.py"
   install -D -m 0644 ../../../tools/build-support/avbtool.py.license "$kit_dir/avbtool.py.license"
-  install -D -m 0644 "$entry" "$kit_dir/macos-entry.bin"
+  # Installing again with the installed entry file keeps it.
+  [ "$entry" -ef "$kit_dir/macos-entry.bin" ] || install -D -m 0644 "$entry" "$kit_dir/macos-entry.bin"
   mkdir -p "$(dirname -- "$hook")"
   ln -sfn "$kit/compose-coexist" "$hook"
 fi
