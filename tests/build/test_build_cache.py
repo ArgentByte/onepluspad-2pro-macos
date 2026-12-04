@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Host tests for pinned input verification, toolchain checks and build caching."""
+"""Host tests for the shared product cache, scoped board keys, userland stamps and root.sparse reuse."""
+import fcntl
 import hashlib
 import io
+import json
+import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tools/installer'))
+sys.path.insert(0, str(REPO / 'tools/build-support'))
+sys.path.insert(0, str(REPO / 'image'))
+import product_cache
+import root_inputs
+import sparse
 
 
 def cloned_repo(base, copy_dirs):
@@ -33,11 +45,269 @@ def cloned_repo(base, copy_dirs):
     return dest
 
 
-class InputVerificationTest(unittest.TestCase):
+class ProductCacheTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+
+    def test_resolve_is_always_inputs_products(self):
+        inputs = self.root / 'inputs'
+        inputs.mkdir()
+        self.assertEqual(product_cache.resolve(inputs), (inputs / 'products').resolve())
+
+    def test_store_restore_isolation_hardlinks_and_corruption_eviction(self):
+        cache = self.root / 'cache'
+        src = self.root / 'src'
+        (src / 'tree/sub').mkdir(parents=True)
+        (src / 'tree/sub/tool').write_bytes(b'binary')
+        (src / 'tree/sub/tool').chmod(0o755)
+        (src / 'tree/link').symlink_to('sub/tool')
+        (src / 'tree/dirlink').symlink_to('sub')
+        (src / 'tree/dangling').symlink_to('does/not/exist')
+        big = src / 'big.img'
+        with big.open('wb') as stream:
+            stream.write(b'head')
+            stream.seek(8 * 1024 * 1024)
+            stream.write(b'tail')
+        items = [('tree', src / 'tree'), ('big.img', big)]
+        key = 'a' * 64
+        self.assertTrue(product_cache.store_tree(
+            cache, 'sample', key, items, metadata={'tag': 1},
+            hardlink_items=('big.img',), sparse_items=('big.img',), private=True,
+        ))
+        # Second store for the same key is a no-op.
+        self.assertTrue(product_cache.store_tree(
+            cache, 'sample', key, items, metadata={'tag': 2}, hardlink_items=('big.img',), private=True,
+        ))
+        # Hardlinked cached artifact is read-only.
+        self.assertEqual(big.stat().st_mode & 0o777, 0o400)
+        with self.assertRaises(PermissionError):
+            big.open('r+b')
+
+        dst = self.root / 'dst'
+        meta = product_cache.restore_tree(
+            cache, 'sample', key, [('tree', dst / 'tree'), ('big.img', dst / 'big.img')],
+            hardlink_items=('big.img',), sparse_items=('big.img',), private=True,
+        )
+        self.assertEqual(meta, {'tag': 1})
+        self.assertEqual((dst / 'big.img').stat().st_ino, big.stat().st_ino)
+        self.assertEqual(os.readlink(dst / 'tree/link'), 'sub/tool')
+        self.assertEqual(os.readlink(dst / 'tree/dirlink'), 'sub')
+        self.assertEqual(os.readlink(dst / 'tree/dangling'), 'does/not/exist')
+        self.assertTrue((dst / 'tree/sub/tool').stat().st_mode & 0o100)
+        # Copied files are independent and writable: mutating the restored copy must not affect the cache.
+        self.assertNotEqual((dst / 'tree/sub/tool').stat().st_ino, (cache / 'sample' / key / 'tree/sub/tool').stat().st_ino)
+        (dst / 'tree/sub/tool').write_bytes(b'mutated')
+        self.assertEqual((cache / 'sample' / key / 'tree/sub/tool').read_bytes(), b'binary')
+
+        # Corrupt entry (missing payload file with .complete still present): restore misses AND deletes it,
+        # allowing a subsequent store_tree to republish cleanly instead of staying a miss forever.
+        entry = cache / 'sample' / key
+        (entry / 'tree/sub/tool').unlink()
+        self.assertIsNone(product_cache.restore_tree(cache, 'sample', key, [('tree', dst / 't2'), ('big.img', dst / 'b2')]))
+        self.assertFalse(entry.exists())
+        self.assertTrue(product_cache.store_tree(cache, 'sample', key, items, metadata={'tag': 3}, private=True))
+        self.assertEqual(product_cache.restore_tree(cache, 'sample', key, [('big.img', dst / 'b3')], private=True), {'tag': 3})
+
+        # Existing entry without .complete must not make a later store_tree raise; it is replaced cleanly.
+        (entry / '.complete').unlink()
+        self.assertTrue(product_cache.store_tree(cache, 'sample', key, items, metadata={'tag': 4}, private=True))
+        self.assertEqual(product_cache.restore_tree(cache, 'sample', key, [('big.img', dst / 'b4')], private=True), {'tag': 4})
+
+    def test_store_tree_is_best_effort_on_oserror(self):
+        cache = self.root / 'ro-cache'
+        cache.mkdir()
+        src = self.root / 'file.bin'
+        src.write_bytes(b'payload')
+        key = 'b' * 64
+        # Unwritable cache root: returns False, does not raise.
+        cache.chmod(0o500)
+        self.addCleanup(lambda: cache.chmod(0o700))
+        self.assertFalse(product_cache.store_tree(cache, 'sample', key, [('file.bin', src)]))
+        # Simulated ENOSPC during copy: returns False and leaves no .tmp-* behind.
+        cache.chmod(0o700)
+        with patch.object(product_cache.shutil, 'copyfile', side_effect=OSError(28, 'No space left on device')):
+            self.assertFalse(product_cache.store_tree(cache, 'sample', key, [('file.bin', src)]))
+        self.assertFalse(list((cache / 'sample').glob('.tmp-*')))
+
+    def test_prune_keeps_newest_two_per_category_and_cleans_stale_tmp(self):
+        cache = self.root / 'cache'
+        src = self.root / 'item.bin'
+        src.write_bytes(b'x')
+
+        def put(cat, k, mtime):
+            self.assertTrue(product_cache.store_tree(cache, cat, k, [('item.bin', src)]))
+            os.utime(cache / cat / k / '.complete', (mtime, mtime))
+
+        k1, k2, k3 = '1' * 64, '2' * 64, '3' * 64
+        # Flat category: k1 oldest, k2 middle, k3 newest -> touching k1 via restore_tree makes k1 newest!
+        put('root', k1, 1000)
+        put('root', k2, 2000)
+        put('root', k3, 3000)
+        self.assertIsNotNone(product_cache.restore_tree(cache, 'root', k1, [('item.bin', self.root / 'hit.bin')]))
+        # Nested categories under drivers/ must be pruned per leaf category, never deleting sibling driver categories.
+        put('drivers/gpu', k1, 1000)
+        put('drivers/gpu', k2, 2000)
+        put('drivers/gpu', k3, 3000)
+        put('drivers/thermal', k1, 1000)
+        put('drivers/thermal', k2, 2000)
+        put('drivers/thermal', k3, 3000)
+        # Incomplete entry (no .complete) and dead .tmp-* dir should be removed; flock-held .tmp-* must survive.
+        incomplete = cache / 'root' / ('4' * 64)
+        incomplete.mkdir(parents=True)
+        dead_tmp = cache / 'root' / '.tmp-dead-1234'
+        dead_tmp.mkdir(parents=True)
+        live_tmp = cache / 'root' / '.tmp-live-5678'
+        live_tmp.mkdir(parents=True)
+        fd = os.open(live_tmp, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        product_cache.prune(cache, keep=2)
+
+        # In root: k1 (touched by hit) and k3 (newest) survive; k2, incomplete, and dead_tmp are gone; live_tmp stays.
+        self.assertTrue((cache / 'root' / k1).is_dir())
+        self.assertTrue((cache / 'root' / k3).is_dir())
+        self.assertFalse((cache / 'root' / k2).exists())
+        self.assertFalse(incomplete.exists())
+        self.assertFalse(dead_tmp.exists())
+        self.assertTrue(live_tmp.is_dir())
+        # Both nested driver categories kept their own 2 newest entries.
+        self.assertEqual(sorted(p.name for p in (cache / 'drivers/gpu').iterdir()), [k2, k3])
+        self.assertEqual(sorted(p.name for p in (cache / 'drivers/thermal').iterdir()), [k2, k3])
+
+
+class RootSparseReuseTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.pack = runpy.run_path(str(REPO / 'tools/installer-pack'))
+
+    def test_single_pass_sparse_digest_matches_file_digest(self):
+        raw = self.root / 'root.img'
+        with raw.open('wb') as stream:
+            stream.write(b'\xaa' * 4096 + bytes(4 * 1024 * 1024 - 4096))  # non-zero 4 MiB chunk
+            stream.write(bytes(4 * 1024 * 1024))                         # all-zero 4 MiB FILL chunk
+            stream.write(b'\x55' * 8192)                                 # partial tail chunk
+        out1 = self.root / 'a.sparse'
+        out2 = self.root / 'b.sparse'
+        root_sha_1 = sparse.encode(raw, out1)
+        root_sha_2, sparse_sha_2 = sparse.encode(raw, out2, return_sparse_sha256=True)
+        self.assertEqual(root_sha_1, root_sha_2)
+        self.assertEqual(out1.read_bytes(), out2.read_bytes())
+        self.assertEqual(sparse_sha_2, hashlib.sha256(out2.read_bytes()).hexdigest())
+        self.assertEqual(sparse.logical_size(out2), raw.stat().st_size)
+
+    def test_root_sparse_reused_by_content_verifies_digest_and_evicts_corrupt(self):
+        cache = self.root / 'products'
+        vol = self.root / 'volumes'
+        vol.mkdir()
+        raw = vol / 'root.img'
+        raw.write_bytes(b'\x11' * 4096 + bytes(4096))
+        root_sha = hashlib.sha256(raw.read_bytes()).hexdigest()
+        stamp = vol / 'root-inputs.json'
+        stamp.write_text(json.dumps({'root_inputs_sha256': '1' * 64, 'root_sha256': root_sha}) + '\n')
+
+        first = self.root / 'bundle1/root.sparse'
+        first.parent.mkdir()
+        self.assertIsNone(self.pack['reuse_root_sparse'](cache, raw, stamp, first))
+        enc_root_sha, enc_sparse_sha = sparse.encode(raw, first, return_sparse_sha256=True)
+        self.assertEqual(enc_root_sha, root_sha)
+        self.pack['store_root_sparse'](cache, raw, first, enc_root_sha, enc_sparse_sha)
+        # No .verified sidecar is written beside root.img.
+        self.assertFalse(raw.with_name('root.img.verified').exists())
+
+        second = self.root / 'bundle2/root.sparse'
+        second.parent.mkdir()
+        reused = self.pack['reuse_root_sparse'](cache, raw, stamp, second)
+        self.assertEqual(reused, (root_sha, enc_sparse_sha))
+        self.assertEqual(second.stat().st_ino, first.stat().st_ino)
+        self.assertEqual(hashlib.sha256(second.read_bytes()).hexdigest(), enc_sparse_sha)
+
+        # Replacing root.img content is ALWAYS caught even if root-inputs.json still claims the old digest.
+        raw.write_bytes(b'\x22' * 4096 + bytes(4096))
+        new_sha = hashlib.sha256(raw.read_bytes()).hexdigest()
+        third = self.root / 'bundle3/root.sparse'
+        third.parent.mkdir()
+        self.assertIsNone(self.pack['reuse_root_sparse'](cache, raw, stamp, third))
+        # Updated root-inputs.json for new content -> miss (new content key not cached yet).
+        stamp.write_text(json.dumps({'root_inputs_sha256': '2' * 64, 'root_sha256': new_sha}) + '\n')
+        self.assertIsNone(self.pack['reuse_root_sparse'](cache, raw, stamp, third))
+
+
+class ScopedKeysAndInputVerificationTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_board_toml_scoping_for_turnip_torch_dp_camera_touch(self):
+        repo = cloned_repo(self.root, ['boards', 'tools'])
+        board_path = repo / 'boards/erhai/board.toml'
+        original = board_path.read_text()
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+
+        def snap():
+            return {
+                'turnip': build_mod['graphics_versions']()['turnip'],
+                'metal': build_mod['graphics_versions']()['metal'],
+                'graphics': build_mod['graphics_versions']()['graphics'],
+                'torch': build_mod['extra_version']('torch'),
+                'dp': build_mod['extra_version']('dp'),
+                'camera': build_mod['extra_version']('camera'),
+                'thermal': build_mod['thermal_version'](),
+                'backlight': build_mod['backlight_version'](),
+                'touch': build_mod['touch_version'](),
+            }
+
+        base = snap()
+
+        # 1. Changing [thermal] affects only thermal, not turnip/torch/dp/camera/touch.
+        board_path.write_text(original.replace('settle_us = 200', 'settle_us = 250'))
+        s = snap()
+        self.assertNotEqual(s['thermal'], base['thermal'])
+        for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'camera', 'backlight', 'touch'):
+            self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [thermal] edit')
+
+        # 2. Changing [display.backlight] affects backlight, NOT turnip or touch.
+        board_path.write_text(original.replace('default_level = 913', 'default_level = 900'))
+        s = snap()
+        self.assertNotEqual(s['backlight'], base['backlight'])
+        for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'camera', 'touch'):
+            self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.backlight] edit')
+
+        # 3. Changing [display.panel] active affects turnip, graphics and touch, not metal/torch/dp/camera.
+        board_path.write_text(original.replace('active = [3392, 2400]', 'active = [3200, 2000]'))
+        s = snap()
+        self.assertNotEqual(s['turnip'], base['turnip'])
+        self.assertNotEqual(s['graphics'], base['graphics'])
+        self.assertNotEqual(s['touch'], base['touch'])
+        for k in ('metal', 'torch', 'dp', 'camera'):
+            self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.panel] active edit')
+
+        # 4. Changing [camera] affects camera only, not turnip/torch/dp/touch.
+        board_path.write_text(original.replace('rear_link_hz = 600000000', 'rear_link_hz = 500000000'))
+        s = snap()
+        self.assertNotEqual(s['camera'], base['camera'])
+        for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'thermal', 'touch'):
+            self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [camera] edit')
+
+    def test_root_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
+        repo = cloned_repo(self.root, ['image', 'tools', 'pins'])
+        vol_mod = runpy.run_path(str(repo / 'tools/build-support/volumes.py'))
+        tools = tomllib.loads((repo / 'pins/image-tools.lock.toml').read_text())
+        with patch.object(root_inputs, 'REPO', repo):
+            id0 = root_inputs.identity('s' * 64)
+            key0 = vol_mod['root_cache_key'](id0, tools)
+            bv = repo / 'image/build_volumes.py'
+            bv.write_text(bv.read_text().replace('default_mib = 16384', 'default_mib = 17408'))
+            id1 = root_inputs.identity('s' * 64)
+            key1 = vol_mod['root_cache_key'](id1, tools)
+        # root_identity stays untouched (upgrade compatibility), while root_cache_key changes!
+        self.assertEqual(id0, id1)
+        self.assertNotEqual(key0, key1)
 
     def test_kernel_toolchain_change_disallows_incremental_build(self):
         repo = cloned_repo(self.root, ['tools', 'pins', 'kernel'])
@@ -76,6 +346,7 @@ class InputVerificationTest(unittest.TestCase):
         }
         staged_sdk = build_mod['ensure_mac_sdk'](out, inputs)
         self.assertEqual((staged_sdk / 'marker.txt').read_text(), 'v1')
+        # Now update SDK in inputs and bump pin: ensure_mac_sdk must replace the staged SDK.
         (sdk_in / 'SDKSettings.json').write_bytes(b'v2')
         (sdk_in / 'marker.txt').write_text('v2')
         build_mod['PIN']['mac_sdk']['settings_sha256'] = hashlib.sha256(b'v2').hexdigest()
@@ -115,6 +386,110 @@ class InputVerificationTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             build_mod['ensure_native_checkout'](out, self.root / 'inputs')
         self.assertIn('expected', str(ctx.exception))
+
+    def test_drivers_py_drops_removed_legacy_cli_and_groups(self):
+        source = (REPO / 'tools/build-support/drivers.py').read_text()
+        for removed in ('--gpu-only', '--storage-only', '--sdk-headers-only', '--persistent-data',
+                        'def main(', "'sdk-headers'", "'display-abi'"):
+            self.assertNotIn(removed, source, f'drivers.py still contains removed code {removed!r}')
+
+    def test_usb_key_tracks_new_patches_and_host_patches(self):
+        repo = cloned_repo(self.root, ['tools', 'drivers'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        u0 = build_mod['usb_version']()
+        for rel in (
+            'drivers/soc/usb/patches/usb-acm-rx.patch',
+            'drivers/soc/usb/patches/usb-smmu-dram.patch',
+            'drivers/soc/usb/host/handoff-cancel.patch',
+        ):
+            p = repo / rel
+            orig = p.read_text()
+            p.write_text(orig + '\n')
+            self.assertNotEqual(build_mod['usb_version'](), u0, f'{rel} did not invalidate usb_version()')
+            p.write_text(orig)
+        self.assertEqual(build_mod['usb_version'](), u0)
+
+    def test_touch_key_tracks_board_header_script(self):
+        repo = cloned_repo(self.root, ['tools', 'drivers'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        t0 = build_mod['touch_version']()
+        p = repo / 'drivers/board/erhai/touch/board-header.py'
+        p.write_text(p.read_text() + '\n# touch test\n')
+        self.assertNotEqual(build_mod['touch_version'](), t0)
+
+    def test_sensors_key_tracks_patches(self):
+        repo = cloned_repo(self.root, ['tools', 'drivers'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        s0 = build_mod['sensors_version']()
+        p = repo / 'drivers/soc/sensors/erhai-sensors.patch'
+        p.write_text(p.read_text() + '\n')
+        self.assertNotEqual(build_mod['sensors_version'](), s0)
+
+    def test_smmu_header_invalidates_driver_keys(self):
+        repo = cloned_repo(self.root, ['tools', 'drivers'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        u0 = build_mod['usb_version']()
+        st0 = build_mod['storage_version']()
+        p = repo / 'drivers/common/smmu/DramStage1.h'
+        p.write_text(p.read_text() + '\n// smmu test\n')
+        self.assertNotEqual(build_mod['usb_version'](), u0)
+        self.assertNotEqual(build_mod['storage_version'](), st0)
+
+    def test_userland_keys_track_their_inputs(self):
+        repo = cloned_repo(self.root, ['boards', 'tools', 'userland', 'drivers', 'VERSION'])
+        util = runpy.run_path(str(repo / 'tools/build-support/utilities.py'))
+        wifi = runpy.run_path(str(repo / 'tools/build-support/wifi.py'))
+        rot = runpy.run_path(str(repo / 'tools/build-support/rotate.py'))
+        bt = runpy.run_path(str(repo / 'tools/build-support/bluetooth.py'))
+
+        u0 = util['version']()
+        w0 = wifi['artifacts_version']()
+        r0 = rot['version']()
+        b0 = bt['_runtime_version']()
+        self.assertEqual(len(u0), 64)
+        self.assertEqual(len(w0), 64)
+        self.assertEqual(len(r0), 64)
+        self.assertEqual(len(b0), 64)
+        self.assertIn('usr/local/libexec/erhai-osk', util['REQUIRED'])
+        self.assertIn('Library/LaunchAgents/org.erhai.osk.plist', util['REQUIRED'])
+
+        # Utilities track userland sources (including usb-shell patch and osk), camera ABI headers, and VERSION.
+        for rel in (
+            'userland/torch/piano-torch.c',
+            'userland/usb-shell/nonblocking-relay.patch',
+            'userland/osk/erhai-osk.m',
+            'drivers/soc/camera/PianoCameraABI.h',
+        ):
+            p = repo / rel
+            orig = p.read_text()
+            p.write_text(orig + '\n')
+            self.assertNotEqual(util['version'](), u0, f'{rel} did not invalidate utilities.version()')
+            p.write_text(orig)
+        self.assertEqual(util['version'](), u0)
+
+        # Wi-Fi userland tracks wifi-services and [wifi.firmware], ignores unrelated [thermal].
+        board_path = repo / 'boards/erhai/board.toml'
+        orig_board = board_path.read_text()
+        board_path.write_text(orig_board.replace('settle_us = 200', 'settle_us = 250'))
+        self.assertEqual(wifi['artifacts_version'](), w0)
+        board_path.write_text(orig_board)
+        (repo / 'userland/wifi-services/firmware.c').write_text(
+            (repo / 'userland/wifi-services/firmware.c').read_text() + '\n/* test */\n')
+        self.assertNotEqual(wifi['artifacts_version'](), w0)
+
+        # Rotate tracks erhai-rotated.patch.
+        patch_file = repo / 'drivers/soc/sensors/erhai-rotated.patch'
+        patch_file.write_text(patch_file.read_text() + '\n')
+        self.assertNotEqual(rot['version'](), r0)
+
+    def test_project_identity_version_is_date_stable(self):
+        identity = runpy.run_path(str(REPO / 'tools/project_identity.py'))
+        d1 = self.root / 'id1'
+        d2 = self.root / 'id2'
+        v1 = (identity['stage'](d1) / 'VERSION').read_text()
+        v2 = (identity['stage'](d2) / 'VERSION').read_text()
+        self.assertEqual(v1, v2)
+        self.assertRegex(v1, r'built=\d{4}-\d{2}-\d{2}\n$')
 
 
 if __name__ == '__main__':

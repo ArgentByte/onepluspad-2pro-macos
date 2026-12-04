@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build and stage the native automatic display rotation LaunchAgent."""
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -20,6 +22,30 @@ JOB = 'com.unixnu.piano-rotated.plist'
 def install_entries(directory):
     return [(directory / 'usr/local/libexec' / NAME, 0o755),
             (directory / 'Library/LaunchAgents' / JOB, 0o644)]
+
+
+def version():
+    """Content key covering every source, patch, pin and tool that builds piano-rotated."""
+    pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
+    meta = {
+        'builder': pin['builder'],
+        'container': pin['container'],
+        'mac_sdk': pin['mac_sdk'],
+        'signer': pin['signer'],
+        'cltools': pin['cltools'],
+        'darling': pin['darling'],
+    }
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    paths = [
+        PROJECT / 'pins/sensors.lock.toml',
+        PROJECT / 'tools/build-support/rotate.py',
+        PROJECT / 'tools/build-support/darwin-ld',
+        PROJECT / 'tools/build-support/darling.py',
+        PROJECT / 'drivers/soc/sensors/erhai-rotated.patch',
+    ]
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    pc['hash_paths'](state, PROJECT, paths)
+    return state.hexdigest()
 
 
 def _container_compile():
@@ -50,6 +76,19 @@ def artifacts(output, inputs, build):
     work = output / 'rotate'
     work.mkdir(exist_ok=True)
     root = work / 'install'
+    stamp = work / '.rotate-version'
+    key = version()
+    if (stamp.is_file() and stamp.read_text() == key and (work / 'install.tar').is_file()
+            and all(p.is_file() for p, _ in install_entries(root))):
+        return root
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    cache_root = pc['resolve'](inputs)
+    if pc['restore_tree'](cache_root, 'rotate', key,
+                          [('install', root), ('install.tar', work / 'install.tar')]) is not None:
+        if all(p.is_file() for p, _ in install_entries(root)):
+            stamp.write_text(key)
+            return root
+        pc['evict'](cache_root, 'rotate', key)
     build['ensure_rcodesign'](output, inputs)
     shutil.rmtree(work / 'package', ignore_errors=True)
     shutil.rmtree(root, ignore_errors=True)
@@ -75,6 +114,8 @@ def artifacts(output, inputs, build):
             with path.open('rb') as stream:
                 tar.addfile(info, stream)
     temp.replace(work / 'install.tar')
+    stamp.write_text(key)
+    pc['store_tree'](cache_root, 'rotate', key, [('install', root), ('install.tar', work / 'install.tar')])
     return root
 
 

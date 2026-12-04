@@ -21,6 +21,10 @@ REPO = Path(__file__).resolve().parents[1]
 PIN = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
 
 
+def product_cache_tools():
+    return runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
+
+
 def ensure_native_checkout(output, inputs):
     target = output / 'driver-inputs/native'
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -28,49 +32,6 @@ def ensure_native_checkout(output, inputs):
     native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
     checkout('native', native, inputs, target)
     return target
-
-
-def ensure_mac_sdk(output, inputs):
-    pin = PIN['mac_sdk']
-    target = output / 'driver-inputs' / pin['directory']
-    settings = target / 'SDKSettings.json'
-    if settings.is_file() and digest(settings) == pin['settings_sha256']:
-        return target
-    source = inputs / pin['directory']
-    if not (source / 'SDKSettings.json').is_file() or digest(source / 'SDKSettings.json') != pin['settings_sha256']:
-        sys.exit(f'Copy {pin["directory"]} from Xcode to {source}')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.sdk-') as tmp:
-        staged = Path(tmp) / target.name
-        shutil.copytree(source, staged, symlinks=True)
-        if target.is_symlink() or target.is_file():
-            target.unlink()
-        elif target.is_dir():
-            shutil.rmtree(target)
-        staged.rename(target)
-    return target
-
-
-def ensure_rcodesign(output, inputs):
-    directory = output / 'graphics-tools'
-    directory.mkdir(exist_ok=True)
-    signer = PIN['signer']
-    tool = directory / 'rcodesign'
-    stamp = directory / '.rcodesign.sha256'
-    if tool.is_file() and stamp.is_file() and stamp.read_text() == signer['sha256']:
-        return tool
-    archive = directory / signer['filename']
-    stage_file(signer, inputs, archive)
-    with tempfile.TemporaryDirectory(dir=directory, prefix='.rcodesign-') as tmp:
-        staged = Path(tmp) / 'rcodesign'
-        with tarfile.open(archive) as tar:
-            member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
-            with tar.extractfile(member) as src, staged.open('wb') as dst:
-                shutil.copyfileobj(src, dst)
-        staged.chmod(0o755)
-        staged.replace(tool)
-    stamp.write_text(signer['sha256'])
-    return tool
 
 
 def run(*args, **kwargs):
@@ -166,12 +127,53 @@ def in_container(output, image, script, *args):
         '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}', image, 'python3', str(Path('/project/tools/build-support') / script), *args)
 
 
-def drivers(output, inputs):
-    # The utilities, Bluetooth and rotation builds check out driver-inputs/native first when they run before this.
+def display_abi_version():
+    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
+    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
+    apple = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
+    members = []
+    for key in ('display_reference', 'desktop_collection'):
+        pin = PIN[key]
+        member = next(m for m in apple['member'] if m['file'] == pin['member'] and m['source'] == pin['build'])
+        members.append((key, pin['build'], pin['member'], pin['sha256'], member['sha256']))
+    meta = {
+        'container': PIN['container'],
+        'builder': PIN['builder'],
+        'native': native,
+        'members': members,
+    }
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    state.update((REPO / 'tools/build-support/drivers.py').read_bytes())
+    return state.hexdigest()
+
+
+def ensure_display_abi(output, inputs, *, need_header=True):
     directory = output / 'driver-inputs'
     directory.mkdir(exist_ok=True)
+    base_bin = directory / 'desktop_collection.bin'
+    ref_bin = directory / 'display_reference.bin'
+    header = output / 'native-kexts/include/IOMobileFramebufferABI.h'
+    stamp = directory / '.display-abi.sha256'
+    key = display_abi_version()
+    ready = (stamp.is_file() and stamp.read_text() == key and base_bin.is_file()
+             and ref_bin.is_file() and (not need_header or header.is_file()))
+    if ready:
+        return
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    mapping = [
+        ('desktop_collection.bin', base_bin),
+        ('display_reference.bin', ref_bin),
+        ('IOMobileFramebufferABI.h', header),
+    ]
+    if pc['restore_tree'](cache_root, 'display-abi', key, mapping,
+                          hardlink_items=('desktop_collection.bin', 'display_reference.bin'),
+                          private=True) is not None:
+        stamp.write_text(key)
+        return
     ensure_mac_sdk(output, inputs)
     ensure_native_checkout(output, inputs)
+    checkout('builder', PIN['builder'], inputs, output / 'builder')
     sources = json.loads((output / 'builder/configs/sources.lock.json').read_text())
     checkout('lzfse', sources['sources']['lzfse'], inputs, directory / 'lzfse')
     apple = tomllib.loads((REPO / 'pins/apple.lock.toml').read_text())
@@ -182,37 +184,94 @@ def drivers(output, inputs):
         target = directory / 'apple' / relative
         if local.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(local, target)
+            if not (target.is_file() and digest(target) == member['sha256']):
+                shutil.copyfile(local, target)
         else:
             run(sys.executable, REPO / 'tools/fetch-inputs.py', 'fetch', '--cache', directory / 'apple',
                 '--source', member['source'], '--only', member['file'])
         if digest(target) != member['sha256']:
             sys.exit(f'Wrong {member["file"]} digest. Supply the pinned input at {local}')
-    in_container(output, PIN['container']['image'], 'drivers.py')
+    in_container(output, PIN['container']['image'], 'drivers.py', '--prepare-only')
+    stamp.write_text(key)
+    pc['store_tree'](cache_root, 'display-abi', key, mapping,
+                     hardlink_items=('desktop_collection.bin', 'display_reference.bin'),
+                     private=True)
 
+
+def ensure_mac_sdk(output, inputs):
+    pin = PIN['mac_sdk']
+    target = output / 'driver-inputs' / pin['directory']
+    settings = target / 'SDKSettings.json'
+    if settings.is_file() and digest(settings) == pin['settings_sha256']:
+        return target
+    source = inputs / pin['directory']
+    if not (source / 'SDKSettings.json').is_file() or digest(source / 'SDKSettings.json') != pin['settings_sha256']:
+        sys.exit(f'Copy {pin["directory"]} from Xcode to {source}')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.sdk-') as tmp:
+        staged = Path(tmp) / target.name
+        shutil.copytree(source, staged, symlinks=True)
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+        staged.rename(target)
+    return target
+
+
+def ensure_rcodesign(output, inputs):
+    directory = output / 'graphics-tools'
+    directory.mkdir(exist_ok=True)
+    signer = PIN['signer']
+    tool = directory / 'rcodesign'
+    stamp = directory / '.rcodesign.sha256'
+    if tool.is_file() and stamp.is_file() and stamp.read_text() == signer['sha256']:
+        return tool
+    archive = directory / signer['filename']
+    stage_file(signer, inputs, archive)
+    with tempfile.TemporaryDirectory(dir=directory, prefix='.rcodesign-') as tmp:
+        staged = Path(tmp) / 'rcodesign'
+        with tarfile.open(archive) as tar:
+            member, = [item for item in tar.getmembers() if item.isfile() and Path(item.name).name == 'rcodesign']
+            with tar.extractfile(member) as src, staged.open('wb') as dst:
+                shutil.copyfileobj(src, dst)
+        staged.chmod(0o755)
+        staged.replace(tool)
+    stamp.write_text(signer['sha256'])
+    return tool
+
+
+def ensure_driver_compile_env(output, inputs):
+    ensure_kernel_sdk(output, inputs)
+    ensure_mac_sdk(output, inputs)
+    ensure_native_checkout(output, inputs)
+    ensure_display_abi(output, inputs, need_header=True)
+
+
+def ensure_collection_env(output, inputs):
+    ensure_native_checkout(output, inputs)
+    ensure_display_abi(output, inputs, need_header=False)
 
 
 def storage_version():
-    # Both storage drivers consume shared headers. Update already-built collections
-    # when local source changes, including headers newly introduced by a board fix.
-    files = [REPO / 'tools/build-support/drivers.py', REPO / 'tools/build-support/collection.py',
-             REPO / 'kernel/config/desktop-kc-keep.txt', REPO / 'VERSION', REPO / 'tools/project_identity.py']
-    files += sorted((REPO / 'drivers').rglob('*.json'))
+    # Storage and common drivers share headers and kext compiler inputs.
+    state = hashlib.sha256(audio_tools()['compiler_inputs']())
+    files = []
     for folder in ('drivers/common', 'drivers/soc/ufs'):
-        files += sorted(f for f in (REPO / folder).rglob('*') if f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch'))
-    digest = hashlib.sha256()
+        files += sorted(f for f in (REPO / folder).rglob('*')
+                        if f.is_file() and f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json'))
     for f in files:
-        digest.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
-    return digest.hexdigest()
+        state.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
+    return state.hexdigest()
 
 
 def gpu_version():
     root = REPO / 'drivers/soc/gpu'
     policy = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['gpu']
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
-    state.update((REPO / 'tools/build-support/drivers.py').read_bytes())
+    state.update(audio_tools()['compiler_inputs']())
     state.update((REPO / 'pins/gpu.lock.toml').read_bytes())
-    for path in sorted(p for p in root.rglob('*') if p.suffix in ('.patch', '.cpp', '.h')):
+    for path in sorted(p for p in root.rglob('*') if p.is_file() and p.suffix in ('.patch', '.cpp', '.h', '.json')):
         state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -220,21 +279,17 @@ def gpu_version():
 def usb_version():
     usb = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['usb']
     state = hashlib.sha256(json.dumps(usb, sort_keys=True).encode())
+    state.update(audio_tools()['compiler_inputs']())
     state.update((REPO / 'pins/usb-host.lock.toml').read_bytes())
     for path in sorted((REPO / 'drivers/soc/usb/host').iterdir()):
-        if path.suffix in ('.patch', '.json', '.py'):
-            state.update(path.name.encode() + path.read_bytes())
-    state.update(audio_tools()['compiler_inputs']())
-    for relative in ('drivers/soc/usb/patches/erhai-usb.patch', 'drivers/soc/usb/patches/usb-output-queue.patch',
-                     'drivers/soc/usb/patches/usb-wedge-recovery.patch', 'drivers/soc/usb/patches/usb-host-repeater.patch',
-                     'drivers/soc/usb/patches/usb-acm-rx.patch', 'drivers/soc/usb/patches/usb-shared.patch',
-                     'drivers/soc/usb/patches/usb-smmu-dram.patch', 'drivers/soc/usb/patches/usb-handoff-cancel.patch',
-                     'drivers/common/smmu/DramStage1.h'):
-        state.update((REPO / relative).read_bytes())
+        if path.is_file() and path.suffix in ('.patch', '.json', '.py', '.cpp', '.h'):
+            state.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+    for path in sorted((REPO / 'drivers/soc/usb/patches').glob('*.patch')):
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
-def keyboard_version(output):
+def keyboard_version():
     cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
     board = dict(cfg['keyboard'], hall_gpio=cfg['sleep']['hall_gpio'], hall_active_low=cfg['sleep']['hall_active_low'])
     state = hashlib.sha256(json.dumps(board, sort_keys=True).encode())
@@ -243,19 +298,6 @@ def keyboard_version(output):
     files = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json'))
     for path in [REPO / 'pins/keyboard.lock.toml', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    pins = tomllib.loads((REPO / 'pins/keyboard.lock.toml').read_text())['native']
-    native = output / 'driver-inputs/native'
-    if native.is_dir():
-        for member, expected in pins['sha256'].items():
-            if not member.startswith('package/PianoWifi/'):
-                continue
-            src = native / member
-            if not src.is_file():
-                return None
-            data = src.read_bytes()
-            if hashlib.sha256(data).hexdigest() != expected:
-                return None
-            state.update(member.encode() + b'\0' + data + b'\0')
     return state.hexdigest()
 
 
@@ -264,13 +306,12 @@ def backlight_version():
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
     folder = REPO / 'drivers/board/erhai/backlight'
-    files = sorted(p for p in folder.rglob('*') if p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
+    files = sorted(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
     adapter = REPO / 'drivers/soc/display/dpu'
     files += [adapter / n for n in ('board-header.py', 'PianoDpu.json', 'erhai-dpu.patch')]
-    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml', REPO / 'pins/kernel.lock.toml']
+    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml']
     for path in [REPO / 'drivers/soc/display/gop-brightness.patch',
-                 REPO / 'drivers/soc/display/display-smoothness.patch',
-                 REPO / 'tools/build-support/drivers.py', *files]:
+                 REPO / 'drivers/soc/display/display-smoothness.patch', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -281,7 +322,7 @@ def touch_version():
     state.update(audio_tools()['compiler_inputs']())
     folder = REPO / 'drivers/board/erhai/touch'
     files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix in ('.cpp', '.h', '.json', '.py'))
-    for path in [REPO / 'tools/build-support/drivers.py', *files]:
+    for path in files:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -294,29 +335,34 @@ def input_version():
     spec = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['input']
     state = hashlib.sha256(json.dumps(spec, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
-    for path in [REPO / 'drivers/board/erhai/input/erhai-buttons.patch', REPO / 'tools/build-support/drivers.py']:
+    for path in [REPO / 'drivers/board/erhai/input/erhai-buttons.patch']:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
-def power_version(output):
+def power_version():
     board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
-    # [power] includes [power.pump]; the pump driver also reads the switch address from [usb.host].
-    digest = hashlib.sha256(repr(sorted(board['power'].items())).encode())
-    digest.update(repr(sorted(board['usb']['host'].items())).encode())
+    # [power] includes [power.pump]; the pump driver also reads [usb.host] and checks [thermal] connector names.
+    inputs = {
+        'power': board['power'],
+        'usb_host': board['usb']['host'],
+        'thermal_connectors': sorted(c['name'] for c in board['thermal']['connectors']),
+    }
+    state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     power = REPO / 'drivers/soc/power'
     files = sorted(p for p in power.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.c', '.h', '.json', '.py'))
-    digest.update(audio_tools()['compiler_inputs']())
-    for path in [REPO / 'pins/power.lock.toml', REPO / 'pins/audio.lock.toml', *files]:
-        digest.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
-    # The battery publisher and GLINK client compile against the audio provider's staged headers.
-    staged = output / 'audio/source/package'
-    for member in ('PianoPower/ChargeContract.h', 'include/PianoAdspContract.h'):
-        header = staged / member
-        if not header.is_file():
-            return None
-        digest.update(member.encode() + b'\0' + header.read_bytes() + b'\0')
-    return digest.hexdigest()
+    state.update(audio_tools()['compiler_inputs']())
+    # The battery publisher and GLINK client compile against headers staged from pins/audio.lock.toml + audio/adsp patches.
+    audio_inputs = [
+        REPO / 'pins/power.lock.toml',
+        REPO / 'pins/audio.lock.toml',
+        REPO / 'tools/build-support/audio.py',
+        REPO / 'drivers/soc/adsp/erhai-adsp.patch',
+        REPO / 'drivers/soc/audio/erhai-audioreach.patch',
+    ]
+    for path in [*audio_inputs, *files]:
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    return state.hexdigest()
 
 
 def audio_tools():
@@ -337,15 +383,13 @@ def thermal_version():
     state.update(json.dumps(board, sort_keys=True).encode())
     for path in sorted((REPO / 'drivers/soc/thermal').rglob('*')):
         if path.is_file() and path.suffix in ('.cpp', '.h', '.json', '.py'):
-            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes())
+            state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
 def policy_version():
-    state = hashlib.sha256()
-    state.update(audio_tools()['compiler_inputs']())
-    for path in [REPO / 'tools/build-support/drivers.py', REPO / 'tools/build-support/collection.py',
-                 REPO / 'drivers/common/policy/policy-hardening.patch']:
+    state = hashlib.sha256(audio_tools()['compiler_inputs']())
+    for path in [REPO / 'drivers/common/policy/policy-hardening.patch', REPO / 'drivers/common/policy/PianoPolicy.json']:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -356,8 +400,8 @@ def video_version():
     state.update(audio_tools()['compiler_inputs']())
     video = REPO / 'drivers/soc/video'
     for path in (REPO / 'pins/video.lock.toml', video / 'erhai-video.patch', video / 'PianoVideo.json',
-                 video / 'video-pin.py', REPO / 'drivers/common/smmu/Sm8750SmmuLock.h'):
-        state.update(path.read_bytes())
+                 video / 'video-pin.py'):
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
@@ -367,10 +411,9 @@ def sensors_version():
     state = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
     folder = REPO / 'drivers/soc/sensors'
-    for path in [REPO / 'pins/sensors.lock.toml', REPO / 'tools/build-support/drivers.py',
-                 REPO / 'drivers/common/smmu/Sm8750SmmuLock.h', folder / 'PianoSensors.json',
+    for path in [REPO / 'pins/sensors.lock.toml', folder / 'PianoSensors.json',
                  folder / 'board-header.py', folder / 'erhai-sensors.patch', folder / 'service-lifecycle.patch']:
-        state.update(path.read_bytes())
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
@@ -382,86 +425,164 @@ def bluetooth_version():
     files = sorted(p for p in bt_dir.rglob('*') if p.is_file() and p.suffix != '.license')
     for path in [REPO / 'pins/bluetooth.lock.toml', REPO / 'pins/wifi.lock.toml',
                  REPO / 'drivers/soc/wifi/erhai-wifi.patch',
-                 REPO / 'drivers/soc/wifi/board-header.py',
-                 REPO / 'tools/build-support/drivers.py',
-                 REPO / 'tools/build-support/collection.py', *files]:
+                 REPO / 'drivers/soc/wifi/board-header.py', *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
 def extra_version(name):
-    state = hashlib.sha256()
-    roots = [REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu']
-    files = [REPO / 'boards/erhai/board.toml', REPO / 'tools/build-support/drivers.py']
+    # Each extra driver hashes only the board.toml section it reads: torch and dp read none at compile time;
+    # camera reads [camera] only (drivers/soc/camera/board-header.py).
+    state = hashlib.sha256(audio_tools()['compiler_inputs']())
+    files = []
     if name == 'camera':
-        files.append(REPO / 'pins/camera.lock.toml')
-    for root in roots:
+        cam_cfg = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['camera']
+        state.update(json.dumps(cam_cfg, sort_keys=True).encode())
+        files += [REPO / 'pins/camera.lock.toml', REPO / 'drivers/soc/camera/PianoCamera.json.license']
+    else:
+        # torch and dp include headers staged from pins/audio.lock.toml (/build/audio/source/package/include).
+        files += [REPO / 'pins/audio.lock.toml', REPO / 'tools/build-support/audio.py',
+                  REPO / 'drivers/soc/adsp/erhai-adsp.patch', REPO / 'drivers/soc/audio/erhai-audioreach.patch']
+    for root in (REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu'):
         files += sorted(p for p in root.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.json', '.tbl'))
-    state.update(audio_tools()['compiler_inputs']())
     for path in files:
-        state.update(path.read_bytes())
+        state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
 
-def extra_drivers(output, inputs):
-    versions = {name: extra_version(name) for name in ('torch', 'dp', 'camera')}
-    audio_tools()['stage'](output, inputs, checkout)
-    for name, version in versions.items():
-        stamp = output / 'native-kexts' / (name + '-inputs.sha256')
-        if stamp.is_file() and stamp.read_text() == version:
-            continue
-        if name == 'camera':
-            pin = tomllib.loads((REPO / 'pins/camera.lock.toml').read_text())['source']
-            tree = output / 'wifi-upstream'
-            if not (tree / '.git').exists() or subprocess.run(['git', '-C', tree, 'cat-file', '-e', pin['commit']],
-                                                               stderr=subprocess.DEVNULL).returncode:
-                tree = output / 'camera-upstream'
-                checkout('camera', pin, inputs, tree, objects_only=True)
-            root = output / 'camera'
-            root.mkdir(exist_ok=True)
-            archive = root / 'source.tar'
-            run('git', '-C', tree, 'archive', '--output', archive, pin['commit'], 'package/include',
-                'package/PianoPower/SpmiObserver.h', 'package/PianoKeyboard/CmdDb.h', 'tooling/k27/NativeKextGlue.cpp')
-            with tarfile.open(archive) as tar:
-                tar.extractall(root, filter='data')
-        in_container(output, PIN['container']['image'], 'drivers.py', '--' + name + '-only')
-        stamp.write_text(version)
-    return versions
+def driver_versions():
+    return {
+        'storage': storage_version(),
+        'gpu': gpu_version(),
+        'usb': usb_version(),
+        'backlight': backlight_version(),
+        'touch': touch_version(),
+        'input': input_version(),
+        'thermal': thermal_version(),
+        'policy': policy_version(),
+        'video': video_version(),
+        'sensors': sensors_version(),
+        'bluetooth': bluetooth_version(),
+        'wifi': wifi_tools()['kext_version'](),
+        'audio': audio_tools()['version'](),
+        'power': power_version(),
+        'keyboard': keyboard_version(),
+        'torch': extra_version('torch'),
+        'dp': extra_version('dp'),
+        'camera': extra_version('camera'),
+    }
 
 
-def collection(output, inputs, persistent):
-    version = storage_version()
-    image = PIN['container']['image']
+def _driver_artifacts(output, group, persistent=False):
     objects = output / 'native-kexts'
-    stamp = objects / 'storage-inputs.sha256'
-    gpu = gpu_version()
-    gpu_stamp = objects / 'gpu-inputs.sha256'
-    usb = usb_version()
-    usb_stamp = objects / 'usb-inputs.sha256'
-    lighting = backlight_version()
-    lighting_stamp = objects / 'backlight-inputs.sha256'
-    touch = touch_version()
-    touch_stamp = objects / 'touch-inputs.sha256'
-    buttons = input_version()
-    buttons_stamp = objects / 'input-inputs.sha256'
-    thermal = thermal_version()
-    thermal_stamp = objects / 'thermal-inputs.sha256'
-    policy = policy_version()
-    policy_stamp = objects / 'policy-inputs.sha256'
-    video = video_version()
-    video_stamp = objects / 'video-inputs.sha256'
-    sensors = sensors_version()
-    sensors_stamp = objects / 'sensors-inputs.sha256'
-    bt = bluetooth_version()
-    bt_stamp = objects / 'bluetooth-inputs.sha256'
+    if group == 'storage':
+        common = ['ARMPlatformStandIn', 'NativeRamBlock', 'PianoNullEthernet', 'SoftwareAES']
+        items = [(f'native-kexts/{n}', objects / n) for n in common]
+        items += [(f'native-kexts/{n}.json', objects / f'{n}.json') for n in common]
+        if persistent:
+            pers = output / 'persistent-kexts'
+            items += [('persistent-kexts/NativeUfs', pers / 'NativeUfs'),
+                      ('persistent-kexts/NativeUfs.json', pers / 'NativeUfs.json')]
+        else:
+            items += [('native-kexts/NativeUfs', objects / 'NativeUfs'),
+                      ('native-kexts/NativeUfs.json', objects / 'NativeUfs.json')]
+        return items
+    modules = {
+        'gpu': ['PianoA830'],
+        'usb': ['PianoDwc3', 'PianoUsbHost', 'PianoXhciHost'],
+        'backlight': ['PianoBacklight', 'PianoDpu', 'NativeGopDisplay'],
+        'touch': ['ErhaiTouch'],
+        'input': ['PianoInput'],
+        'thermal': ['PianoThermal'],
+        'policy': ['PianoPolicy'],
+        'video': ['PianoVideo'],
+        'sensors': ['PianoSensors'],
+        'bluetooth': ['PianoBluetooth'],
+        'wifi': ['PianoWifi', 'PianoWifiEthernet'],
+        'audio': ['ErhaiAdsp', 'ErhaiAudio', 'ErhaiAudioOutput'],
+        'power': ['ErhaiPower', 'ErhaiPump'],
+        'keyboard': ['ErhaiKeyboard'],
+        'torch': ['PianoTorch'],
+        'dp': ['PianoDp'],
+        'camera': ['PianoCamera'],
+    }[group]
+    items = []
+    for n in modules:
+        items.append((n, objects / n))
+        items.append((f'{n}.json', objects / f'{n}.json'))
+    if group == 'usb':
+        items.append(('PianoUsbHostStackA2.json', objects / 'PianoUsbHostStackA2.json'))
+    if group == 'camera':
+        items.append(('PianoCamera.json.license', objects / 'PianoCamera.json.license'))
+    return items
+
+
+def _artifacts_present(items):
+    for _, path in items:
+        if path.suffix in ('.json', '.license'):
+            if not path.is_file():
+                return False
+        elif not path.is_dir() or not any(path.rglob('*.o')):
+            return False
+    return True
+
+
+def _driver_stamp(output, group, persistent=False):
+    if group == 'storage' and persistent:
+        return output / 'persistent-kexts/storage-inputs.sha256'
+    return output / 'native-kexts' / f'{group}-inputs.sha256'
+
+
+def _driver_cache_category(group, persistent=False):
+    if group == 'storage':
+        return 'drivers/storage-rw' if persistent else 'drivers/storage-ro'
+    return 'drivers/' + group
+
+
+def _stage_camera_source(output, inputs):
+    pin = tomllib.loads((REPO / 'pins/camera.lock.toml').read_text())['source']
+    tree = output / 'wifi-upstream'
+    if not (tree / '.git').exists() or subprocess.run(['git', '-C', tree, 'cat-file', '-e', pin['commit']],
+                                                       stderr=subprocess.DEVNULL).returncode:
+        tree = output / 'camera-upstream'
+        checkout('camera', pin, inputs, tree, objects_only=True)
+    root = output / 'camera'
+    root.mkdir(exist_ok=True)
+    archive = root / 'source.tar'
+    run('git', '-C', tree, 'archive', '--output', archive, pin['commit'], 'package/include',
+        'package/PianoPower/SpmiObserver.h', 'package/PianoKeyboard/CmdDb.h', 'tooling/k27/NativeKextGlue.cpp')
+    with tarfile.open(archive) as tar:
+        tar.extractall(root, filter='data')
+
+
+DRIVER_GROUPS = ('storage', 'gpu', 'usb', 'backlight', 'touch', 'input', 'thermal', 'policy',
+                 'video', 'sensors', 'bluetooth', 'wifi', 'audio', 'power', 'keyboard', 'torch', 'dp', 'camera')
+
+
+def ensure_driver_groups(output, inputs, groups, versions, persistent=False):
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    image = PIN['container']['image']
+    missing = []
+    for group in groups:
+        ver = versions[group]
+        items = _driver_artifacts(output, group, persistent)
+        stamp = _driver_stamp(output, group, persistent)
+        if stamp.is_file() and stamp.read_text() == ver and _artifacts_present(items):
+            continue
+        if pc['restore_tree'](cache_root, _driver_cache_category(group, persistent), ver, items) is not None:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(ver)
+            continue
+        missing.append(group)
+
+    if not missing:
+        return
+
+    ensure_driver_compile_env(output, inputs)
     wifi = wifi_tools()
-    wifi_version = wifi['kext_version']()
-    wifi_stamp = objects / 'wifi-inputs.sha256'
     wifi_staged = False
-    fresh = not (objects / 'PianoDwc3.json').is_file()
-    rebuild_usb = not usb_stamp.is_file() or usb_stamp.read_text() != usb or not (objects / 'PianoXhciHost.json').exists()
-    rebuild_video = not (objects / 'PianoVideo.json').is_file() or not video_stamp.is_file() or video_stamp.read_text() != video
-    if fresh or not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
+    if 'backlight' in missing:
         pin = tomllib.loads((REPO / 'pins/camera.lock.toml').read_text())['source']
         source = output / 'wifi-upstream'
         if not (source / '.git').exists() or subprocess.run(['git', '-C', source, 'cat-file', '-e', pin['commit']],
@@ -473,147 +594,118 @@ def collection(output, inputs, persistent):
         for member in ('include/PianoGpuQualificationDisplay.h', 'PianoTouch/PianoTouchClient.h'):
             (headers / Path(member).name).write_bytes(subprocess.check_output(
                 ['git', '-C', source, 'show', pin['commit'] + ':package/' + member]))
-    if fresh or not bt_stamp.is_file() or bt_stamp.read_text() != bt:
+    if 'bluetooth' in missing:
         pin = tomllib.loads((REPO / 'pins/bluetooth.lock.toml').read_text())['source']
         destination = output / 'bluetooth-upstream'
         cached = output / 'wifi-upstream'
         if not destination.exists() and cached.is_dir():
             run('git', 'clone', '-q', '--shared', '--no-checkout', cached, destination)
         checkout('bluetooth', pin, inputs, destination, objects_only=True)
-    if fresh or rebuild_usb:
+    if 'bluetooth' in missing or 'wifi' in missing:
+        wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
+        wifi_staged = True
+    if 'usb' in missing:
         pin = tomllib.loads((REPO / 'pins/usb-host.lock.toml').read_text())['source']
         checkout('usb-host', pin, inputs, output / 'usb-host-upstream', objects_only=True)
-    if fresh or rebuild_video:
+    if 'video' in missing:
         pin = tomllib.loads((REPO / 'pins/video.lock.toml').read_text())['source']
         checkout('video', pin, inputs, output / 'video-source', objects_only=True)
-    if fresh or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
+    if 'gpu' in missing:
         gpu_source(output, inputs)
-    if fresh:
-        wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
-        wifi_staged = True
-        drivers(output, inputs)
-        usb_stamp.write_text(usb)
-        stamp.write_text(version)
-        gpu_stamp.write_text(gpu)
-        lighting_stamp.write_text(lighting)
-        touch_stamp.write_text(touch)
-        buttons_stamp.write_text(buttons)
-        policy_stamp.write_text(policy)
-        video_stamp.write_text(video)
-        bt_stamp.write_text(bt)
-    elif not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu:
-        in_container(output, image, 'drivers.py', '--gpu-only')
-        gpu_stamp.write_text(gpu)
-    if fresh:
-        thermal_stamp.write_text(thermal)
-    elif not thermal_stamp.is_file() or thermal_stamp.read_text() != thermal:
-        in_container(output, image, 'drivers.py', '--thermal-only')
-        thermal_stamp.write_text(thermal)
-    if not fresh and rebuild_video:
-        in_container(output, image, 'drivers.py', '--video-only')
-        video_stamp.write_text(video)
-    if not fresh and rebuild_usb:
-        in_container(output, image, 'drivers.py', '--usb-only')
-        usb_stamp.write_text(usb)
-    if not (objects / 'PianoDpu.json').is_file() or not lighting_stamp.is_file() or lighting_stamp.read_text() != lighting:
-        in_container(output, image, 'drivers.py', '--backlight-only')
-        lighting_stamp.write_text(lighting)
-    if not touch_stamp.is_file() or touch_stamp.read_text() != touch:
-        in_container(output, image, 'drivers.py', '--touch-only')
-        touch_stamp.write_text(touch)
-    if not buttons_stamp.is_file() or buttons_stamp.read_text() != buttons:
-        in_container(output, image, 'drivers.py', '--input-only')
-        buttons_stamp.write_text(buttons)
-    if not policy_stamp.is_file() or policy_stamp.read_text() != policy:
-        in_container(output, image, 'drivers.py', '--policy-only')
-        policy_stamp.write_text(policy)
-    base_current = stamp.is_file() and stamp.read_text() == version
-    mode = ['--persistent-data'] if persistent else []
-    persisted = output / 'persistent-kexts/storage-inputs.sha256'
-    if persistent:
-        if not persisted.is_file() or persisted.read_text() != version:
-            if not base_current:
-                # A different shared RAMBlock invalidates the old read-only pair.
-                stamp.unlink(missing_ok=True)
-            options = mode if base_current else ['--storage-only', *mode]
-            in_container(output, image, 'drivers.py', *options)
-            persisted.write_text(version)
-    elif not base_current:
-        if persisted.is_file() and persisted.read_text() != version:
-            persisted.unlink()
-        in_container(output, image, 'drivers.py', '--storage-only')
-        stamp.write_text(version)
-    if not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_version:
-        wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
-        wifi_staged = True
-        in_container(output, image, 'wifi-kexts.py')
-        wifi_stamp.write_text(wifi_version)
-    if not bt_stamp.is_file() or bt_stamp.read_text() != bt:
-        if not wifi_staged:
-            wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
-            wifi_staged = True
-        in_container(output, image, 'drivers.py', '--bluetooth-only')
-        bt_stamp.write_text(bt)
-    audio = audio_tools()
-    audio_version = audio['version']()
-    audio_stamp = objects / 'audio-inputs.sha256'
-    build_audio = not audio_stamp.is_file() or audio_stamp.read_text() != audio_version
-    power_stamp = (objects / 'power-inputs.sha256')
-    power = power_version(output)
-    keyboard = keyboard_version(output)
-    if keyboard is None:
-        sys.exit('The pinned native source does not match the keyboard SMMU headers')
-    if build_audio or not power_stamp.is_file() or power_stamp.read_text() != power:
-        # Regenerate build-owned files from the pin before deciding which objects can be reused.
-        audio['stage'](output, inputs, checkout)
-        power = power_version(output)
-        if power is None:
-            sys.exit('The pinned audio source is missing a required power driver header')
-    keyboard_stamp = objects / 'keyboard-inputs.sha256'
-    if not keyboard_stamp.is_file() or keyboard_stamp.read_text() != keyboard:
-        in_container(output, image, '/project/drivers/board/erhai/keyboard/compile.py')
-        keyboard_stamp.write_text(keyboard)
-    if build_audio:
-        in_container(output, image, '/project/drivers/soc/audio/compile.py')
-        in_container(output, image, '/project/drivers/soc/audio-output/compile.py')
-        audio_stamp.write_text(audio_version)
-    if not power_stamp.is_file() or power_stamp.read_text() != power:
-        in_container(output, image, '/project/drivers/soc/power/compile.py')
-        in_container(output, image, '/project/drivers/soc/power/pump/compile.py')
-        power_stamp.write_text(power)
-    if not sensors_stamp.is_file() or sensors_stamp.read_text() != sensors or not (objects / 'PianoSensors.json').is_file():
+    if 'sensors' in missing:
         source = tomllib.loads((REPO / 'pins/sensors.lock.toml').read_text())['source']
         checkout('sensors', source, inputs, output / 'sensors-upstream', objects_only=True)
-        in_container(output, image, 'drivers.py', '--sensors-only')
-        sensors_stamp.write_text(sensors)
-    extras = extra_drivers(output, inputs)
+    if any(g in missing for g in ('audio', 'power', 'torch', 'dp')):
+        audio_tools()['stage'](output, inputs, checkout)
+    if 'camera' in missing:
+        _stage_camera_source(output, inputs)
+
+    drivers_py_groups = []
+    for group in missing:
+        if group == 'storage':
+            drivers_py_groups.append('storage-rw' if persistent else 'storage-ro')
+        elif group in ('gpu', 'usb', 'backlight', 'touch', 'input', 'thermal', 'policy',
+                       'video', 'sensors', 'bluetooth', 'torch', 'dp', 'camera'):
+            drivers_py_groups.append(group)
+    if drivers_py_groups:
+        in_container(output, image, 'drivers.py', '--groups', ','.join(drivers_py_groups))
+    if 'wifi' in missing:
+        if not wifi_staged:
+            wifi['stage'](output, wifi['source'](output, inputs, checkout), True)
+        in_container(output, image, 'wifi-kexts.py')
+    if 'keyboard' in missing:
+        in_container(output, image, '/project/drivers/board/erhai/keyboard/compile.py')
+    if 'audio' in missing:
+        in_container(output, image, '/project/drivers/soc/audio/compile.py')
+        in_container(output, image, '/project/drivers/soc/audio-output/compile.py')
+    if 'power' in missing:
+        in_container(output, image, '/project/drivers/soc/power/compile.py')
+        in_container(output, image, '/project/drivers/soc/power/pump/compile.py')
+
+    for group in missing:
+        ver = versions[group]
+        stamp = _driver_stamp(output, group, persistent)
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(ver)
+        pc['store_tree'](cache_root, _driver_cache_category(group, persistent), ver,
+                         _driver_artifacts(output, group, persistent))
+
+
+def collection_link_version(persistent, kernel_macho_sha, versions):
+    kernel_lock = tomllib.loads((REPO / 'pins/kernel.lock.toml').read_text())
+    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
+    meta = {
+        'persistent': bool(persistent),
+        'kernel_macho_sha256': kernel_macho_sha,
+        'drivers': versions,
+        'builder': PIN['builder'],
+        'container': PIN['container'],
+        'desktop_collection': PIN['desktop_collection'],
+        'mac17j_segments': PIN['mac17j_segments'],
+        'native': native,
+    }
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    files = [
+        REPO / 'tools/build-support/collection.py',
+        REPO / 'kernel/config/desktop-kc-keep.txt',
+        REPO / 'VERSION',
+        REPO / 'tools/project_identity.py',
+        *sorted((REPO / 'drivers').rglob('*.json')),
+    ]
+    for f in files:
+        state.update(f.relative_to(REPO).as_posix().encode() + b'\0' + f.read_bytes() + b'\0')
+    return state.hexdigest()
+
+
+def collection(output, inputs, persistent):
+    versions = driver_versions()
+    image = PIN['container']['image']
+    mode = ['--persistent-data'] if persistent else []
+    suffix = '-persistent' if persistent else ''
+    kernel_sha = digest(output / 'builder/out/k27/kernel.macho')
+    link_ver = collection_link_version(persistent, kernel_sha, versions)
+    link_stamp = output / f'kernelcollection{suffix}.link-version'
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    coll_items = [
+        (f'kernelcollection{suffix}.bin', output / f'kernelcollection{suffix}.bin'),
+        (f'kernelcollection{suffix}.natives.json', output / f'kernelcollection{suffix}.natives.json'),
+        (f'collection{suffix}.log', output / f'collection{suffix}.log'),
+    ]
+    if pc['restore_tree'](cache_root, 'collection', link_ver, coll_items,
+                          hardlink_items=(f'kernelcollection{suffix}.bin',), private=True) is not None:
+        link_stamp.write_text(link_ver)
+        return
+
+    ensure_driver_groups(output, inputs, DRIVER_GROUPS, versions, persistent)
+
+    ensure_collection_env(output, inputs)
     in_container(output, image, 'collection.py', *mode)
-    if (sensors_version() != sensors or video_version() != video or keyboard_version(output) != keyboard
-            or storage_version() != version or wifi['kext_version']() != wifi_version
-            or audio['version']() != audio_version or gpu_version() != gpu or power_version(output) != power
-            or backlight_version() != lighting or touch_version() != touch or input_version() != buttons or usb_version() != usb
-            or thermal_version() != thermal or policy_version() != policy or bluetooth_version() != bt):
+    if driver_versions() != versions or collection_link_version(persistent, kernel_sha, versions) != link_ver:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
-    name = 'kernelcollection-persistent' if mode else 'kernelcollection'
-    (output / (name + '.storage-version')).write_text(version)
-    (output / (name + '.sensors-version')).write_text(sensors)
-    (output / (name + '.video-version')).write_text(video)
-    (output / (name + '.usb-version')).write_text(usb)
-    (output / (name + '.wifi-version')).write_text(wifi_version)
-    (output / (name + '.gpu-version')).write_text(gpu)
-    (output / (name + '.thermal-version')).write_text(thermal)
-    (output / (name + '.backlight-version')).write_text(lighting)
-    (output / (name + '.touch-version')).write_text(touch)
-    (output / (name + '.input-version')).write_text(buttons)
-    (output / (name + '.policy-version')).write_text(policy)
-    (output / (name + '.bluetooth-version')).write_text(bt)
-    (output / (name + '.audio-version')).write_text(audio_version)
-    (output / (name + '.power-version')).write_text(power)
-    (output / (name + '.keyboard-version')).write_text(keyboard)
-    for extra, value in extras.items():
-        if extra_version(extra) != value:
-            sys.exit('Driver inputs changed during compilation')
-        (output / (name + '.' + extra + '-version')).write_text(value)
+    pc['store_tree'](cache_root, 'collection', link_ver, coll_items,
+                     hardlink_items=(f'kernelcollection{suffix}.bin',), private=True)
+    link_stamp.write_text(link_ver)
 
 
 def kernel_version():
@@ -656,13 +748,137 @@ def has_local_kernel_tree(output):
     tc_stamp = sources / 'out/k27/kernel.toolchain.sha256'
     return ((sources / 'toolchains/linux').is_dir()
             and (sources / 'out/k27/xnu/.git').exists()
+            and not (sources / 'out/k27/kernel.from-cache').is_file()
             and tc_stamp.is_file()
             and tc_stamp.read_text() == kernel_toolchain_version()
             and (sources / 'out/x12377/build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf').is_file())
 
 
+def store_kernel_cache(output, inputs, kver):
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    sources = output / 'builder'
+    macho = sources / 'out/k27/kernel.macho'
+    x = sources / 'out/x12377'
+    dev = x / 'build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837'
+    if not (macho.is_file() and (dev / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').is_file()
+            and (dev / 'bsd/DEVELOPMENT/bsd_init.o.json').is_file()):
+        return
+    with tempfile.TemporaryDirectory(dir=output, prefix='.kernel-sdk-') as tmp:
+        stage = Path(tmp)
+        iokit_dst = stage / 'iokit-dev'
+        bsd_dst = stage / 'bsd-dev'
+        iokit_dst.mkdir()
+        bsd_dst.mkdir()
+        iokit_src = dev / 'iokit/DEVELOPMENT'
+        shutil.copyfile(iokit_src / 'IOPlatformExpert.cpo.json', iokit_dst / 'IOPlatformExpert.cpo.json')
+        for header in iokit_src.glob('*.h'):
+            shutil.copyfile(header, iokit_dst / header.name)
+        if (iokit_src / 'DriverKit').is_dir():
+            shutil.copytree(iokit_src / 'DriverKit', iokit_dst / 'DriverKit', symlinks=True)
+        bsd_src = dev / 'bsd/DEVELOPMENT'
+        shutil.copyfile(bsd_src / 'bsd_init.o.json', bsd_dst / 'bsd_init.o.json')
+        for header in bsd_src.glob('*.h'):
+            shutil.copyfile(header, bsd_dst / header.name)
+        items = [
+            ('kernel.macho', macho),
+            ('sdk/EXPORT_HDRS', x / 'build/xnu/native-obj/EXPORT_HDRS'),
+            ('sdk/san', x / 'build/xnu/native-obj/san'),
+            ('sdk/fakeroot', x / 'fakeroot'),
+            ('sdk/kdk', x / 'kdk'),
+            ('sdk/iokit-dev', iokit_dst),
+            ('sdk/bsd-dev', bsd_dst),
+        ]
+        pc['store_tree'](cache_root, 'kernel', kver, items,
+                         hardlink_items=('kernel.macho',), private=True)
+
+
+def restore_kernel_cache(output, inputs, kver):
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    entry = cache_root / 'kernel' / kver
+    if not entry.exists() and not entry.is_symlink():
+        return False
+    if pc['_verify_entry'](entry, expected_roots=['kernel.macho']) is None:
+        pc['evict'](cache_root, 'kernel', kver)
+        return False
+    output.mkdir(parents=True, exist_ok=True)
+    sources = output / 'builder'
+    checkout('builder', PIN['builder'], inputs, sources)
+    macho = sources / 'out/k27/kernel.macho'
+    if pc['restore_tree'](cache_root, 'kernel', kver,
+                          [('kernel.macho', macho)],
+                          hardlink_items=('kernel.macho',), private=True) is None:
+        return False
+    (sources / 'out/k27/kernel.from-cache').write_text(kver)
+    (sources / 'out/k27/kernel.inputs.sha256').write_text(kver)
+    (sources / 'out/k27/kernel.toolchain.sha256').unlink(missing_ok=True)
+    return True
+
+
+def _sync_xnu_headers(output, inputs):
+    sources = output / 'builder'
+    lock = json.loads((sources / 'configs/env.lock.json').read_text())
+    xnu = sources / 'out/k27/xnu'
+    reference = inputs / 'git/xnu'
+    if not (xnu / '.git').exists():
+        run(sys.executable, REPO / 'tools/xnu-tree', 'sync', xnu, *(['--reference', reference] if reference.is_dir() else []))
+    else:
+        with tempfile.TemporaryDirectory(dir=output) as staging:
+            donor = Path(staging) / 'xnu'
+            run(sys.executable, REPO / 'tools/xnu-tree', 'sync', donor,
+                *(['--reference', reference] if reference.is_dir() else ['--reference', xnu]))
+            run('git', '-C', xnu, 'fetch', '-q', donor, 'HEAD')
+            run('git', '-C', xnu, 'reset', '-q', '--hard', 'FETCH_HEAD')
+            run('git', '-C', xnu, 'update-ref', 'refs/xnu-tree/applied', 'HEAD')
+    original = sources / lock['git']['xnu']['path']
+    if (not (original / 'osfmk').is_dir()
+            or not (original / '.git').exists()
+            or subprocess.check_output(['git', '-C', original, 'rev-parse', 'HEAD'], text=True).strip() != lock['git']['xnu']['commit']):
+        shutil.rmtree(original, ignore_errors=True)
+        run('git', 'clone', '-q', '--local', '--no-checkout', xnu, original)
+        run('git', '-C', original, 'checkout', '-q', '--detach', lock['git']['xnu']['commit'])
+
+
+def ensure_kernel_sdk(output, inputs):
+    sources = output / 'builder'
+    kver = kernel_version()
+    if not (sources / 'out/k27/kernel.macho').is_file():
+        build_kernel_fresh(output, inputs)
+    x = sources / 'out/x12377'
+    dev = x / 'build/xnu/native-obj/DEVELOPMENT_ARM64_BCM2837'
+    sdk_stamp = sources / 'out/k27/kernel.local-sdk.sha256'
+    files_ready = ((dev / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').is_file()
+                   and (dev / 'bsd/DEVELOPMENT/bsd_init.o.json').is_file()
+                   and (sources / 'out/k27/xnu').is_dir()
+                   and (x / 'xnu-m/osfmk').is_dir())
+    if files_ready and sdk_stamp.is_file() and sdk_stamp.read_text() == kver:
+        return
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    sdk_items = [
+        ('sdk/EXPORT_HDRS', x / 'build/xnu/native-obj/EXPORT_HDRS'),
+        ('sdk/san', x / 'build/xnu/native-obj/san'),
+        ('sdk/fakeroot', x / 'fakeroot'),
+        ('sdk/kdk', x / 'kdk'),
+        ('sdk/iokit-dev', dev / 'iokit/DEVELOPMENT'),
+        ('sdk/bsd-dev', dev / 'bsd/DEVELOPMENT'),
+    ]
+    if pc['restore_tree'](cache_root, 'kernel', kver, sdk_items, private=True) is not None:
+        checkout('builder', PIN['builder'], inputs, sources)
+        (sources / 'out/k27/kernel.from-cache').write_text(kver)
+        (sources / 'out/k27/kernel.toolchain.sha256').unlink(missing_ok=True)
+        _sync_xnu_headers(output, inputs)
+        sdk_stamp.write_text(kver)
+        return
+    build_kernel_fresh(output, inputs, replace=True)
+
+
 def build_kernel_fresh(output, inputs, *, replace=False):
     kver = kernel_version()
+    if not replace and restore_kernel_cache(output, inputs, kver):
+        print(output / 'builder/out/k27/kernel.macho')
+        return
     sdk = inputs / PIN['sdk']['directory']
     if not (sdk / 'SDKSettings.json').is_file() or digest(sdk / 'SDKSettings.json') != PIN['sdk']['settings_sha256']:
         sys.exit(f'Copy the iPhoneOS 26.5 SDK from Xcode to {sdk}')
@@ -700,8 +916,11 @@ def build_kernel_fresh(output, inputs, *, replace=False):
 
     image = container_image(inputs, downloads)
     in_container(output, image, 'kernel.py')
+    (xnu.parent / 'kernel.from-cache').unlink(missing_ok=True)
     (xnu.parent / 'kernel.inputs.sha256').write_text(kver)
+    (xnu.parent / 'kernel.local-sdk.sha256').write_text(kver)
     (xnu.parent / 'kernel.toolchain.sha256').write_text(kernel_toolchain_version())
+    store_kernel_cache(output, inputs, kver)
     print(output / 'builder/out/k27/kernel.macho')
 
 
@@ -709,10 +928,12 @@ def update_kernel(output, inputs):
     # Fast-forward an existing generated source tree. A temporary xnu-tree sync
     # validates the complete public series without changing timestamps on the old
     # kernel's unaffected inputs or touching the SDK, toolchain or userland.
+    kver = kernel_version()
+    if restore_kernel_cache(output, inputs, kver):
+        print(output / 'builder/out/k27/kernel.macho')
+        return
     if not has_local_kernel_tree(output):
         build_kernel_fresh(output, inputs, replace=True)
-        for name in ('kernelcollection', 'kernelcollection-persistent'):
-            (output / (name + '.storage-version')).unlink(missing_ok=True)
         return
     tree = output / 'builder/out/k27/xnu'
     git = ['git', '-C', tree]
@@ -738,10 +959,10 @@ def update_kernel(output, inputs):
         run(*git, 'reset', '-q', '--hard', 'FETCH_HEAD')
         run(*git, 'update-ref', 'refs/xnu-tree/applied', 'HEAD')
     in_container(output, PIN['container']['image'], 'kernel.py', '--incremental')
-    # Each collection must be relinked at least once against the updated Mach-O.
-    for name in ('kernelcollection', 'kernelcollection-persistent'):
-        (output / (name + '.storage-version')).unlink(missing_ok=True)
-    (output / 'builder/out/k27/kernel.inputs.sha256').write_text(kernel_version())
+    (output / 'builder/out/k27/kernel.from-cache').unlink(missing_ok=True)
+    (output / 'builder/out/k27/kernel.inputs.sha256').write_text(kver)
+    (output / 'builder/out/k27/kernel.local-sdk.sha256').write_text(kver)
+    store_kernel_cache(output, inputs, kver)
     print(output / 'builder/out/k27/kernel.macho')
 
 
@@ -754,13 +975,13 @@ def container_image(inputs, directory):
     return tag
 
 
-def firmware_version(esp, board_config, memory_map):
-    board = tomllib.loads(board_config.read_text())
+def firmware_version(esp, memory_map):
     size = digest(memory_map)
     version = hashlib.sha256(json.dumps([size, esp, PIN['container']], sort_keys=True).encode())
-    files = ['pins/firmware.lock.toml', 'boards/erhai/erhai.dts', 'tools/fw-prepare-diagnostic.py',
-             'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py', 'tools/fw-compile-diagnostic.sh',
-             'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/erhai/uefi-erhai.patch', 'firmware/diagnostic/Checkpoint.h',
+    files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
+             'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
+             'tools/fw-compile-diagnostic.sh', 'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/erhai/uefi-erhai.patch',
+             'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c', 'firmware/diagnostic/Banner.inf',
              'boot/darwin/DarwinRam.c', 'boot/darwin/DarwinRam.inf', 'boot/darwin/Handoff.h',
              'boot/darwin/MemoryHandoff.inc', 'tools/erhai-memory.py']
     files += ['boot/darwin/DarwinBoot/' + name for name in ('Entry.S', 'BootArgs.h', 'WindowSize.h', 'DarwinBoot.c')]
@@ -786,9 +1007,15 @@ def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.
 def build_firmware(output, inputs, src, esp, board_config, memory_map):
     variant = '-esp' if esp else ''
     fd = output / f'erhai{variant}.fd'
-    version = firmware_version(esp, board_config, memory_map)
+    version = firmware_version(esp, memory_map)
     stamp = fd.with_suffix('.inputs.sha256')
     if fd.is_file() and stamp.is_file() and stamp.read_text() == version:
+        print(fd)
+        return
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    if pc['restore_tree'](cache_root, 'firmware', version, [(fd.name, fd)]) is not None:
+        stamp.write_text(version)
         print(fd)
         return
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
@@ -828,6 +1055,7 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
         stamp.unlink(missing_ok=True)
         completed.replace(fd)
         completed_stamp.replace(stamp)
+    pc['store_tree'](cache_root, 'firmware', version, [(fd.name, fd)])
     print(fd)
 
 
@@ -971,8 +1199,34 @@ def pack_boot(output, inputs, data, trust, persistent=False, esp=False, reset_af
     print(output / filename)
 
 
-def metal(output, inputs):
+def _metal_cache_items(output):
     directory = output / 'metal'
+    return [
+        ('plugin.o', directory / 'plugin.o'),
+        ('frontend.o', directory / 'frontend.o'),
+        ('reporter.o', directory / 'reporter.o'),
+        ('libnative_metal_bridge.a', directory / 'builder/out/metal/bridge/libnative_metal_bridge.a'),
+        ('frameworks', directory / 'builder/overlay/metal/frameworks'),
+    ]
+
+
+def _metal_ready(output):
+    return (graphics_current(output, 'metal')
+            and all(p.is_dir() if rel == 'frameworks' else p.is_file() for rel, p in _metal_cache_items(output)))
+
+
+def metal(output, inputs):
+    if _metal_ready(output):
+        return
+    key = graphics_versions()['metal']
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    items = _metal_cache_items(output)
+    if pc['restore_tree'](cache_root, 'metal', key, items, hardlink_items=('libnative_metal_bridge.a',)) is not None:
+        (output / 'metal.inputs.sha256').write_text(key)
+        return
+    directory = output / 'metal'
+    shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     builder = directory / 'builder'
     checkout('builder', PIN['builder'], inputs, builder)
@@ -999,6 +1253,8 @@ def metal(output, inputs):
         '-v', f'{REPO}:/project:ro', '-w', '/build/metal/builder', '-e', 'HOME=/build/metal',
         '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'ZERO_AR_DATE=1', '-e', f'JOBS={jobs}', image,
         'python3', '/project/tools/build-support/metal.py')
+    (output / 'metal.inputs.sha256').write_text(key)
+    pc['store_tree'](cache_root, 'metal', key, items, hardlink_items=('libnative_metal_bridge.a',))
 
 
 def turnip_sources(output, inputs):
@@ -1064,15 +1320,20 @@ def graphics_versions():
                 state.update(file.relative_to(REPO).as_posix().encode() + b'\0' + file.read_bytes() + b'\0')
     native = tomllib.loads((REPO / 'pins/image-tools.lock.toml').read_text())['native-desktop-recipe']
     common = json.dumps([PIN['builder'], native, PIN['mac_sdk'], PIN['container']['image']], sort_keys=True).encode()
+    linker = json.dumps([PIN['cltools'], PIN['darling']], sort_keys=True).encode()
     metal = hashlib.sha256(common)
     update(metal, [REPO / 'tools/build-support/metal.py', REPO / 'userland/metal/patches'])
-    turnip = hashlib.sha256(common)
-    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'pins/gpu.lock.toml', REPO / 'boards/erhai/board.toml',
-                    REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld'])
+    panel_active = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['display']['panel']['active']
+    turnip = hashlib.sha256(common + linker + json.dumps(panel_active, sort_keys=True).encode())
+    update(turnip, [REPO / 'userland/turnip/patches', REPO / 'pins/gpu.lock.toml',
+                    REPO / 'tools/build-support/turnip.py', REPO / 'tools/build-support/darwin-ld',
+                    REPO / 'tools/build-support/darling.py'])
     turnip.update(PIN['mesa']['commit'].encode())
-    signed = hashlib.sha256((metal.hexdigest() + turnip.hexdigest()).encode() + json.dumps(PIN['signer'], sort_keys=True).encode())
-    update(signed, [REPO / 'tools/build-support/graphics.py', REPO / 'userland/metal', REPO / 'userland/firmware-loader',
-                    REPO / 'userland/metal-probe'])
+    signed = hashlib.sha256((metal.hexdigest() + turnip.hexdigest()).encode() + linker
+                            + json.dumps(PIN['signer'], sort_keys=True).encode())
+    update(signed, [REPO / 'tools/build-support/graphics.py', REPO / 'tools/build-support/darwin-ld',
+                    REPO / 'tools/build-support/darling.py', REPO / 'userland/metal',
+                    REPO / 'userland/firmware-loader', REPO / 'userland/metal-probe'])
     return {'metal': metal.hexdigest(), 'turnip': turnip.hexdigest(), 'graphics': signed.hexdigest()}
 
 
@@ -1082,27 +1343,54 @@ def graphics_current(output, name):
 
 
 def turnip(output, inputs):
-    if not graphics_current(output, 'turnip'):
-        # The series is applied to the Mesa checkout in place: a changed series or ABI needs a fresh tree.
-        for name in ('mesa', 'abi', 'compile'):
-            shutil.rmtree(output / 'turnip' / name, ignore_errors=True)
-        turnip_sources(output, inputs)
+    result = output / 'turnip/libvulkan_freedreno.dylib'
+    if graphics_current(output, 'turnip') and result.is_file():
+        print(result)
+        return
+    key = graphics_versions()['turnip']
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    if pc['restore_tree'](cache_root, 'turnip', key, [('libvulkan_freedreno.dylib', result)]) is not None:
+        (output / 'turnip.inputs.sha256').write_text(key)
+        print(result)
+        return
+    # The series is applied to the Mesa checkout in place: a changed series or ABI needs a fresh tree.
+    for name in ('mesa', 'abi', 'compile'):
+        shutil.rmtree(output / 'turnip' / name, ignore_errors=True)
+    result.unlink(missing_ok=True)
+    turnip_sources(output, inputs)
     graphics_compile(output, inputs, 'turnip.py')
-    (output / 'turnip.inputs.sha256').write_text(graphics_versions()['turnip'])
+    (output / 'turnip.inputs.sha256').write_text(key)
+    pc['store_tree'](cache_root, 'turnip', key, [('libvulkan_freedreno.dylib', result)])
+
+
+def _graphics_cache_items(output):
+    gfx = output / 'graphics'
+    return [
+        ('NativeAdrenoMetal.bundle', gfx / 'NativeAdrenoMetal.bundle'),
+        ('adreno-firmware', gfx / 'adreno-firmware'),
+        ('erhai-metal-probe', gfx / 'erhai-metal-probe'),
+    ]
 
 
 def graphics(output, inputs):
-    if graphics_current(output, 'graphics'):
+    items = _graphics_cache_items(output)
+    if graphics_current(output, 'graphics') and all(
+            p.is_dir() if rel.endswith('.bundle') else p.is_file() for rel, p in items):
         return
-    if not graphics_current(output, 'metal'):
-        shutil.rmtree(output / 'metal', ignore_errors=True)
-        metal(output, inputs)
-        (output / 'metal.inputs.sha256').write_text(graphics_versions()['metal'])
-    if not graphics_current(output, 'turnip'):
-        turnip(output, inputs)
+    key = graphics_versions()['graphics']
+    pc = product_cache_tools()
+    cache_root = pc['resolve'](inputs)
+    if pc['restore_tree'](cache_root, 'graphics', key, items) is not None:
+        (output / 'graphics.inputs.sha256').write_text(key)
+        return
+    metal(output, inputs)
+    turnip(output, inputs)
     ensure_rcodesign(output, inputs)
+    shutil.rmtree(output / 'graphics', ignore_errors=True)
     graphics_compile(output, inputs, 'graphics.py')
-    (output / 'graphics.inputs.sha256').write_text(graphics_versions()['graphics'])
+    (output / 'graphics.inputs.sha256').write_text(key)
+    pc['store_tree'](cache_root, 'graphics', key, items)
 
 
 def data_capacity(layout):
@@ -1248,6 +1536,15 @@ def main():
     memory_map = args.memory_map or inputs / 'erhai-memory.json'
     if args.target in ('desktop','boot','firmware') and not memory_map.is_file():
         parser.error('Collect /sys/firmware/fdt on the target and run tools/erhai-memory.py --fdt TARGET.dtb --output ' + str(memory_map))
+    try:
+        _dispatch(args, output, inputs, mode, data_size, memory_map)
+    finally:
+        if not args.dry_run:
+            pc = product_cache_tools()
+            pc['prune'](pc['resolve'](inputs))
+
+
+def _dispatch(args, output, inputs, mode, data_size, memory_map):
     if args.target == 'bundle':
         bundle(output, inputs, args.layout, memory_map.resolve(), args.serial, args.recipe and args.recipe.resolve(),
                args.esp_files and args.esp_files.resolve(), args.dry_run, args.development)
@@ -1257,7 +1554,8 @@ def main():
         update_kernel(output, inputs)
         return
     if args.target in ('torch', 'dp', 'camera'):
-        extra_drivers(output, inputs)
+        ensure_driver_groups(output, inputs, ('torch', 'dp', 'camera'),
+                             {name: extra_version(name) for name in ('torch', 'dp', 'camera')})
         return
     if args.target in ('utilities', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
@@ -1339,46 +1637,17 @@ def main():
         return
     if args.target == 'boot':
         kernel_stamp = output / 'builder/out/k27/kernel.inputs.sha256'
-        if not (output / 'builder/out/k27/kernel.macho').is_file():
-            # A fresh output has no kernel to update yet: build it from scratch first.
-            run(sys.executable, __file__, 'kernel', '--inputs', inputs, '--output', output)
-        elif not kernel_stamp.is_file() or kernel_stamp.read_text() != kernel_version():
+        kver = kernel_version()
+        if not kernel.is_file():
+            # A fresh output has no kernel to update yet: restore from cache or build from scratch.
+            build_kernel_fresh(output, inputs)
+        elif not kernel_stamp.is_file() or kernel_stamp.read_text() != kver:
             update_kernel(output, inputs)
         name = 'kernelcollection-persistent.bin' if mode else 'kernelcollection.bin'
-        stamp = (output / name).with_suffix('.storage-version')
-        usb_stamp = (output / name).with_suffix('.usb-version')
-        wifi_stamp = (output / name).with_suffix('.wifi-version')
-        audio_stamp = (output / name).with_suffix('.audio-version')
-        gpu_stamp = (output / name).with_suffix('.gpu-version')
-        lighting_stamp = (output / name).with_suffix('.backlight-version')
-        touch_stamp = (output / name).with_suffix('.touch-version')
-        buttons_stamp = (output / name).with_suffix('.input-version')
-        thermal_stamp = (output / name).with_suffix('.thermal-version')
-        policy_stamp = (output / name).with_suffix('.policy-version')
-        video_stamp = (output / name).with_suffix('.video-version')
-        sensors_stamp = (output / name).with_suffix('.sensors-version')
-        bt_stamp = (output / name).with_suffix('.bluetooth-version')
-        power_stamp = (output / name).with_suffix('.power-version')
-        keyboard_stamp = (output / name).with_suffix('.keyboard-version')
-        extras_stale = any(not (output / name).with_suffix('.' + n + '-version').is_file() or
-                           (output / name).with_suffix('.' + n + '-version').read_text() != extra_version(n)
-                           for n in ('torch', 'dp', 'camera'))
-        if (extras_stale or not (output / name).is_file() or not stamp.is_file() or stamp.read_text() != storage_version()
-                or not usb_stamp.is_file() or usb_stamp.read_text() != usb_version()
-                or not wifi_stamp.is_file() or wifi_stamp.read_text() != wifi_tools()['kext_version']()
-                or not audio_stamp.is_file() or audio_stamp.read_text() != audio_tools()['version']()
-                or not keyboard_stamp.is_file() or keyboard_stamp.read_text() != keyboard_version(output)
-                or not power_stamp.is_file() or power_stamp.read_text() != power_version(output)
-                or not lighting_stamp.is_file() or lighting_stamp.read_text() != backlight_version()
-                or not touch_stamp.is_file() or touch_stamp.read_text() != touch_version()
-                or not buttons_stamp.is_file() or buttons_stamp.read_text() != input_version()
-                or not thermal_stamp.is_file() or thermal_stamp.read_text() != thermal_version()
-                or not policy_stamp.is_file() or policy_stamp.read_text() != policy_version()
-                or not video_stamp.is_file() or video_stamp.read_text() != video_version()
-                or not sensors_stamp.is_file() or sensors_stamp.read_text() != sensors_version()
-                or not bt_stamp.is_file() or bt_stamp.read_text() != bluetooth_version()
-                or not gpu_stamp.is_file() or gpu_stamp.read_text() != gpu_version()):
-            run(sys.executable, __file__, 'collection', '--output', output, '--inputs', inputs, *mode)
+        link_stamp = (output / name).with_suffix('.link-version')
+        expected_link = collection_link_version(args.persistent_data, digest(kernel), driver_versions())
+        if not (output / name).is_file() or not link_stamp.is_file() or link_stamp.read_text() != expected_link:
+            collection(output, inputs, args.persistent_data)
         firmware(output, inputs, args.esp, memory_map=memory_map)
         pack_boot(output, inputs, args.data_seed, args.trust_cache, args.persistent_data, args.esp, args.reset_after, memory_map, args.development, args.root_image,
                   args.project_image)

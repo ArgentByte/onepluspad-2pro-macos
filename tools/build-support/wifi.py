@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Stage the pinned WCN7860 sources, build the macOS services and installable Data overlay."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -62,11 +63,29 @@ def board():
 
 def kext_version():
     digest = hashlib.sha256()
+    digest.update(runpy.run_path(str(PROJECT / 'tools/build-support/audio.py'))['compiler_inputs']())
     for path in [PROJECT / 'pins/wifi.lock.toml', PROJECT / 'tools/build-support/wifi-kexts.py',
                  *sorted(p for p in KEXT.iterdir() if p.is_file() and p.suffix != '.license')]:
-        digest.update(path.read_bytes())
-    digest.update(repr(board()).encode())
+        digest.update(path.relative_to(PROJECT).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
+    digest.update(json.dumps(board(), sort_keys=True).encode())
     return digest.hexdigest()
+
+
+def artifacts_version():
+    """Content key covering every input to the WCN7860 userland services and firmware overlay."""
+    pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
+    fw_spec = board()['firmware']
+    meta = {'container': pin['container'], 'mac_sdk': pin['mac_sdk'], 'firmware': fw_spec}
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    paths = [
+        PROJECT / 'pins/wifi.lock.toml',
+        PROJECT / 'tools/build-support/wifi.py',
+        *sorted(p for p in SERVICES.rglob('*') if p.is_file() and p.suffix != '.license'),
+        *(PROJECT / 'firmware/vendor/erhai/WCN7860' / f['name'] for f in fw_spec),
+    ]
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    pc['hash_paths'](state, PROJECT, paths)
+    return state.hexdigest()
 
 
 def compile_services():
@@ -131,21 +150,36 @@ def trust(output, original):
 
 
 def artifacts(output, inputs, build):
+    work = output / 'wifi'
+    work.mkdir(exist_ok=True)
+    root = work / 'install'
+    stamp = work / '.artifacts-version'
+    key = artifacts_version()
+    if (stamp.is_file() and stamp.read_text() == key and (work / 'install.tar').is_file()
+            and all(p.is_file() for p, _ in install_entries(root))):
+        return root
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    cache_root = pc['resolve'](inputs)
+    if pc['restore_tree'](cache_root, 'wifi-user', key,
+                          [('install', root), ('install.tar', work / 'install.tar')]) is not None:
+        if all(p.is_file() for p, _ in install_entries(root)):
+            stamp.write_text(key)
+            return root
+        pc['evict'](cache_root, 'wifi-user', key)
+    shutil.rmtree(root, ignore_errors=True)
     tree = source(output, inputs, build['checkout'])
     stage(output, tree, False)
     sdk_pin = build['PIN']['mac_sdk']
     sdk = (inputs / sdk_pin['directory']).resolve()
     if not sdk.is_dir() or build['digest'](sdk / 'SDKSettings.json') != sdk_pin['settings_sha256']:
         raise ValueError(f'Supply the pinned macOS SDK at {sdk}')
-    image = build['container_image'](inputs, output / 'wifi')
+    image = build['container_image'](inputs, work)
     jobs = str(max(1, int(os.environ.get('ERHAI_BUILD_JOBS') or os.cpu_count() or 8)))
     subprocess.run(['docker', 'run', '--rm', '--platform', 'linux/amd64', '--network=none',
                     '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{output}:/build', '-v', f'{PROJECT}:/project:ro', '-v', f'{sdk}:/sdk:ro',
                     '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', f'JOBS={jobs}', image,
                     'python3', '/project/tools/build-support/wifi.py'], check=True)
-    work = output / 'wifi'
-    root = work / 'install'
     fw = root / 'Library/Firmware/WCN7860'
     fw.mkdir(parents=True, exist_ok=True)
     for f in board()['firmware']:
@@ -163,6 +197,8 @@ def artifacts(output, inputs, build):
             with path.open('rb') as data:
                 tar.addfile(info, data)
     (work / 'install.tar.tmp').replace(work / 'install.tar')
+    stamp.write_text(key)
+    pc['store_tree'](cache_root, 'wifi-user', key, [('install', root), ('install.tar', work / 'install.tar')])
     return root
 
 

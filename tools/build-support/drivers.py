@@ -472,59 +472,55 @@ def thermal_driver():
     compile_driver('PianoThermal', [thermal / 'PianoThermal.cpp'], [INCLUDE], descriptor=thermal / 'PianoThermal.json')
 
 
-def main():
-    sdk_headers()
-    display_abi()
-    common = ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1']
-    storage = [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk']
+def storage_group(persistent=False):
     platform_standin()
-    storage_driver()
-    compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'], storage, common)
-    backlight()
+    storage_driver(persistent=persistent)
+    compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'],
+                   [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk'], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
+    # drivers/common, like the storage drivers: the same stamp (tools/build storage_version) covers it.
     null_ethernet()
     compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
-    touch_driver()
-    input_driver()
-    graphics()
-    thermal_driver()
-    policy_driver()
-    bluetooth_driver()
-    video_driver()
-    usb_driver()
+
+
+def run_group(name):
+    if name == 'storage-ro':
+        storage_group(persistent=False)
+    elif name == 'storage-rw':
+        storage_group(persistent=True)
+    elif name == 'backlight':
+        backlight()
+    elif name == 'touch':
+        touch_driver()
+    elif name == 'input':
+        input_driver()
+    elif name == 'usb':
+        usb_driver()
+    elif name == 'gpu':
+        graphics()
+    elif name == 'thermal':
+        thermal_driver()
+    elif name == 'policy':
+        policy_driver()
+    elif name == 'video':
+        video_driver()
+    elif name == 'sensors':
+        sensors_driver()
+    elif name == 'bluetooth':
+        bluetooth_driver()
+    elif name in ('torch', 'dp', 'camera'):
+        extra_driver(name)
+    else:
+        raise ValueError(f'Unknown driver group: {name}')
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 2 and sys.argv[1] in ('--torch-only', '--dp-only', '--camera-only'):
-        extra_driver(sys.argv[1][2:-5])
-    elif sys.argv[1:] == ['--backlight-only']:
-        backlight()
-    elif sys.argv[1:] == ['--touch-only']:
-        touch_driver()
-    elif sys.argv[1:] == ['--input-only']:
-        input_driver()
-    elif sys.argv[1:] == ['--usb-only']:
-        usb_driver()
-    elif sys.argv[1:] == ['--gpu-only']:
-        graphics()
-    elif sys.argv[1:] == ['--thermal-only']:
-        thermal_driver()
-    elif sys.argv[1:] == ['--policy-only']:
-        policy_driver()
-    elif sys.argv[1:] == ['--video-only']:
-        video_driver()
-    elif sys.argv[1:] == ['--sensors-only']:
-        sensors_driver()
-    elif sys.argv[1:] == ['--bluetooth-only']:
-        bluetooth_driver()
-    elif sys.argv[1:] == ['--persistent-data']:
-        platform_standin()
-        storage_driver(persistent=True)
-    elif sys.argv[1:] in (['--storage-only'], ['--storage-only', '--persistent-data']):
-        platform_standin()
-        storage_driver(persistent='--persistent-data' in sys.argv[1:])
-        compile_driver('NativeRamBlock', [DRIVERS / 'common/ramblock/NativeRamBlock.cpp'],
-                       [INCLUDE, WORK / 'out/x12377/xnu-m/osfmk'], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'])
-        # drivers/common, like the storage drivers: the same stamp (tools/build storage_version) covers it.
-        null_ethernet()
+    if len(sys.argv) == 3 and sys.argv[1] == '--groups':
+        sdk_headers()
+        for group in sys.argv[2].split(','):
+            if group:
+                run_group(group)
+    elif sys.argv[1:] == ['--prepare-only']:
+        sdk_headers()
+        display_abi()
     else:
-        main()
+        sys.exit('Usage: drivers.py --prepare-only | --groups GROUP[,GROUP...]')

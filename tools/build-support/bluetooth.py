@@ -196,18 +196,34 @@ def _container_compile():
     sign(daemon, 'com.apple.bluetoothd', work / 'bluetoothd.entitlements.plist')
 
 
-def _runtime_version(src_dir):
+def _runtime_version():
+    """Content key covering every source, Apple OS pin, toolchain and script for the Bluetooth runtime."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
     image_lock = tomllib.loads((PROJECT / 'pins/image-tools.lock.toml').read_text())
-    h = hashlib.sha256()
-    h.update(Path(__file__).read_bytes())
-    h.update(repr(pin['desktop_collection']).encode())
-    h.update(repr(pin['signer']).encode())
-    h.update(repr(pin['mac_sdk']).encode())
-    h.update(repr(image_lock['native-desktop-recipe']).encode())
-    for p in sorted(src_dir.rglob('*')):
-        if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc':
-            h.update(p.relative_to(src_dir).as_posix().encode() + b'\0' + p.read_bytes() + b'\0')
+    kernel_lock = tomllib.loads((PROJECT / 'pins/kernel.lock.toml').read_text())
+    native_origin = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
+    apple_lock = tomllib.loads((PROJECT / 'pins/apple.lock.toml').read_text())
+    build_id = pin['desktop_collection']['build']
+    os_member = next(m for m in apple_lock['member'] if m['source'] == build_id and m['component'] == 'OS')
+    meta = {
+        'builder': pin['builder'],
+        'container': pin['container'],
+        'desktop_collection': pin['desktop_collection'],
+        'signer': pin['signer'],
+        'mac_sdk': pin['mac_sdk'],
+        'cltools': pin['cltools'],
+        'darling': pin['darling'],
+        'native_desktop_recipe': image_lock['native-desktop-recipe'],
+        'native_origin': native_origin,
+        'os_sha256': os_member.get('plain_sha256', os_member['sha256']),
+    }
+    h = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    pc = runpy.run_path(str(SUPPORT / 'product_cache.py'))
+    pc['hash_paths'](h, PROJECT, [
+        SUPPORT / 'bluetooth.py',
+        SUPPORT / 'darwin-ld',
+        SUPPORT / 'darling.py',
+    ])
     return h.hexdigest()
 
 
@@ -261,20 +277,29 @@ def trust(output, original):
 
 
 def artifacts(output, inputs, build):
+    bt = output / 'bluetooth'
+    work = bt / 'build'
+    runtime = bt / 'runtime'
+    install = bt / 'install'
+    version = _runtime_version()
+    stamp = bt / '.runtime-version'
+    if stamp.is_file() and stamp.read_text() == version and (bt / 'install.tar').is_file() and all(p.is_file() for p, _ in install_entries(install)):
+        return install
+    pc = runpy.run_path(str(SUPPORT / 'product_cache.py'))
+    cache_root = pc['resolve'](inputs)
+    bt.mkdir(parents=True, exist_ok=True)
+    if pc['restore_tree'](cache_root, 'bluetooth-user', version,
+                          [('install', install), ('install.tar', bt / 'install.tar')], private=True) is not None:
+        if all(p.is_file() for p, _ in install_entries(install)):
+            stamp.write_text(version)
+            return install
+        pc['evict'](cache_root, 'bluetooth-user', version)
     native = output / 'driver-inputs/native'
     native.parent.mkdir(exist_ok=True)
     image_lock = tomllib.loads((PROJECT / 'pins/image-tools.lock.toml').read_text())
     pin = image_lock['native-desktop-recipe']
     build['checkout']('native', {'url': pin['git'], 'commit': pin['commit']}, inputs, native)
     src = native / 'tooling/native/piano-bluetooth'
-    bt = output / 'bluetooth'
-    work = bt / 'build'
-    runtime = bt / 'runtime'
-    install = bt / 'install'
-    version = _runtime_version(src)
-    stamp = bt / '.runtime-version'
-    if stamp.is_file() and stamp.read_text() == version and (bt / 'install.tar').is_file() and all(p.is_file() for p, _ in install_entries(install)):
-        return install
 
     build['ensure_rcodesign'](output, inputs)
 
@@ -425,6 +450,8 @@ done'''
                 tar.addfile(info, data)
     tar_tmp.replace(bt / 'install.tar')
     stamp.write_text(version)
+    pc['store_tree'](cache_root, 'bluetooth-user', version,
+                     [('install', install), ('install.tar', bt / 'install.tar')], private=True)
     return install
 
 

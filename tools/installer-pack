@@ -20,6 +20,59 @@ from layout import GIB, SECTOR, need, data_capacity_mib
 sys.path.insert(0, str(REPO / 'image'))
 from packed_ramdisk import split
 from root_inputs import STAMP, recorded
+sys.path.insert(0, str(REPO / 'tools/build-support'))
+import product_cache
+
+
+def sparse_cache_key(root_sha256, root_bytes):
+    """Content key for a cached root.sparse: raw root digest, logical length, and sparse encoder."""
+    state = hashlib.sha256(f'{root_sha256}\0{root_bytes}\0'.encode())
+    state.update((REPO / 'tools/installer/sparse.py').read_bytes())
+    return state.hexdigest()
+
+
+def reuse_root_sparse(cache_root, root_path, root_inputs_path, destination):
+    """Reuse a cached root.sparse matching root_path's content digest. Returns (root_sha256, sparse_sha256) or None."""
+    root_bytes = root_path.stat().st_size
+    record = recorded(root_inputs_path)
+    if not record or 'root_sha256' not in record:
+        return None
+    candidate_sha = record['root_sha256']
+    key = sparse_cache_key(candidate_sha, root_bytes)
+    if not (Path(cache_root) / 'root-sparse' / key / '.complete').is_file():
+        return None
+    if digest(root_path) != candidate_sha:
+        return None
+    meta = product_cache.restore_tree(
+        cache_root, 'root-sparse', key, [('root.sparse', destination)],
+        hardlink_items=('root.sparse',), private=True,
+    )
+    if not meta:
+        return None
+    sparse_sha = meta.get('sparse_sha256', '')
+    if (meta.get('root_sha256') != candidate_sha or meta.get('root_bytes') != root_bytes
+            or len(sparse_sha) != 64 or not destination.is_file()
+            or destination.stat().st_size != meta.get('sparse_bytes')
+            or logical_size(destination) != root_bytes):
+        destination.unlink(missing_ok=True)
+        product_cache.evict(cache_root, 'root-sparse', key)
+        return None
+    return candidate_sha, sparse_sha
+
+
+def store_root_sparse(cache_root, root_path, sparse_path, root_sha256, sparse_sha256):
+    """Publish a newly encoded root.sparse into the shared product cache."""
+    if not sparse_path.is_file():
+        return
+    root_bytes = root_path.stat().st_size
+    sparse_bytes = sparse_path.stat().st_size
+    product_cache.store_tree(
+        cache_root, 'root-sparse', sparse_cache_key(root_sha256, root_bytes),
+        [('root.sparse', sparse_path)],
+        metadata=dict(root_sha256=root_sha256, root_bytes=root_bytes,
+                      sparse_bytes=sparse_bytes, sparse_sha256=sparse_sha256),
+        hardlink_items=('root.sparse',), private=True,
+    )
 
 
 def project_identity(payload):
@@ -57,6 +110,8 @@ def main():
     p.add_argument('--inputs', type=Path, help='Pinned tool download cache')
     p.add_argument('--native', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--root-code-sha256', help=argparse.SUPPRESS)
+    p.add_argument('--root-sha256', help=argparse.SUPPRESS)
+    p.add_argument('--root-sparse-sha256', help=argparse.SUPPRESS)
     p.add_argument('--root-inputs', type=Path, help=argparse.SUPPRESS)
     p.add_argument('--installer-image', type=Path)
     p.add_argument('--root', type=Path, help='Complete raw root.img, including manifest')
@@ -96,22 +151,35 @@ def main():
     if not args.native:
         build = runpy.run_path(str(REPO / 'tools/build'))
         container = build['container_image'](args.inputs.resolve(), out)
+        cpus = str(max(1, min(int(os.environ.get('ERHAI_BUILD_JOBS') or 8), os.cpu_count() or 1)))
         command = ['docker', 'run', '--rm', '--network=none', '--platform=linux/amd64',
-                   '--memory=14g', '--memory-swap=20g', '--cpus', str(min(8, os.cpu_count() or 1)), '--user', f'{os.getuid()}:{os.getgid()}',
+                   '--memory=14g', '--memory-swap=20g', '--cpus', cpus, '--user', f'{os.getuid()}:{os.getgid()}',
                    '-v', f'{REPO}:/project:ro', '-v', f'{out}:/output', '-e', 'PYTHONDONTWRITEBYTECODE=1']
         # The inventory names root.img by device, inode, size and mtime: check it here, outside the container.
         # The input identity the volume build recorded beside root.img travels into the container with it.
         args.root_inputs = args.root.resolve().parent / STAMP
         need(args.root_inputs.is_file(), f'No {STAMP} beside {args.root}; rebuild the desktop volumes')
-        native_args = ['--root-code-sha256', root_code(args.root.resolve()),
-                       '--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
-                       '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
-        for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'entry', 'memory_map', 'root_inputs'):
-            path = getattr(args, key)
-            if path:
-                command += ['-v', f'{path.resolve()}:/input/{key}:ro']
-                native_args += ['--' + key.replace('_', '-'), '/input/' + key]
-        subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
+        code_sha = root_code(args.root.resolve())
+        cache_root = product_cache.resolve(args.inputs)
+        try:
+            reused = reuse_root_sparse(cache_root, args.root.resolve(), args.root_inputs, out / 'root.sparse')
+            native_args = ['--root-code-sha256', code_sha,
+                           '--native', '--inputs', '/input', '--output', '/output', '--version', args.version,
+                           '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
+            if reused:
+                native_args += ['--root-sha256', reused[0], '--root-sparse-sha256', reused[1]]
+            for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'entry', 'memory_map', 'root_inputs'):
+                path = getattr(args, key)
+                if path:
+                    command += ['-v', f'{path.resolve()}:/input/{key}:ro']
+                    native_args += ['--' + key.replace('_', '-'), '/input/' + key]
+            subprocess.run([*command, container, 'python3', '/project/tools/installer-pack', *native_args], check=True)
+            if not reused:
+                manifest = json.loads((out / 'install.json').read_text())
+                store_root_sparse(cache_root, args.root.resolve(), out / 'root.sparse',
+                                  manifest['root_sha256'], manifest['files']['root']['sha256'])
+        finally:
+            product_cache.prune(cache_root)
         print(out / 'install.json')
         return
     files = {}
@@ -131,8 +199,15 @@ def main():
     if args.entry:
         # The tablet composes the dual-boot entry from this and its Ubuntu kernel (boot/select/launcher/install).
         add('entry', args.entry, 'macos-entry.bin')
-    root_hash = encode(args.root, out / 'root.sparse')
-    add('root', out / 'root.sparse', 'root.sparse')
+    sparse_target = out / 'root.sparse'
+    if args.root_sha256 and args.root_sparse_sha256:
+        need(sparse_target.is_file() and logical_size(sparse_target) == args.root.stat().st_size,
+             'Reused root.sparse does not match root.img')
+        root_hash = args.root_sha256
+        files['root'] = dict(name='root.sparse', bytes=sparse_target.stat().st_size, sha256=args.root_sparse_sha256)
+    else:
+        root_hash, sparse_hash = encode(args.root, sparse_target, return_sparse_sha256=True)
+        files['root'] = dict(name='root.sparse', bytes=sparse_target.stat().st_size, sha256=sparse_hash)
     # Root identity is the raw disk's content digest, independent of sparse chunking.
     # The installer refuses a tablet whose memory map differs, and an update over a system volume of other code or inputs.
     version = dict(version=args.version, root_sha256=root_hash, data_bytes=args.data_size_mib * 1024 ** 2,

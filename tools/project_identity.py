@@ -82,7 +82,7 @@ def stage(directory):
     target = directory / 'Library/Application Support' / NAME
     target.mkdir(parents=True, exist_ok=True)
     date = datetime.fromtimestamp(int(os.environ['SOURCE_DATE_EPOCH']), timezone.utc) if 'SOURCE_DATE_EPOCH' in os.environ else datetime.now(timezone.utc)
-    (target / 'VERSION').write_text(f'{version()}\ncommit={revision()}\nbuilt={date.isoformat()}\n')
+    (target / 'VERSION').write_text(f'{version()}\ncommit={revision()}\nbuilt={date.date().isoformat()}\n')
     shutil.copyfile(ROOT / 'NOTICE', target / 'NOTICE')
     shutil.copyfile(ROOT / 'LICENSE', target / 'LICENSE')
     for source in (ROOT / 'LICENSES').glob('*.txt'):

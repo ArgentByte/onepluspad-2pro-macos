@@ -19,16 +19,21 @@ def logical_size(path):
     return Path(path).stat().st_size
 
 
-def encode(source, destination, first_lba=None):
+def encode(source, destination, first_lba=None, *, return_sparse_sha256=False):
     """Stream conversion; patch FAT32 hidden-sector fields when installing ESP."""
     size = Path(source).stat().st_size
     if size % BLOCK:
         raise ValueError('Image must have a 4 KiB logical length')
+    chunk_size = 4 * 1024 * 1024
+    expected_chunks = (size + chunk_size - 1) // chunk_size
+    header = struct.pack('<IHHHHIIII', MAGIC, 1, 0, 28, 12, BLOCK, size // BLOCK, expected_chunks, 0)
     content_hash = hashlib.sha256()
+    sparse_hash = hashlib.sha256(header) if return_sparse_sha256 else None
+    zero = bytes(chunk_size)
     with Path(source).open('rb') as src, Path(destination).open('wb') as dst:
-        dst.write(bytes(28))
+        dst.write(header)
         chunks = 0
-        while data := src.read(4 * 1024 * 1024):
+        while data := src.read(chunk_size):
             offset = src.tell() - len(data)
             if first_lba is not None:
                 if offset == 0:
@@ -43,14 +48,23 @@ def encode(source, destination, first_lba=None):
             content_hash.update(data)
             count = len(data) // BLOCK
             # All-zero extents are explicit FILL, never DONT_CARE on reused space.
-            if data == bytes(len(data)):
-                dst.write(struct.pack('<HHIII', 0xCAC2, 0, count, 16, 0))
+            if (len(data) == chunk_size and data == zero) or (len(data) != chunk_size and data == bytes(len(data))):
+                record = struct.pack('<HHIII', 0xCAC2, 0, count, 16, 0)
+                dst.write(record)
+                if sparse_hash is not None:
+                    sparse_hash.update(record)
             else:
-                dst.write(struct.pack('<HHII', 0xCAC1, 0, count, 12 + len(data)))
+                record = struct.pack('<HHII', 0xCAC1, 0, count, 12 + len(data))
+                dst.write(record)
                 dst.write(data)
+                if sparse_hash is not None:
+                    sparse_hash.update(record)
+                    sparse_hash.update(data)
             chunks += 1
-        dst.seek(0)
-        dst.write(struct.pack('<IHHHHIIII', MAGIC, 1, 0, 28, 12, BLOCK, size // BLOCK, chunks, 0))
+        if chunks != expected_chunks:
+            raise ValueError(f'Source length changed while encoding {source}')
+    if return_sparse_sha256:
+        return content_hash.hexdigest(), sparse_hash.hexdigest()
     return content_hash.hexdigest()
 
 

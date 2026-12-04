@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build, sign and stage native desktop utilities."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import runpy
@@ -15,11 +17,43 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/piano-torch', 'usr/local/bi
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
             'usr/local/bin/erhai-bench', 'usr/local/libexec/pianousb-shell',
             'usr/local/libexec/erhai-osk')
+REQUIRED = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
+            'Library/LaunchDaemons/com.unixnu.pianousb-shell.plist',
+            'Library/LaunchAgents/org.erhai.osk.plist')
 
 
 def install_entries(directory):
     return [(p, 0o755 if p.relative_to(directory).as_posix() in BINARIES else 0o644)
             for p in sorted(directory.rglob('*')) if p.is_file()]
+
+
+def version():
+    """Content key covering every source, header, pin and tool that builds the native utilities."""
+    pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
+    kernel_lock = tomllib.loads((PROJECT / 'pins/kernel.lock.toml').read_text())
+    native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
+    meta = {
+        'builder': pin['builder'],
+        'container': pin['container'],
+        'mac_sdk': pin['mac_sdk'],
+        'signer': pin['signer'],
+        'cltools': pin['cltools'],
+        'darling': pin['darling'],
+        'native': native,
+    }
+    state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    paths = [
+        PROJECT / 'VERSION',
+        PROJECT / 'tools/project_identity.py',
+        PROJECT / 'tools/build-support/utilities.py',
+        PROJECT / 'tools/build-support/darwin-ld',
+        PROJECT / 'tools/build-support/darling.py',
+        *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'usb-shell', 'osk')),
+        *sorted((PROJECT / 'drivers/soc/camera').glob('*.h')),
+    ]
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    pc['hash_paths'](state, PROJECT, paths)
+    return state.hexdigest()
 
 
 def _container_compile():
@@ -56,18 +90,35 @@ def artifacts(output, inputs, build):
     work = output / 'utilities'
     work.mkdir(exist_ok=True)
     root = work / 'install'
+    stamp = work / '.utilities-version'
+    key = version()
+    if (stamp.is_file() and stamp.read_text() == key and (work / 'install.tar').is_file()
+            and all((root / rel).is_file() for rel in REQUIRED)):
+        return root
+    pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
+    cache_root = pc['resolve'](inputs)
+    if pc['restore_tree'](cache_root, 'utilities', key,
+                          [('install', root), ('install.tar', work / 'install.tar')]) is not None:
+        if all((root / rel).is_file() for rel in REQUIRED):
+            stamp.write_text(key)
+            return root
+        pc['evict'](cache_root, 'utilities', key)
     shutil.rmtree(root, ignore_errors=True)
     build['ensure_native_checkout'](output, inputs)
     build['ensure_rcodesign'](output, inputs)
     build['graphics_compile'](output, inputs, 'utilities.py')
-    with tarfile.open(work / 'install.tar', 'w') as tar:
+    tar_tmp = work / 'install.tar.tmp'
+    with tarfile.open(tar_tmp, 'w') as tar:
         for path, mode in install_entries(root):
             path.chmod(mode)
             info = tar.gettarinfo(path, arcname=path.relative_to(root).as_posix())
-            info.uid = info.gid = 0
+            info.uid = info.gid = info.mtime = 0
             info.uname, info.gname = 'root', 'wheel'
             with path.open('rb') as stream:
                 tar.addfile(info, stream)
+    tar_tmp.replace(work / 'install.tar')
+    stamp.write_text(key)
+    pc['store_tree'](cache_root, 'utilities', key, [('install', root), ('install.tar', work / 'install.tar')])
     return root
 
 
