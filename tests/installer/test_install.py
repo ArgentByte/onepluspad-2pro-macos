@@ -90,13 +90,15 @@ def macos_entry(path, shim=b'macos-new'):
     return path
 
 
-def entry_boot(entry):
-    # boot_a as the composer on the tablet writes it from a Linux Image, with a stand-in AVB footer.
+def entry_boot(entry, packed=True):
+    # boot_a as the composer on the tablet writes it from a Linux Image, with a stand-in AVB footer; composers before
+    # 0.2.2 stored the kernel uncompressed.
     image = bytearray(4096)
     struct.pack_into('<IIQQ', image, 0, 0xd503201f, 0x14000000 | (64 - 4) // 4, 0, 8192)
     image[56:60] = b'ARMd'
     parts = COMPOSER['read_entry'](entry)
     kernel = COMPOSER['compose_kernel'](bytes(image), parts['selector'], parts['shim'])
+    kernel = COMPOSER['pack_kernel'](kernel) if packed else kernel
     return COMPOSER['write_v2'](kernel, b'ramd', b'dtb!', b'rdinit=/init', 0, (0, 0, 0, 0)) + b'AVBf' + bytes(60)
 
 
@@ -785,10 +787,11 @@ class Acceptance(unittest.TestCase):
                 identity.pack(ecid, mac)
 
     def test_dual_update_leaves_boot_a_to_ubuntu(self):
-        # boot_a is the entry the tablet composed, with this bundle's or another build's macOS half, or Android
-        # after a switch. The ESP is updated; boot_a is read, never written.
+        # boot_a is the entry the tablet composed, with this bundle's or another build's macOS half or by an older
+        # composer, or Android after a switch. The ESP is updated; boot_a is read, never written.
         cases = [(entry_boot(self.bundle / 'entry'), False),
                  (entry_boot(macos_entry(self.root / 'older-entry', shim=b'macos-old')), True),
+                 (entry_boot(self.bundle / 'entry', packed=False), True),
                  (sealed_boot(b'ANDROID!plain'), False)]
         for i, (live, stale) in enumerate(cases):
             with self.subTest(i=i):

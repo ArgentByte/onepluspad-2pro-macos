@@ -119,7 +119,7 @@ python3 tools/install --serial DEVICE_SERIAL --bundle /path/to/build/bundle-maco
 
 - 新安装包的系统卷和 Data 容量要和已装的一样。安装器核对系统卷的代码身份（全部程序的代码签名哈希）、构建输入（Apple 系统映像、系统卷里的文件和组装脚本）和 Data 长度，不要求镜像逐字节相同，所以重新克隆仓库、换目录重建之后照样能升级。换系统卷或者改 Data 容量要重新安装。
 - ESP 上没有可识别的 `VERSION` 时拒绝，不猜兼容性。
-- 双系统时，`boot_a` 归 Ubuntu 管，入口由 Ubuntu 生成。`boot_a` 里入口的 macOS 一半和新安装包的不同时，安装器最后打印一行 NEXT：用新的 `macos-entry.bin` 再做一次[双系统](#双系统)第 3 步。
+- 双系统时，`boot_a` 归 Ubuntu 管，入口由 Ubuntu 生成。`boot_a` 里入口的 macOS 一半和新安装包的不同，或者入口是 0.2.2 之前的合成器生成的（内核未压缩）时，安装器最后打印一行 NEXT：用新的 `macos-entry.bin` 再做一次[双系统](#双系统)第 3 步。
 
 按[准备](#准备)构建新版本的安装包，布局和已装的一致；平板进 fastboot，先预览、再执行：
 

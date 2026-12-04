@@ -119,7 +119,7 @@ The installer decides from the installed `VERSION` whether an upgrade applies; i
 
 - The new bundle's system volume and Data capacity must match the installed ones. The installer checks the system volume's code identity (the code-signing hashes of all its programs), its build inputs (the Apple system images, the files on the volume and the scripts that assemble it) and the Data length, not the image bytes, so a fresh clone or a rebuild in another directory still upgrades in place. Changing the system volume or the Data capacity needs a new installation.
 - Without a recognizable `VERSION` on the ESP it refuses rather than guess compatibility.
-- With dual boot, `boot_a` belongs to Ubuntu, which composes the entry. When the entry in `boot_a` carries a different macOS half from the new bundle's, the installer ends with a NEXT line: run step 3 of [dual boot](#dual-boot) again with the new `macos-entry.bin`.
+- With dual boot, `boot_a` belongs to Ubuntu, which composes the entry. When the entry in `boot_a` carries a different macOS half from the new bundle's, or a composer before 0.2.2 made it (with an uncompressed kernel), the installer ends with a NEXT line: run step 3 of [dual boot](#dual-boot) again with the new `macos-entry.bin`.
 
 Build the new version's bundle as in [preparation](#preparation), with the installed layout; put the tablet in fastboot, preview, then execute:
 

@@ -54,14 +54,15 @@ def memory_identity(record):
 
 def entry_differs(live, entry_file):
     """Whether a boot_a image that is a coexistence entry composed on the tablet carries another selector or BootShim
-    than the bundle's macOS entry file; None when boot_a is not such an entry."""
+    than the bundle's macOS entry file, or was composed before entries stored their kernel compressed; None when
+    boot_a is not such an entry."""
     composer = runpy.run_path(str(COMPOSER))
     parts = composer['read_v2'](live)
     linux = parts and composer['split_kernel'](parts['kernel'])
     if not linux:
         return None
     entry = composer['read_entry'](entry_file)
-    return composer['compose_kernel'](linux, entry['selector'], entry['shim']) != parts['kernel']
+    return not parts['compressed'] or composer['compose_kernel'](linux, entry['selector'], entry['shim']) != parts['kernel']
 
 
 class Installer:
