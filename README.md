@@ -7,7 +7,7 @@
 
 一加平板 2 Pro 直接运行 macOS，支持触控、压感手写笔和磁吸键盘，骁龙 8 至尊版的 CPU 性能介于 Apple M2 与 M3 之间。
 
-[![release](https://img.shields.io/badge/release-v0.3.0_preview-orange)](CHANGELOG.md) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![release](https://img.shields.io/badge/release-v0.4.0_preview-orange)](CHANGELOG.md) ![macOS](https://img.shields.io/badge/macOS-27.3-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [亮点](#亮点) · [支持状态](#支持状态) · [安装](#安装) · [常见问题](#常见问题) · [工作原理](#工作原理) · [赞助](#赞助) · [English](README.en.md)
 
@@ -41,28 +41,28 @@
 | ✅ | 性能 | 八核 CPU 全部启用；16 GB 内存机型可用约 14.8 GiB |
 | ✅ | 存储 | 安装于设备内置存储，数据在重启后保留 |
 | ✅ | 显示与图形 | Adreno 830 硬件加速，120 Hz 刷新率，支持[五档 HiDPI 缩放](docs/hidpi.md) |
-| 🟡 | 亮度与旋转 | 支持亮度调节与四个方向自动旋转，触控方向随之调整；暂不支持自动亮度 |
-| ✅ | 触控屏 | 支持手指直接操作；没有键盘盖时，用屏幕键盘输入文字和密码，锁屏和登录窗口也可用 |
+| ✅ | 亮度与旋转 | 支持亮度调节、原生自动亮度与四个方向自动旋转，触控方向随之调整 |
+| ✅ | 触控屏 | 原生多点触控，支持手指直接操作、惯性滚动、双指缩放与多指手势；取下键盘盖且无外接键盘时自动显示屏幕键盘，接回时自动收起，锁屏和登录窗口也可用 |
 | ✅ | 手写笔 | 支持书写、压感与倾斜；暂不支持在 macOS 下为手写笔充电 |
 | ✅ | 键盘盖 | 键盘按 Mac 键位工作（空格两侧是 Command，外侧是 Option，放大镜键当 fn），媒体键、Caps Lock 指示灯与触控板 |
 | ✅ | 触控板 | 键盘盖触控板以原生触控板工作：轻点、拖移、辅助点按、惯性滚动、缩放；三指或四指切换桌面、打开调度中心；可在系统设置的“触控板”里调整 |
 | ✅ | Wi‑Fi | 通过系统 Wi‑Fi 菜单连接 5 GHz WPA2 网络 |
 | ✅ | 音频 | 六扬声器播放；内置双麦克风录音，48 kHz 双声道 |
-| ✅ | 电池与充电 | 显示电量；原装 67 W SUPERVOOC 充电器与支持 PPS 的 USB PD 充电器经两颗电荷泵直充，其他 USB PD 与 QC 充电器以 9 V 充电；充满后自动停止，充电电压与电流随电芯温度调整。电脑 USB 口供电不足，连接时电量仍会下降 |
+| ✅ | 电池与充电 | 显示电量，低电量时提示并在电量耗尽前自动进入睡眠；原装 67 W SUPERVOOC 充电器与支持 PPS 的 USB PD 充电器经两颗电荷泵直充，其他 USB PD 与 QC 充电器以 9 V 充电；充满后自动停止，充电电压与电流随电芯温度调整。电脑 USB 口供电不足，连接时电量仍会下降 |
 | ✅ | 睡眠与唤醒 | 支持电源键、打开键盘盖或定时唤醒，唤醒后 Wi‑Fi 自动重连；合上键盘盖时熄屏 |
 | ✅ | 温度保护 | 读取硬件温度，过热时自动降频 |
 | 🟡 | 相机 | 通过 ErhaiCamera 应用拍照，前后摄均可用（固定焦点）；暂不支持录像，其他应用无法调用 |
 | ✅ | 手电筒 | 在终端运行 `piano-torch on` 开启，`piano-torch off` 关闭 |
 | ✅ | 多系统 | 可与 Ubuntu、Android 共存；通过 UniXNU 启动菜单或 `boot-switch` 切换 |
-| 🟡 | USB-C 外设 | 暂不支持外接 USB 设备与扩展坞；接着扩展坞开机可能反复重启，开机前请拔下 |
-| 🟡 | 蓝牙 | 支持配对 Apple Magic Mouse；暂不支持配对键盘与耳机 |
+| ✅ | USB-C 外设 | 支持外接 USB 设备与扩展坞（键盘、鼠标、U 盘等），支持 5 V OTG 供电与带独立供电的扩展坞 |
+| ✅ | 蓝牙 | 支持经典蓝牙与低功耗蓝牙，可配对键盘、鼠标与耳机，配对信息在重启后保留 |
 | 🟡 | 视频播放 | 硬件解码默认关闭，由 CPU 软件解码，可正常播放但功耗较高 |
 | ❌ | 外接显示器 | 暂不支持画面输出 |
 | ❌ | 深度待机 | 开发中 |
 | ❌ | Apple 账户、iCloud、App Store、系统在线更新、FileVault | 依赖 Mac 的安全芯片，本设备不具备 |
 | ❌ | x86 应用 | 仅支持 arm64 应用 |
 
-**后续计划**：深度待机；外接显示器、蓝牙键盘与耳机、手写笔充电。
+**后续计划**：深度待机；外接显示器、手写笔充电。
 
 ## 安装
 
