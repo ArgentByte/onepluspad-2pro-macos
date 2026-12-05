@@ -190,6 +190,7 @@ def backlight():
             'display-smoothness.patch',
             'gop-native-scaling.patch',
             'hidpi-board-limits.patch',
+            'hidpi-cpu-fallback.patch',
         ):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', DRIVERS / 'soc/display' / name)
