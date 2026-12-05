@@ -68,7 +68,8 @@ static inline bool erhai_osk_is_external_keyboard(const char *ioClass,
 static inline ErhaiOskDecision erhai_osk_evaluate(ErhaiOskPolicy *p,
                                                   bool coverAttached,
                                                   unsigned externalCount,
-                                                  bool oskEnabled) {
+                                                  bool oskEnabled,
+                                                  bool switchControlActive) {
     p->coverAttached = coverAttached;
     p->externalCount = externalCount;
     const bool hasKeyboard = coverAttached || externalCount > 0;
@@ -79,8 +80,12 @@ static inline ErhaiOskDecision erhai_osk_evaluate(ErhaiOskPolicy *p,
     p->lastHasKeyboard = hasKeyboard;
     if (!changed) return out;
 
-    // Only the Accessibility Keyboard's own switch is touched: turning it on makes universalaccessd show the keyboard
-    // panel (and set AssistiveControlType itself), and turning it off leaves Switch Control and other panels alone.
+    // Never interfere when Switch Control is active.
+    if (switchControlActive) {
+        out.reason = "switch-control-active";
+        return out;
+    }
+
     if (!hasKeyboard) {
         if (oskEnabled) {
             out.reason = wasInit ? "already-shown" : "startup-already-shown";
