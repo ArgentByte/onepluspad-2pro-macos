@@ -389,3 +389,8 @@ run = '''
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iboot/darwin -Ifirmware/diagnostic -Ifirmware/boot-manager tests/linux_uefi/test_fdt_transplant.c -L"$OUT" -lfdt -o "$OUT/t"
 "$OUT/t" tests/linux_uefi/fixtures/android-live-sanitized.dtb tests/linux_uefi/fixtures/sm8750-erhai.dtb
 '''
+
+[[test]]
+name = "linux-uefi-staging"
+paths = ["tools/boot-switch/linux/", "boot/menu/config.py", "tests/linux_uefi/test_linux_uefi.py", "tests/linux_uefi/fixtures/"]
+run = "python3 tests/linux_uefi/test_linux_uefi.py"
