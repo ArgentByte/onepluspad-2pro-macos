@@ -11,7 +11,7 @@ def run(*args): subprocess.run([str(a) for a in args],check=True)
 sdk=os.environ['MACOS_SDK']
 cc=os.environ.get('CC','/usr/lib/llvm-21/bin/clang')
 run(cc,'-target','arm64e-apple-macos14.0','-isysroot',sdk,'-std=c11','-D_DARWIN_C_SOURCE','-O2','-Wall','-Wextra','-Werror','-c',root/'erhai-bench.c','-o',out/'bench.o')
-run(os.environ['LD'],'-arch','arm64e','-platform_version','macos','14.0','26.1','-syslibroot',sdk,'-o',out/'erhai-bench-macos',out/'bench.o','-framework','IOKit','-framework','CoreFoundation','-lSystem')
+run(os.environ['LD'],'-arch','arm64e','-platform_version','macos','14.0','26.1','-syslibroot',sdk,'-o',out/'erhai-bench-macos',out/'bench.o','-framework','IOKit','-framework','CoreFoundation','-framework','CoreGraphics','-lSystem')
 run(os.environ['SIGNER'],'sign','--config-file','/dev/null','--binary-identifier','org.unixnu.erhai-bench',out/'erhai-bench-macos')
 run(cc,'--target=aarch64-linux-gnu','--gcc-toolchain=/usr','-std=c11','-O2','-Wall','-Wextra','-Werror','-pthread',root/'erhai-bench.c','-o',out/'erhai-bench-linux')
 # Reuse the project's CodeDirectory reader; expose exactly the hash needed by trust_bundle.

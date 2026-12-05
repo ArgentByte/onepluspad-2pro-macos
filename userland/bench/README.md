@@ -21,5 +21,6 @@ PianoThermal 的 `kern.erhai_cpu.mode`：0 恢复启动档，1 固定档，2 负
 - `erhai-bench trace <on|off|dump|capture [s=10] [prefix]|analyze <gpu.bin> <disp.bin>>`：开关并读取 `PianoA830` 与 `NativeGopDisplay` 的默认关闭时间戳环（`machdep.erhai_trace_{gpu,display}[_on]`），输出 JSON 格式的帧间隔与每帧各段耗时分解（提交、GPU 渲染、等栅栏、翻页锁存、GPU 频率）。
 - `erhai-bench touchlat [samples=50] [settle_ms=150]`：触摸移动注入到首个上屏帧锁存的延迟（macOS `machdep.erhai_touch_inject` `move_abs` 到首个 `kErhaiTraceShown`；Linux `uinput` 移动到首个 `drm_vblank_event_delivered`）。
 - `erhai-bench telemetry [s=10]`：采集 CPU 各簇频率驻留增量、GPU 频率、电池电流/电压/温度。
+- `erhai-bench modes [WxH]`（macOS）：列出主屏的全部显示模式（含 HiDPI 档位），带 `WxH` 时把当前会话切到该尺寸的 HiDPI 模式；要在控制台用户的会话里运行。
 
 比较时固定分辨率、刷新率、供电、温度起点、线程数、工具版本和操作脚本；每种配置至少三次，保留每次结果并报告中位数。先测 mode=0，再测 mode=2，最后用相同二进制工作负载测 Ubuntu；另记温度及频率读回。帧数在相同操作时间窗内独立测，不与 CPU 压力测试同时跑。

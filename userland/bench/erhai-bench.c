@@ -23,6 +23,7 @@
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <mach/mach_time.h>
 #include <sys/sysctl.h>
@@ -1400,6 +1401,49 @@ static long online_cpus(void) {
     return (n > 0 && n <= 1024) ? n : 8;
 }
 
+#ifdef __APPLE__
+// The main display's modes, duplicates at half the pixel size included (the HiDPI modes). `modes WxH` switches to the HiDPI
+// mode of that size for the console session (kept after exit, until logout or the next switch); run it in that session.
+static int cmd_modes(const char *want) {
+    unsigned w = 0, h = 0;
+    if (want && sscanf(want, "%ux%u", &w, &h) != 2) return 2;
+    const void *key[] = {kCGDisplayShowDuplicateLowResolutionModes}, *val[] = {kCFBooleanTrue};
+    CFDictionaryRef opt = CFDictionaryCreate(NULL, key, val, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    const CGDirectDisplayID display = CGMainDisplayID();
+    CFArrayRef all = CGDisplayCopyAllDisplayModes(display, opt);
+    CFRelease(opt);
+    if (!all) {
+        fprintf(stderr, "no display modes (not in a window server session?)\n");
+        return 1;
+    }
+    CGDisplayModeRef current = CGDisplayCopyDisplayMode(display), pick = NULL;
+    for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(all, i);
+        const size_t mw = CGDisplayModeGetWidth(m), mh = CGDisplayModeGetHeight(m);
+        const size_t pw = CGDisplayModeGetPixelWidth(m), ph = CGDisplayModeGetPixelHeight(m);
+        printf("%c %zux%zu pixels %zux%zu %.0f Hz\n", current && CFEqual(m, current) ? '*' : ' ', mw, mh, pw, ph,
+               CGDisplayModeGetRefreshRate(m));
+        if (w && !pick && mw == w && mh == h && pw == 2 * mw && ph == 2 * mh) pick = m;
+    }
+    int rc = 0;
+    if (w && !pick) {
+        fprintf(stderr, "no HiDPI mode %ux%u\n", w, h);
+        rc = 1;
+    } else if (pick) {
+        CGDisplayConfigRef config;
+        CGError err = CGBeginDisplayConfiguration(&config);
+        if (!err) err = CGConfigureDisplayWithDisplayMode(config, display, pick, NULL);
+        if (!err) err = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        else CGCancelDisplayConfiguration(config);
+        printf("set %ux%u: %s (CGError %d)\n", w, h, err ? "failed" : "ok", (int)err);
+        rc = err ? 1 : 0;
+    }
+    if (current) CGDisplayModeRelease(current);
+    CFRelease(all);
+    return rc;
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 2) goto usage;
     if (!strcmp(argv[1], "freq") && argc == 2) return cmd_frequency();
@@ -1465,6 +1509,9 @@ int main(int argc, char **argv) {
         if (secs < 1 || secs > 3600 || (argc > 2 && *end)) return 2;
         return cmd_telemetry((unsigned)secs);
     }
+#ifdef __APPLE__
+    if (!strcmp(argv[1], "modes") && argc <= 3) return cmd_modes(argc == 3 ? argv[2] : NULL);
+#endif
 #ifndef __APPLE__
     if (!strcmp(argv[1], "drmframes")) {
         char *end = NULL;
@@ -1481,7 +1528,9 @@ usage:
             "       stream [mb=64] [iters=10] [threads] | storage <dir> [mb=256] [rand_ops=4000] |\n"
             "       trace <on|off|dump|capture|analyze> ... | touchlat [samples=50] [settle_ms=150] |\n"
             "       telemetry [s=10]"
-#ifndef __APPLE__
+#ifdef __APPLE__
+            " | modes [WxH]"
+#else
             " | drmframes [s=10] [crtc=-1] [hz=120]"
 #endif
             "\n",

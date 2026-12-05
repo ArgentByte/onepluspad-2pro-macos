@@ -86,7 +86,7 @@ def _container_compile():
     for name, folder, frameworks in [('gop-shot', 'gop-shot', ('CoreFoundation', 'CoreGraphics', 'ImageIO')),
                                      ('piano-torch', 'torch', ('CoreFoundation', 'IOKit')),
                                      ('erhai-pen', 'stylus', ('CoreFoundation', 'IOKit')),
-                                     ('erhai-bench', 'bench', ('CoreFoundation', 'IOKit'))]:
+                                     ('erhai-bench', 'bench', ('CoreFoundation', 'CoreGraphics', 'IOKit'))]:
         source = PROJECT / 'userland' / folder
         obj = work / (name + '.o')
         subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
