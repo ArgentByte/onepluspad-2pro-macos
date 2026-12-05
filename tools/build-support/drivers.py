@@ -189,6 +189,7 @@ def backlight():
             'dpu/erhai-dpu.patch',
             'display-smoothness.patch',
             'gop-native-scaling.patch',
+            'hidpi-board-limits.patch',
         ):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', DRIVERS / 'soc/display' / name)
