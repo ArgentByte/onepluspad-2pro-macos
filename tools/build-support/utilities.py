@@ -67,6 +67,7 @@ def version():
         PROJECT / 'tools/boot-switch/boot-switch.c',
         PROJECT / 'tools/boot-switch/build.py',
         *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'usb-shell', 'osk', 'bt-probe')),
+        PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *sorted((PROJECT / 'drivers/soc/camera').glob('*.h')),
     ]
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))

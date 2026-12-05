@@ -133,7 +133,7 @@ needs = ["BUILD"]
 run = '''
 c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/gpu.lock.toml | head -n1)
 git -C "$BUILD/gpu-source" archive "$c" package/PianoA830 package/include | tar -x -C "$OUT"
-for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl; do
+for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl frame-trace; do
   patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/gpu/$p.patch"
 done
 a="$OUT/package/PianoA830/adreno830"
@@ -149,7 +149,7 @@ needs = ["BUILD"]
 run = '''
 c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/gpu.lock.toml | head -n1)
 git -C "$BUILD/gpu-source" archive "$c" package/PianoA830 package/include | tar -x -C "$OUT"
-for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl; do
+for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl frame-trace; do
   patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/gpu/$p.patch"
 done
 a="$OUT/package/PianoA830/adreno830"
@@ -418,6 +418,20 @@ run = "python3 tests/boot/test_boot_hook.py"
 
 [[test]]
 name = "display"
-paths = ["drivers/soc/display/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/GopShot.h", "pins/kernel.lock.toml", "pins/camera.lock.toml"]
+paths = ["drivers/soc/display/", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/GopShot.h", "pins/kernel.lock.toml", "pins/camera.lock.toml"]
 needs = ["BUILD"]
 run = "bash drivers/soc/display/tests/run-host.sh"
+
+[[test]]
+name = "bench-frame-trace"
+paths = ["userland/bench/", "drivers/soc/frametrace/"]
+run = '''
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/bench/tests/test_bench_host.c -lm -o "$OUT/test_bench_host"
+"$OUT/test_bench_host"
+cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread userland/bench/erhai-bench.c -o "$OUT/erhai-bench"
+"$OUT/erhai-bench" cpu 0.1 2
+"$OUT/erhai-bench" wakeup 0.2 1000 0
+"$OUT/erhai-bench" wakeup 0.2 1000 2
+"$OUT/erhai-bench" stream 4 3 2
+"$OUT/erhai-bench" storage "$OUT" 4 100
+'''
