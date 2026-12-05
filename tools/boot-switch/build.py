@@ -17,11 +17,11 @@ REPO = ROOT.parents[1]
 def board_defines(board_path: Path) -> list[str]:
     cfg = tomllib.loads(board_path.read_text(encoding="utf-8"))
     mb = cfg.get("boot", {}).get("stage0", {}).get("mailbox_base")
-    if mb is None:
-        mb = next((e[1] for e in cfg.get("sensors", {}).get("reserved", []) if len(e) == 3 and e[0] == "cvp"), None)
-    if not isinstance(mb, int) or mb <= 0 or (mb & 0xFFF) != 0:
-        raise ValueError(f"{board_path}: missing 4 KiB-aligned mailbox_base / cvp reservation")
-    esp = cfg.get("boot", {}).get("menu", {}).get("esp_label") or cfg.get("sensors", {}).get("esp_label", "macos_esp")
+    if isinstance(mb, bool) or not isinstance(mb, int) or mb <= 0 or (mb & 0xFFF) != 0:
+        raise ValueError(f"{board_path}: missing 4 KiB-aligned [boot.stage0] mailbox_base")
+    esp = cfg.get("boot", {}).get("menu", {}).get("esp_label") or (
+        runpy.run_path(str(REPO / "tools/installer/layout.py"))["ESP_NAME"]
+    )
     return [f"-DBOOT_SWITCH_DEFAULT_MAILBOX={mb:#x}ULL", f"-DBOOT_SWITCH_DEFAULT_ESP={json.dumps(esp)}"]
 
 

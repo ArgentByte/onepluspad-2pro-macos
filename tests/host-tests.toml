@@ -358,7 +358,7 @@ run = "python3 tests/tools/test_apple_sdk.py"
 
 [[test]]
 name = "build-cache"
-paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py"]
+paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-build-kc.py", "tools/boot-switch/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py", "boards/erhai/board.toml", "boot/stage0/handoff.h", "image/org.erhai.boot-healthy.plist"]
 run = "python3 tests/build/test_build_cache.py"
 
 [[test]]
@@ -394,3 +394,15 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 name = "linux-uefi-staging"
 paths = ["tools/boot-switch/linux/", "boot/menu/config.py", "tests/linux_uefi/test_linux_uefi.py", "tests/linux_uefi/fixtures/"]
 run = "python3 tests/linux_uefi/test_linux_uefi.py"
+
+[[test]]
+name = "stage0"
+paths = ["boot/stage0/", "tests/boot/test_stage0.c"]
+run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/boot/test_stage0.c -o $OUT/t && $OUT/t"
+
+# Compiles boot/stage0/stage0.c into an AArch64 bare-metal image and checks relocation/section/instruction invariants.
+[[test]]
+name = "boot-hook"
+paths = ["boot/stage0/", "tools/boot-hook.py", "boards/erhai/board.toml", "tests/boot/test_boot_hook.py"]
+needs = ["BUILD"]
+run = "python3 tests/boot/test_boot_hook.py"

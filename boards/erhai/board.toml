@@ -594,3 +594,19 @@ first = 369388
 last = 3617585
 name = "super"
 type = "89A12DE1-5E41-4CB3-8B4C-B1441EB5DA38"
+
+[boot.stage0]
+# First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
+# mapped uncached in UEFI PIL_Reserved: +0x00 request, +0x40 handoff, +0x80 guard.
+mailbox_base = 0x9cb00000
+# Stock Erhai ABL /chosen/bootargs tokens for off-mode charging and recovery.
+charger_bootargs = ["oplusboot.mode=charger", "androidboot.mode=charger"]
+recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]
+
+[boot.menu]
+# Linux pmk8550.dtsi: nvmem-reboot-mode cell pmk8550_sdam_2 (SID 0, 0x7100) reboot-reason@48,
+# bits <1 7>; mode-bootloader = <0x02>.
+reboot_reason_ppid = 0x071
+reboot_reason_offset = 0x48
+reboot_reason_shift = 1
+reboot_mode_bootloader = 0x02

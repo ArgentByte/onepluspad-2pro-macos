@@ -490,6 +490,7 @@ def storage_group(persistent=False):
     # drivers/common, like the storage drivers: the same stamp (tools/build storage_version) covers it.
     null_ethernet()
     compile_driver('SoftwareAES', [PACKAGE / 'SoftwareAES/NativeAES.cpp'])
+    run(sys.executable, DRIVERS / 'common/boot-mailbox/compile.py')
 
 
 def run_group(name):

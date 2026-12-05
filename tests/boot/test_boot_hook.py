@@ -127,8 +127,8 @@ class Stage0AndBootHookTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
         base_board = (REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8')
-        # Strip any future [boot.stage0] from base_board so the test controls the stanza deterministically.
-        base_board = re.split(r'^\[boot\.stage0\]', base_board, maxsplit=1, flags=re.M)[0]
+        # Replace [boot.stage0] so the test controls boot_bytes and mailbox_base deterministically.
+        base_board = re.sub(r'(?ms)^\[boot\.stage0\]\n.*?(?=^\[|\Z)', '', base_board).rstrip() + '\n'
         self.board_path = self.work / 'board.toml'
         self.board_path.write_text(base_board + STAGE0_TOML_STANZA, encoding='utf-8')
         shutil.copyfile(REPO / 'boards/erhai/gop.toml', self.work / 'gop.toml')
