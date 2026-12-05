@@ -298,6 +298,9 @@ def _recipe_volume_digests(profile_path):
             h.update(json.dumps(cfg.get('project_mounts', [])).encode() + b'\0')
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
+            # seed_settings.py reads [desktop] (keyboard types) from the board file.
+            board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+            h.update(json.dumps(board['desktop'], sort_keys=True).encode() + b'\0')
             # Everything that decides the seed's contents: a change to any of them rebuilds it.
             for script in ('image/seed_settings.py', 'image/data-template.sh', 'image/build_volumes.py'):
                 h.update((PROJECT / script).read_bytes())

@@ -244,7 +244,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def test_board_toml_scoping_for_turnip_torch_dp_camera_touch(self):
-        repo = cloned_repo(self.root, ['boards', 'tools'])
+        repo = cloned_repo(self.root, ['boards', 'image', 'tools'])
         board_path = repo / 'boards/erhai/board.toml'
         original = board_path.read_text()
         build_mod = runpy.run_path(str(repo / 'tools/build'))
@@ -293,6 +293,15 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotEqual(s['camera'], base['camera'])
         for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'thermal', 'touch'):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [camera] edit')
+
+        # 5. Changing [desktop] keyboard types rebuilds the Data seed, which carries them.
+        desktop_mod = runpy.run_path(str(repo / 'tools/build-support/desktop.py'))
+        profile = self.root / 'profile.toml'
+        profile.write_text('[settings]\nuser = "erhai"\n')
+        board_path.write_text(original)
+        base_data = desktop_mod['_recipe_volume_digests'](profile)['Data']
+        board_path.write_text(original.replace('"14441-8921-0" = 40', '"14441-8921-0" = 41'))
+        self.assertNotEqual(desktop_mod['_recipe_volume_digests'](profile)['Data'], base_data)
 
     def test_root_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
         repo = cloned_repo(self.root, ['image', 'tools', 'pins'])
