@@ -105,7 +105,7 @@ static bool gZeroCopy = true;
 // invalidates after the command itself (they have no single kernel address), so the data's cache maintenance here is skipped.
 struct PartitionRange {
   uint64_t first, last;
-  bool containsTail (uint64_t blocks) const {
+  bool fits (uint64_t blocks) const {
     return first && blocks && blocks <= last - first + 1;
   }
   bool contains (uint64_t lba, uint32_t blocks) const {

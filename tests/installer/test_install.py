@@ -878,11 +878,11 @@ class Acceptance(unittest.TestCase):
 
 class EmptyOverlay(unittest.TestCase):
     def test_zeroes_the_header_block_the_driver_uses(self):
-        """The driver puts its store window at the end of the partition; the blank image must clear that header block."""
+        """The driver's store window starts at the partition's first block; the blank image must clear that header block."""
         import struct, tempfile
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / 'data.sparse'
-            partition, data = 45346811 * 4096, 45345280 * 4096      # this tablet's dual layout: header at block 146
+            partition, data = 45346811 * 4096, 45345280 * 4096
             empty_overlay(image, partition, data)
             raw = image.read_bytes()
             self.assertEqual(logical_size(image), partition)
@@ -895,7 +895,7 @@ class EmptyOverlay(unittest.TestCase):
                 block += count
                 offset += size
             self.assertEqual(block, partition // 4096)
-            self.assertEqual(fills, [(0, 1), (146, 1)])
+            self.assertEqual(fills, [(0, 1)])
             with self.assertRaises(ValueError):
                 empty_overlay(image, 4096 * 10, 4096 * 10)
 
