@@ -4,6 +4,8 @@
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+import re
+import runpy
 import sys
 import tempfile
 import tomllib
@@ -26,6 +28,8 @@ LAYOUTS = {
     "linux-macos": ("macos", "linux"),
     "android-linux-macos": ("macos", "linux", "android"),
 }
+EXT4_DRIVER_PATH = "/EFI/UniXNU/Ext4Dxe.efi"
+LINUX_BOOT_DIR = "/boot/erhai"
 
 
 @dataclass(frozen=True)
@@ -38,9 +42,11 @@ class MacosEntry:
 @dataclass(frozen=True)
 class LinuxEntry:
     title: str = "Ubuntu"
-    path: str = "/EFI/LINUX/vmlinuz"
-    initrd: str | None = "/EFI/LINUX/initrd.img"
-    dtb: str | None = "/EFI/LINUX/dtb"
+    volume: str | None = None
+    path: str = f"{LINUX_BOOT_DIR}/vmlinuz"
+    initrd: str | None = f"{LINUX_BOOT_DIR}/initrd.img"
+    dtb: str | None = f"{LINUX_BOOT_DIR}/dtb"
+    args_file: str | None = f"{LINUX_BOOT_DIR}/cmdline"
     args: str | None = None
 
 
@@ -132,6 +138,14 @@ def generate_unixnu_toml(
         'layout = "auto"',
     ]
 
+    if "linux" in installed:
+        lines.extend([
+            "",
+            "[[driver]]",
+            f"path = {_toml_quote(EXT4_DRIVER_PATH, 'driver.path')}",
+            "connect = true",
+        ])
+
     for system in installed:
         lines.append("")
         lines.append("[[entry]]")
@@ -143,17 +157,24 @@ def generate_unixnu_toml(
             if macos_spec.args is not None:
                 lines.append(f"args = {_toml_quote(macos_spec.args, 'macos.args')}")
         elif system == "linux":
+            volume = linux_spec.volume or runpy.run_path(str(REPO / "tools/installer/layout.py"))["LINUX_ROOTFS_NAME"]
             lines.append('id = "linux"')
             lines.append(f"title = {_toml_quote(linux_spec.title, 'linux.title')}")
             lines.append('type = "linux"')
+            lines.append(f"volume = {_toml_quote(volume, 'linux.volume')}")
             lines.append(f"path = {_toml_quote(_require_volume_path(linux_spec.path, 'linux.path'), 'linux.path')}")
             if linux_spec.initrd is not None:
                 lines.append(
                     f"initrd = {_toml_quote(_require_volume_path(linux_spec.initrd, 'linux.initrd'), 'linux.initrd')}"
                 )
             if linux_spec.dtb is not None:
-                dtb_val = linux_spec.dtb if linux_spec.dtb == "firmware" else _require_volume_path(linux_spec.dtb, "linux.dtb")
-                lines.append(f"dtb = {_toml_quote(dtb_val, 'linux.dtb')}")
+                lines.append(
+                    f"dtb = {_toml_quote(_require_volume_path(linux_spec.dtb, 'linux.dtb'), 'linux.dtb')}"
+                )
+            if linux_spec.args_file is not None:
+                lines.append(
+                    f"args_file = {_toml_quote(_require_volume_path(linux_spec.args_file, 'linux.args_file'), 'linux.args_file')}"
+                )
             if linux_spec.args is not None:
                 lines.append(f"args = {_toml_quote(linux_spec.args, 'linux.args')}")
         elif system == "android":
@@ -200,42 +221,19 @@ def parse_unixnu_toml(text: str) -> dict:
     }
 
 
-def set_default_system(text: str, system_id: str, *, timeout: int | None = None) -> str:
-    """Update [boot].default (and optionally [boot].timeout) in an existing unixnu.toml."""
+_DEFAULT_LINE_RE = re.compile(r'^(\s*default\s*=\s*)(?:"(?:\\.|[^"\\])*"|\'[^\']*\')(\s*(?:#.*)?)$', re.M)
+
+
+def set_default_system(text: str, system_id: str) -> str:
+    """Update [boot].default in place in unixnu.toml."""
     parsed = parse_unixnu_toml(text)
     target = system_id.strip().lower()
     if target not in parsed["systems"]:
         raise ValueError(f"Operating system {system_id!r} is not installed (available: {', '.join(parsed['systems'])})")
-    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < -1):
-        raise ValueError("timeout must be an integer >= -1")
-
-    macos_spec = None
-    linux_spec = None
-    for entry in parsed["entries"]:
-        eid = entry.get("id")
-        if eid == "macos":
-            macos_spec = MacosEntry(
-                title=entry.get("title", "macOS"),
-                path=entry["path"],
-                args=entry.get("args"),
-            )
-        elif eid == "linux":
-            linux_spec = LinuxEntry(
-                title=entry.get("title", "Ubuntu"),
-                path=entry["path"],
-                initrd=entry.get("initrd"),
-                dtb=entry.get("dtb"),
-                args=entry.get("args"),
-            )
-
-    return generate_unixnu_toml(
-        parsed["systems"],
-        default=target,
-        timeout=parsed["timeout"] if timeout is None else timeout,
-        title=parsed["title"],
-        macos=macos_spec,
-        linux=linux_spec,
-    )
+    updated, count = _DEFAULT_LINE_RE.subn(rf'\g<1>{_toml_quote(target, "default")}\g<2>', text, count=1)
+    if count != 1 or parse_unixnu_toml(updated)["default"] != target:
+        raise ValueError("Expected a [boot] default = \"...\" assignment in unixnu.toml")
+    return updated
 
 
 def _write_atomic(path: Path, content: str) -> None:
@@ -262,9 +260,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     gen.add_argument("--macos-path", default="/EFI/DARWIN/BOOT.BIN")
     gen.add_argument("--macos-args")
     gen.add_argument("--linux-title", default="Ubuntu")
-    gen.add_argument("--linux-path", default="/EFI/LINUX/vmlinuz")
-    gen.add_argument("--linux-initrd", default="/EFI/LINUX/initrd.img")
-    gen.add_argument("--linux-dtb", default="/EFI/LINUX/dtb")
+    gen.add_argument("--linux-path", default=f"{LINUX_BOOT_DIR}/vmlinuz")
+    gen.add_argument("--linux-initrd", default=f"{LINUX_BOOT_DIR}/initrd.img")
+    gen.add_argument("--linux-dtb", default=f"{LINUX_BOOT_DIR}/dtb")
     gen.add_argument("--linux-args")
     gen.add_argument("-o", "--output", type=Path, help="output file (stdout if omitted)")
 
@@ -274,7 +272,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     sdef = sub.add_parser("default", help="update the persistent default OS in unixnu.toml")
     sdef.add_argument("config", type=Path)
     sdef.add_argument("system", help="installed OS ID (macos, linux, android)")
-    sdef.add_argument("--timeout", type=int, help="optional timeout override")
 
     args = parser.parse_args(argv)
     if args.cmd == "generate":
@@ -309,11 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.cmd == "default":
-        updated = set_default_system(
-            args.config.read_text(encoding="utf-8"),
-            args.system,
-            timeout=args.timeout,
-        )
+        updated = set_default_system(args.config.read_text(encoding="utf-8"), args.system)
         _write_atomic(args.config, updated)
         return 0
 

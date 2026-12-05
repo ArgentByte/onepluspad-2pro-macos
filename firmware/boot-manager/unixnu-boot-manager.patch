@@ -1,5 +1,5 @@
 diff --git a/package/UniXNUPkg/Library/UniXNULib/Boot.c b/package/UniXNUPkg/Library/UniXNULib/Boot.c
-index 4b1e737..6cce408 100644
+index 4b1e737..2ded4d4 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
 @@ -19,15 +19,23 @@ RunAction (
@@ -26,11 +26,56 @@ index 4b1e737..6cce408 100644
      default:
        break;
    }
-@@ -197,9 +205,11 @@ UniXNUBootEntry (
+@@ -113,6 +121,8 @@ UniXNUBootEntry (
+   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
+   UINTN                      ExitDataSize;
+   CHAR16                     *ExitData;
++  CHAR16                     *LoadedArgs;
++  CONST CHAR16               *Options;
+   VOID                       *FirmwareFdt;
+ 
+   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
+@@ -131,6 +141,7 @@ UniXNUBootEntry (
+   Initrd       = NULL;
+   InitrdSize   = 0;
+   InitrdHandle = NULL;
++  LoadedArgs   = NULL;
+ 
+   UniXNUSetEntryVariables (Entry);
+ 
+@@ -161,6 +172,14 @@ UniXNUBootEntry (
+     }
+   }
+ 
++  if ((Entry->Type != UniXNUEntryXnu) && (Entry->ArgsFile != NULL)) {
++    Status = ErhaiLoadEntryArgs (Entry->Volume, Entry->ArgsFile, Entry->Args, &LoadedArgs);
++    if (EFI_ERROR (Status)) {
++      UniXNULog ("boot: cannot read args_file %s: %r", Entry->ArgsFile, Status);
++      goto Done;
++    }
++  }
++
+   if (Entry->Type == UniXNUEntryXnu) {
+     Status = RunXnu (Config, Entry, Fdt, FdtSize, Initrd, InitrdSize);
+     goto Done;
+@@ -189,17 +208,21 @@ UniXNUBootEntry (
+     goto Done;
+   }
+ 
+-  if ((Entry->Args != NULL) &&
++  Options = (LoadedArgs != NULL) ? LoadedArgs : Entry->Args;
++  if ((Options != NULL) &&
+       !EFI_ERROR (gBS->HandleProtocol (Image, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded)))
+   {
+-    Loaded->LoadOptions     = Entry->Args;
+-    Loaded->LoadOptionsSize = (UINT32)StrSize (Entry->Args);
++    Loaded->LoadOptions     = (VOID *)Options;
++    Loaded->LoadOptionsSize = (UINT32)StrSize (Options);
    }
  
    UniXNULog ("boot: starting %s", Entry->Path);
 +  ErhaiBeforeStartEntry (Entry->Id);
++  ErhaiMenuWatchdogKick ();
    ExitData     = NULL;
    ExitDataSize = 0;
    Status       = gBS->StartImage (Image, &ExitDataSize, &ExitData);
@@ -38,8 +83,19 @@ index 4b1e737..6cce408 100644
    UniXNULog ("boot: %s returned %r", Entry->Path, Status);
    if (ExitData != NULL) {
      FreePool (ExitData);
+@@ -215,6 +238,10 @@ Done:
+   }
+ 
+   UniXNUUninstallInitrd (InitrdHandle);
++  if (LoadedArgs != NULL) {
++    FreePool (LoadedArgs);
++  }
++
+   if (Initrd != NULL) {
+     FreePool (Initrd);
+   }
 diff --git a/package/UniXNUPkg/Library/UniXNULib/Config.c b/package/UniXNUPkg/Library/UniXNULib/Config.c
-index 59db487..a227951 100644
+index 59db487..853b0c4 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Config.c
 +++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
 @@ -20,6 +20,8 @@
@@ -86,7 +142,20 @@ index 59db487..a227951 100644
  
  STATIC
  VOID
-@@ -1148,6 +1149,10 @@ AddEntry (
+@@ -1131,6 +1132,12 @@ AddEntry (
+   Entry->Title  = UniXNUAsciiToUnicode (TomlGetString (Table, "title", TomlGetString (Table, "id", "Untitled")));
+   Entry->Volume = Config->Volume;
+   AsciiSPrint (Origin, sizeof (Origin), "entry %a", (Entry->Id != NULL) ? Entry->Id : "?");
++  if (TomlGetString (Table, "volume", NULL) != NULL) {
++    Entry->Volume = ErhaiFindPartitionByName (TomlGetString (Table, "volume", NULL));
++    if (Entry->Volume == NULL) {
++      ConfigError (Config, "%a: volume '%a' not found", Origin, TomlGetString (Table, "volume", NULL));
++    }
++  }
+ 
+   Type = TomlGetString (Table, "type", "efi");
+   if (AsciiStrCmp (Type, "efi") == 0) {
+@@ -1148,6 +1155,10 @@ AddEntry (
        Entry->Action = UniXNUActionShutdown;
      } else if (AsciiStrCmp (Action, "exit") == 0) {
        Entry->Action = UniXNUActionExit;
@@ -97,7 +166,17 @@ index 59db487..a227951 100644
      } else if (AsciiStrCmp (Action, "tools") == 0) {
        Entry->Action = UniXNUActionTools;
      } else {
-@@ -1289,7 +1294,7 @@ AddFallbackLoaders (
+@@ -1163,7 +1174,8 @@ AddEntry (
+   }
+ 
+   Entry->Path   = MakePath (UNIXNU_CONFIG_DIR, Path);
+-  Entry->Args   = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
++  Entry->Args     = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
++  Entry->ArgsFile = MakePath (UNIXNU_CONFIG_DIR, TomlGetString (Table, "args_file", NULL));
+   Entry->Confirm = UniXNUAsciiToUnicode (TomlGetString (Table, "confirm", NULL));
+   {
+     TOML_NODE  *Titles = TomlGet (Table, "confirm_titles");
+@@ -1289,7 +1301,7 @@ AddFallbackLoaders (
    EFI_LOADED_IMAGE_PROTOCOL  *Self;
    CHAR16                     *SelfPath;
    UNIXNU_ENTRY                   *Entry;
@@ -106,7 +185,7 @@ index 59db487..a227951 100644
    UINTN                      Actions;
    UINTN                      Found;
    CHAR16                     Title[48];
-@@ -1316,6 +1321,35 @@ AddFallbackLoaders (
+@@ -1316,6 +1328,35 @@ AddFallbackLoaders (
    Config->EntryCount -= Actions;
  
    Found = 0;
@@ -142,15 +221,30 @@ index 59db487..a227951 100644
    for (Index = 0; Index < Count; Index++) {
      if (!UniXNUFileExists (Handles[Index], UNIXNU_FALLBACK_LOADER)) {
        continue;
-@@ -1643,4 +1677,6 @@ UniXNUConfigLoad (
+@@ -1643,4 +1684,6 @@ UniXNUConfigLoad (
        }
      }
    }
 +
 +  ErhaiApplyStage0Handoff (Config);
  }
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Inject.c b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+index 08f07b8..b56b407 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Inject.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+@@ -417,6 +417,10 @@ UniXNUPrepareDeviceTree (
+     FreePool (Base);
+   }
+ 
++  if (!EFI_ERROR (Status) && (Entry->Type == UniXNUEntryLinux)) {
++    Status = ErhaiTransplantLinuxFdt (Tree);
++  }
++
+   if (!EFI_ERROR (Status)) {
+     //
+     // Global (config + kits) first, then the entry's own, /chosen last.
 diff --git a/package/UniXNUPkg/Library/UniXNULib/Internal.h b/package/UniXNUPkg/Library/UniXNULib/Internal.h
-index e3a1220..effae9a 100644
+index e3a1220..f49af50 100644
 --- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
 +++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
 @@ -203,7 +203,9 @@ typedef enum {
@@ -164,7 +258,15 @@ index e3a1220..effae9a 100644
  } UNIXNU_ACTION;
  
  typedef struct {
-@@ -314,6 +316,46 @@ UniXNUConfigLoad (
+@@ -214,6 +216,7 @@ typedef struct {
+   EFI_HANDLE       Volume;      ///< Volume for Path/Dtb/Initrd.
+   CHAR16           *Path;       ///< "\\EFI\\x.efi" or "fv:<GUID>".
+   CHAR16           *Args;
++  CHAR16           *ArgsFile;
+   CHAR16           *Confirm;    ///< NULL, or the question shown before this entry boots (it never boots by countdown).
+   CHAR16           **ConfirmTitles;  ///< Optional choices offered with the question; each adds ConfirmArgs[i] to Args.
+   CHAR16           **ConfirmArgs;
+@@ -314,6 +317,64 @@ UniXNUConfigLoad (
    OUT UNIXNU_CONFIG   *Config
    );
  
@@ -206,6 +308,24 @@ index e3a1220..effae9a 100644
 +VOID
 +ErhaiAfterEntryReturned (
 +  IN CONST CHAR8  *EntryId OPTIONAL
++  );
++
++EFI_HANDLE
++ErhaiFindPartitionByName (
++  IN CONST CHAR8  *Name
++  );
++
++EFI_STATUS
++ErhaiTransplantLinuxFdt (
++  IN OUT VOID  *Tree
++  );
++
++EFI_STATUS
++ErhaiLoadEntryArgs (
++  IN  EFI_HANDLE    Volume,
++  IN  CONST CHAR16  *ArgsFile,
++  IN  CONST CHAR16  *ExtraArgs OPTIONAL,
++  OUT CHAR16        **OutOptions
 +  );
 +
  // ---------------------------------------------------------------------------

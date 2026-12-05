@@ -16,19 +16,16 @@
 #include <Library/ArmSmcLib.h>
 #include <Library/HobLib.h>
 #include <Library/IoLib.h>
+#include <Protocol/PartitionInfo.h>
 
 #include "BootHandoff.h"
-#include "Checkpoint.h"
+#include "Handoff.h"
 #include "ErhaiBootBoard.h"
+#include "LinuxFdtTransplant.h"
 
 #define DARWIN_PREV_BUNDLE_PATH L"\\EFI\\DARWIN\\BOOT.PREV.BIN"
 
 extern EFI_GUID gSiliciumEntryArgHobGuid;
-
-struct entry_handoff_prefix {
-    struct mailbox console;
-    const void    *bundle;
-};
 
 #define SPMI_APID_MAP_OFFSET  0x2000U
 #define SPMI_MAX_APIDS        1024U
@@ -51,7 +48,7 @@ STATIC BOOLEAN              mHaveAndroid;
 STATIC BOOLEAN              mSavedGuardValid;
 STATIC struct stage0_record mSavedGuard;
 
-STATIC struct entry_handoff_prefix *GetEntryHandoff(VOID)
+STATIC struct mailbox *GetEntryMailbox(VOID)
 {
     VOID *Hob = GetFirstGuidHob(&gSiliciumEntryArgHobGuid);
     if (Hob == NULL || GET_GUID_HOB_DATA_SIZE(Hob) < sizeof(UINT64)) {
@@ -60,18 +57,114 @@ STATIC struct entry_handoff_prefix *GetEntryHandoff(VOID)
     return (VOID *)(UINTN)*(UINT64 *)GET_GUID_HOB_DATA(Hob);
 }
 
+STATIC struct handoff *GetEntryHandoff(VOID)
+{
+    struct handoff *Handoff = (struct handoff *)GetEntryMailbox();
+    return (Handoff != NULL && Handoff->magic == HANDOFF_MAGIC) ? Handoff : NULL;
+}
+
 STATIC VOID MenuCheckpoint(CONST CHAR8 *Message)
 {
-    struct entry_handoff_prefix *Handoff = GetEntryHandoff();
-    if (Handoff != NULL && Handoff->console.base != 0) {
-        checkpoint(&Handoff->console, Message);
+    struct mailbox *Box = GetEntryMailbox();
+    if (Box != NULL && Box->base != 0) {
+        checkpoint(Box, Message);
     }
 }
 
 BOOLEAN ErhaiHasEmbeddedDarwinBundle(VOID)
 {
-    struct entry_handoff_prefix *Handoff = GetEntryHandoff();
-    return Handoff != NULL && Handoff->bundle != NULL;
+    struct handoff *Handoff = GetEntryHandoff();
+    return HANDOFF_HAS(Handoff, bundle) && Handoff->bundle != NULL;
+}
+
+EFI_HANDLE ErhaiFindPartitionByName(CONST CHAR8 *Name)
+{
+    if (Name == NULL || Name[0] == '\0' || AsciiStrLen(Name) > 35) {
+        return NULL;
+    }
+    EFI_HANDLE *Handles = NULL;
+    UINTN Count = 0;
+    if (EFI_ERROR(gBS->LocateHandleBuffer(ByProtocol, &gEfiPartitionInfoProtocolGuid, NULL, &Count, &Handles))) {
+        return NULL;
+    }
+    EFI_HANDLE Match = NULL;
+    for (UINTN i = 0; i < Count; ++i) {
+        EFI_PARTITION_INFO_PROTOCOL *Info = NULL;
+        if (EFI_ERROR(gBS->HandleProtocol(Handles[i], &gEfiPartitionInfoProtocolGuid, (VOID **)&Info)) ||
+            Info == NULL || Info->Revision < EFI_PARTITION_INFO_PROTOCOL_REVISION || Info->Type != PARTITION_TYPE_GPT) {
+            continue;
+        }
+        UINTN k = 0;
+        while (Name[k] != '\0' && k < ARRAY_SIZE(Info->Info.Gpt.PartitionName) &&
+               Info->Info.Gpt.PartitionName[k] == (CHAR16)(UINT8)Name[k]) {
+            ++k;
+        }
+        if (Name[k] == '\0' && k < ARRAY_SIZE(Info->Info.Gpt.PartitionName) && Info->Info.Gpt.PartitionName[k] == L'\0') {
+            if (Match != NULL) {
+                Match = NULL;
+                break;
+            }
+            Match = Handles[i];
+        }
+    }
+    FreePool(Handles);
+    return Match;
+}
+
+EFI_STATUS ErhaiTransplantLinuxFdt(VOID *Tree)
+{
+    struct handoff *Handoff = GetEntryHandoff();
+    if (!HANDOFF_HAS(Handoff, fdt) || Handoff->fdt == NULL || lfdt_check_header(Handoff->fdt) != 0) {
+        MenuCheckpoint("Menu linux FDT missing in handoff\n");
+        return EFI_SUCCESS;
+    }
+    if (linux_fdt_transplant(Handoff->fdt, Tree) != 0) {
+        MenuCheckpoint("Menu linux FDT transplant failed\n");
+        return EFI_VOLUME_CORRUPTED;
+    }
+    MenuCheckpoint("Menu linux FDT transplanted\n");
+    return EFI_SUCCESS;
+}
+
+EFI_STATUS ErhaiLoadEntryArgs(
+    EFI_HANDLE Volume, CONST CHAR16 *ArgsFile, CONST CHAR16 *ExtraArgs, CHAR16 **OutOptions)
+{
+    VOID *Raw = NULL;
+    UINTN Size = 0;
+    EFI_STATUS Status = UniXNUReadFile(Volume, ArgsFile, &Raw, &Size);
+    if (EFI_ERROR(Status)) {
+        return Status;
+    }
+    CHAR8 *Text = Raw;
+    UINTN Start = 0;
+    while (Start < Size && (Text[Start] == ' ' || Text[Start] == '\t' || Text[Start] == '\r' || Text[Start] == '\n')) {
+        ++Start;
+    }
+    while (Size > Start && (Text[Size - 1] == ' ' || Text[Size - 1] == '\t' || Text[Size - 1] == '\r' ||
+                            Text[Size - 1] == '\n' || Text[Size - 1] == '\0')) {
+        --Size;
+    }
+    UINTN BaseLen = Size - Start;
+    UINTN ExtraLen = (ExtraArgs != NULL) ? StrLen(ExtraArgs) : 0;
+    CHAR16 *Combined = AllocateZeroPool((BaseLen + (BaseLen && ExtraLen ? 1 : 0) + ExtraLen + 1) * sizeof(CHAR16));
+    if (Combined == NULL) {
+        FreePool(Raw);
+        return EFI_OUT_OF_RESOURCES;
+    }
+    UINTN Out = 0;
+    for (UINTN i = 0; i < BaseLen; ++i) {
+        UINT8 ch = (UINT8)Text[Start + i];
+        Combined[Out++] = (ch >= 0x20U && ch < 0x7FU) ? (CHAR16)ch : L' ';
+    }
+    FreePool(Raw);
+    if (ExtraLen > 0) {
+        if (Out > 0) Combined[Out++] = L' ';
+        CopyMem(Combined + Out, ExtraArgs, ExtraLen * sizeof(CHAR16));
+        Out += ExtraLen;
+    }
+    Combined[Out] = L'\0';
+    *OutOptions = Combined;
+    return EFI_SUCCESS;
 }
 
 VOID ErhaiMenuWatchdogKick(VOID)

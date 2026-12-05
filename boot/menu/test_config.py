@@ -38,20 +38,31 @@ class MenuConfigTests(unittest.TestCase):
 
     def test_all_four_installer_layouts(self):
         expected = {
-            "macos": (["macos", "reset", "shutdown", "fastboot"], 0),
-            "android-macos": (["macos", "android", "reset", "shutdown", "fastboot"], DEFAULT_MULTI_TIMEOUT),
-            "linux-macos": (["macos", "linux", "reset", "shutdown", "fastboot"], DEFAULT_MULTI_TIMEOUT),
+            "macos": (["macos", "reset", "shutdown", "fastboot"], 0, False),
+            "android-macos": (["macos", "android", "reset", "shutdown", "fastboot"], DEFAULT_MULTI_TIMEOUT, False),
+            "linux-macos": (["macos", "linux", "reset", "shutdown", "fastboot"], DEFAULT_MULTI_TIMEOUT, True),
             "android-linux-macos": (
                 ["macos", "linux", "android", "reset", "shutdown", "fastboot"],
                 DEFAULT_MULTI_TIMEOUT,
+                True,
             ),
         }
-        for layout_name, (want_ids, want_timeout) in expected.items():
+        for layout_name, (want_ids, want_timeout, has_linux) in expected.items():
             text = generate_unixnu_toml(LAYOUTS[layout_name])
             doc = tomllib.loads(text)
             self.assertEqual([e["id"] for e in doc["entry"]], want_ids)
             self.assertEqual(doc["boot"]["timeout"], want_timeout)
             self.assertEqual(doc["boot"]["default"], "macos")
+            if has_linux:
+                self.assertEqual(doc["driver"], [{"path": "/EFI/UniXNU/Ext4Dxe.efi", "connect": True}])
+                linux = next(e for e in doc["entry"] if e["id"] == "linux")
+                self.assertEqual(linux["volume"], "linux_rootfs")
+                self.assertEqual(linux["path"], "/boot/erhai/vmlinuz")
+                self.assertEqual(linux["initrd"], "/boot/erhai/initrd.img")
+                self.assertEqual(linux["dtb"], "/boot/erhai/dtb")
+                self.assertEqual(linux["args_file"], "/boot/erhai/cmdline")
+            else:
+                self.assertNotIn("driver", doc)
 
     def test_multi_os_mac_style_zero_timeout_and_android_action(self):
         text = generate_unixnu_toml(
@@ -80,16 +91,24 @@ class MenuConfigTests(unittest.TestCase):
         self.assertEqual(by_id["linux"]["args"], "root=PARTLABEL=linux_rootfs rw quiet")
         self.assertEqual(by_id["linux"]["dtb"], "/EFI/LINUX/sm8750-erhai.dtb")
 
-    def test_set_default_preserves_entries_and_rejects_uninstalled(self):
-        initial = generate_unixnu_toml(
-            LAYOUTS["android-linux-macos"],
-            macos=MacosEntry(path="/EFI/DARWIN/BOOT.BIN", args="-v"),
-            linux=LinuxEntry(args="console=tty0"),
+    def test_set_default_preserves_comments_drivers_and_custom_fields(self):
+        initial = (
+            generate_unixnu_toml(
+                LAYOUTS["android-linux-macos"],
+                macos=MacosEntry(path="/EFI/DARWIN/BOOT.BIN", args="-v"),
+                linux=LinuxEntry(args="console=tty0"),
+            )
+            + "# operator note preserved across default switches\n"
         )
+        initial = initial.replace('default = "macos"', 'default = "macos" # initial default', 1)
         updated = set_default_system(initial, "android")
+        self.assertIn("# operator note preserved across default switches\n", updated)
+        self.assertIn('default = "android" # initial default', updated)
         parsed = parse_unixnu_toml(updated)
         self.assertEqual(parsed["default"], "android")
         self.assertEqual(parsed["timeout"], DEFAULT_MULTI_TIMEOUT)
+        doc = tomllib.loads(updated)
+        self.assertEqual(doc["driver"], [{"path": "/EFI/UniXNU/Ext4Dxe.efi", "connect": True}])
         by_id = {e["id"]: e for e in parsed["entries"]}
         self.assertEqual(by_id["macos"]["args"], "-v")
         self.assertEqual(by_id["linux"]["args"], "console=tty0")
@@ -112,20 +131,17 @@ class MenuConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate_unixnu_toml(("macos",), macos=MacosEntry(path="relative/BOOT.BIN"))
         with self.assertRaises(ValueError):
+            generate_unixnu_toml(("linux",), linux=LinuxEntry(dtb="firmware"))
+        with self.assertRaises(ValueError):
             generate_unixnu_toml(("macos",), timeout=-2)
 
     def test_cli_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "unixnu.toml"
-            self.assertEqual(
-                cli_main(["generate", "--layout", "android-macos", "-o", str(cfg)]),
-                0,
-            )
+            self.assertEqual(cli_main(["generate", "--layout", "android-macos", "-o", str(cfg)]), 0)
             self.assertEqual(parse_unixnu_toml(cfg.read_text())["default"], "macos")
-            self.assertEqual(cli_main(["default", str(cfg), "android", "--timeout", "0"]), 0)
-            info = parse_unixnu_toml(cfg.read_text())
-            self.assertEqual(info["default"], "android")
-            self.assertEqual(info["timeout"], 0)
+            self.assertEqual(cli_main(["default", str(cfg), "android"]), 0)
+            self.assertEqual(parse_unixnu_toml(cfg.read_text())["default"], "android")
 
 
 if __name__ == "__main__":

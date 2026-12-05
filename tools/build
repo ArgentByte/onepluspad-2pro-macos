@@ -1503,11 +1503,18 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         step('macOS entry file for the Ubuntu boot selector', python, REPO / 'tools/boot-build-coexist.py',
              '--macos-image', loader, '--output', work / 'macos-entry.bin')
         selector = ['--entry', work / 'macos-entry.bin']
+    esp_stage = work / 'esp'
+    if not dry_run:
+        if esp_files:
+            shutil.copytree(esp_files, esp_stage)
+        (esp_stage / 'EFI/UniXNU').mkdir(parents=True, exist_ok=True)
+        for name in ('UniXNU.efi', 'Ext4Dxe.efi'):
+            shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
     step('Install bundle', python, REPO / 'tools/installer-pack', '--inputs', inputs,
          '--installer-image', installer / 'installer.img', '--root', root, '--payload', output / 'BOOT.BIN',
          '--boot-macos', work / 'direct/boot.img', *selector, '--layout', layout, '--data-size-mib', size,
          '--memory-map', memory_map,
-         '--version', (REPO / 'VERSION').read_text().strip(), *(['--esp-files', esp_files] if esp_files else []),
+         '--version', (REPO / 'VERSION').read_text().strip(), '--esp-files', esp_stage,
          '--output', work / 'bundle')
     if not dry_run:
         shutil.rmtree(final, ignore_errors=True)

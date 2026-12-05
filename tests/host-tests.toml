@@ -380,3 +380,12 @@ run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-s
 name = "boot-switch"
 paths = ["tools/boot-switch/", "boot/menu/", "boot/stage0/", "tests/boot/"]
 run = "python3 tests/boot/test_boot_switch.py"
+
+[[test]]
+name = "linux-fdt-transplant"
+paths = ["boot/darwin/Handoff.h", "firmware/boot-manager/LinuxFdtTransplant.h", "tests/linux_uefi/test_fdt_transplant.c", "tests/linux_uefi/fixtures/"]
+run = '''
+[ -f "$(cc -print-file-name=libfdt.so)" ] || ln -sf "$(cc -print-file-name=libfdt.so.1)" "$OUT/libfdt.so"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iboot/darwin -Ifirmware/diagnostic -Ifirmware/boot-manager tests/linux_uefi/test_fdt_transplant.c -L"$OUT" -lfdt -o "$OUT/t"
+"$OUT/t" tests/linux_uefi/fixtures/android-live-sanitized.dtb tests/linux_uefi/fixtures/sm8750-erhai.dtb
+'''
