@@ -45,7 +45,6 @@ droidvm/0043-k27-macOS-27.2-s-Sandbox-ends-a-rename-swap-mpo_vnod.patch
 droidvm/0044-k27-the-OS-and-SystemOS-volume-UUIDs-come-from-the-b.patch
 droidvm/0045-k27-arm64-not-arm64e-processes-run-with-the-A-keys-o.patch
 droidvm/0046-k27-the-GPU-carveout-ends-at-256-GiB-room-for-Chromi.patch
-droidvm/0047-k27-mmap-places-mappings-on-16K-boundaries-for-user-.patch
 droidvm/0048-k27-mmu_kvtop_wpreflight-synchronizes-PAR_EL1-with-a.patch
 droidvm/0049-k27-macOS-s-syscalls-the-iOS-based-config-left-out-s.patch
 veil/0050-vm-guest-tlb.patch
@@ -105,3 +104,4 @@ local/0103-config-take-the-code-signing-and-security-options-of-MacOSX.patch
 local/0104-priv-let-the-MAC-policies-decide-the-work-interval-privilege.patch
 local/0105-work_interval-match-macOS-CREATE2-privilege-selection.patch
 local/0106-work_interval-release-the-interval-s-thread-group-at-disposa.patch
+local/0107-vm-align-64bit-user-va-and-image-slides-to-16k.patch
