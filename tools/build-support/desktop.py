@@ -36,8 +36,9 @@ PROJECT_MOUNTS = (
 )
 # Directories that the user and other software install into stay writable directories of the Data volume. A component staged for
 # one of them goes to the image's own tree instead, and text files that name its path are rewritten. The third field says whether
-# the old path stays as a symbolic link to the new one (image/project-links.sh makes it at boot): programs a person runs by name
-# or sees in the Finder, the script an installed Data volume's rc.server names, and the display override WindowServer reads.
+# the old path stays as a symbolic link to the new one: programs a person runs by name or sees in the Finder, the script an
+# installed Data volume's rc.server names, and the display override WindowServer reads. The Data seed holds these links, so they
+# are there before WindowServer and the Finder start on the first boot; image/project-links.sh keeps them at every boot.
 RELOCATED = (
     ('usr/local/bin/', 'opt/erhai/bin/', True),
     ('usr/local/libexec/', 'opt/erhai/libexec/', False),
@@ -90,6 +91,7 @@ def relocate(files, work):
     listing = staging / 'list'
     listing.parent.mkdir(parents=True, exist_ok=True)
     listing.write_text(''.join(f'{kind}\t{old}\t{new}\n' for old, (kind, new) in sorted(entries.items())))
+    files.extend(dict(path=old, link='/' + new, volume='Data') for old, (kind, new) in sorted(entries.items()) if kind == 'link')
     return listing
 
 
@@ -325,6 +327,9 @@ def _recipe_volume_digests(profile_path):
                 h.update((PROJECT / script).read_bytes())
         for item in sorted((f for f in cfg.get('file', []) if f['volume'] == vol), key=lambda x: x['path']):
             h.update(item['path'].encode() + b'\0' + str(item.get('mode', 0o644)).encode() + b'\0')
+            if 'link' in item:
+                h.update(item['link'].encode() + b'\0')
+                continue
             with Path(item['source']).open('rb') as stream:
                 h.update(hashlib.file_digest(stream, 'sha256').digest())
         hashes[vol] = h.hexdigest()
