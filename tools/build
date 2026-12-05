@@ -64,19 +64,19 @@ def stage_file(pin, inputs, destination):
 
 def boot_board():
     """Board values of the boot images: the bootloader load window, the splash framebuffer and boot_a."""
-    selector = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['selector']
+    stage0 = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['stage0']
     gop = tomllib.loads((REPO / 'boards/erhai/gop.toml').read_text())['arm-io']['gop-display']['u64']
-    return dict(kernel_load=selector['kernel_load'], initrd_top=selector['initrd_top'], dtb_window=selector['dtb_window'],
-                splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=selector['boot_bytes'])
+    return dict(kernel_load=stage0['kernel_load'], initrd_top=stage0['initrd_top'], dtb_window=stage0['dtb_window'],
+                splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=stage0['boot_bytes'])
 
 
 def linux_release(inputs, directory):
     """The released Linux Image and DTB, with the OS version and load addresses of its boot header, from the
-    pinned Ubuntu setup boot image (boot/select/compose-coexist read_v2)."""
+    pinned Ubuntu setup boot image (tools/boot-hook.py read_v2_boot)."""
     pin = PIN['linux_boot']
     path = directory / pin['filename']
     stage_file(pin, inputs, path)
-    parts = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))['read_v2'](path.read_bytes())
+    parts = runpy.run_path(str(REPO / 'tools/boot-hook.py'))['read_v2_boot'](path.read_bytes())
     if not parts or hashlib.sha256(parts['kernel']).hexdigest() != pin['image_sha256'] or \
             hashlib.sha256(parts['dtb']).hexdigest() != pin['dtb_sha256']:
         sys.exit(f'{path}: the Linux Image or DTB differs from the pin')
@@ -1435,6 +1435,22 @@ def graphics(output, inputs):
     pc['store_tree'](cache_root, 'graphics', key, items)
 
 
+def stage0(output, inputs):
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / 'stage0.bin'
+    image = container_image(inputs, output)
+    jobs = build_jobs()
+    with tempfile.TemporaryDirectory(dir=output, prefix='.stage0-') as tmp:
+        work = Path(tmp)
+        run('docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
+            '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs,
+            '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{work}:/work', '-v', f'{REPO}:/project:ro',
+            '-w', '/work', '-e', 'HOME=/work', '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin',
+            image, 'make', '-s', '-C', '/project/boot/stage0', 'OUT=/work/stage0', 'CC=clang')
+        (work / 'stage0/stage0.bin').replace(target)
+    print(target)
+
+
 def data_capacity(layout):
     """The Data capacity in MiB that fills the macOS share of an install layout, as a function of root.img."""
     capacity = runpy.run_path(str(REPO / 'tools/installer/layout.py'))['data_capacity_mib']
@@ -1496,23 +1512,19 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         seed = data.stat().st_size >> 20 if data.is_file() else None
         print(f'    Data {size} MiB for this root; the current seed is {seed} MiB: ' +
               ('reused' if seed == size else 'rebuilt'), flush=True)
-    step('Direct macOS boot image', python, REPO / 'tools/boot-build-direct.py', '--inputs', inputs,
-         '--macos-image', loader, '--output', work / 'direct')
-    selector = []
-    if layout == 'dual':
-        step('macOS entry file for the Ubuntu boot selector', python, REPO / 'tools/boot-build-coexist.py',
-             '--macos-image', loader, '--output', work / 'macos-entry.bin')
-        selector = ['--entry', work / 'macos-entry.bin']
+    step('Stage 0 boot selector', python, __file__, 'stage0', '--inputs', inputs, '--output', output)
     esp_stage = work / 'esp'
+    has_linux = 'linux' in _layout_names()['LAYOUT_SYSTEMS'][layout]
     if not dry_run:
         if esp_files:
             shutil.copytree(esp_files, esp_stage)
         (esp_stage / 'EFI/UniXNU').mkdir(parents=True, exist_ok=True)
-        for name in ('UniXNU.efi', 'Ext4Dxe.efi'):
+        efi_names = ('UniXNU.efi', 'Ext4Dxe.efi') if has_linux else ('UniXNU.efi',)
+        for name in efi_names:
             shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
     step('Install bundle', python, REPO / 'tools/installer-pack', '--inputs', inputs,
          '--installer-image', installer / 'installer.img', '--root', root, '--payload', output / 'BOOT.BIN',
-         '--boot-macos', work / 'direct/boot.img', *selector, '--layout', layout, '--data-size-mib', size,
+         '--stage0', output / 'stage0.bin', '--uefi-esp', loader, '--layout', layout, '--data-size-mib', size,
          '--memory-map', memory_map,
          '--version', (REPO / 'VERSION').read_text().strip(), '--esp-files', esp_stage,
          '--output', work / 'bundle')
@@ -1527,8 +1539,9 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
 
 
 def main():
+    layouts = _layout_names()['LAYOUTS']
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1542,7 +1555,7 @@ def main():
     parser.add_argument('--trust-cache', type=Path, help='matching desktop trust cache for boot')
     parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
     parser.add_argument('--data-size-mib', type=int, help='APFS Data capacity in MiB (default: 51200)')
-    parser.add_argument('--layout', choices=('dual', 'macos'),
+    parser.add_argument('--layout', choices=layouts,
                         help='size Data to fill the macOS share of this install layout (desktop, volumes); bundle for it')
     parser.add_argument('--memory-map', type=Path, help='target ABL/DDR map from tools/erhai-memory.py')
     parser.add_argument('--serial', help='bundle: read a missing memory map from this tablet in bootloader fastboot')
@@ -1572,7 +1585,7 @@ def main():
     if args.layout and args.target not in ('desktop', 'volumes', 'bundle'):
         parser.error('--layout requires desktop, volumes or bundle')
     if args.target == 'bundle' and not args.layout:
-        parser.error('bundle requires --layout dual or --layout macos')
+        parser.error('bundle requires --layout (' + ', '.join(layouts) + ')')
     if args.layout and args.data_size_mib:
         parser.error('--layout sizes Data from the root image; omit --data-size-mib')
     if args.target != 'bundle' and (args.serial or args.esp_files or args.dry_run):
@@ -1669,6 +1682,9 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
         return
     if args.target == 'firmware':
         firmware(output, inputs, args.esp, memory_map=memory_map)
+        return
+    if args.target == 'stage0':
+        stage0(output, inputs)
         return
     if args.target == 'boot':
         kernel_stamp = output / 'builder/out/k27/kernel.inputs.sha256'

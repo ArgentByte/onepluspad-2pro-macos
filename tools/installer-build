@@ -89,24 +89,27 @@ def native(work):
     subprocess.run(['clang', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-s',
                     '-Wl,--build-id=none', REPO / 'boot/installer/reboot-bootloader.S', '-o', root / 'bin/reboot-bootloader'],
                    check=True)
-    config = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['installer']
+    board = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())
+    config = board['installer']
+    mailbox = board['boot']['stage0']['mailbox_base']
     options = json.loads((work / 'options.json').read_text())
     seconds = options['session_seconds']
     (root / 'etc/installer-board').write_text(
-        f'DISK={config["disk"]}\nUSB_VENDOR={config["usb_vendor"]}\nUSB_PRODUCT={config["usb_product"]}\nSESSION_SECONDS={seconds}\n')
+        f'DISK={config["disk"]}\nUSB_VENDOR={config["usb_vendor"]}\nUSB_PRODUCT={config["usb_product"]}\n'
+        f'MAILBOX_BASE={mailbox:#x}\nSESSION_SECONDS={seconds}\n')
     runnable(root)
     newc(root, work / 'initramfs.cpio.gz')
     (work / 'initramfs.list').write_text('\n'.join(str(p.relative_to(root)) for p in sorted(root.rglob('*'))) + '\n')
-    composer = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))
+    hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
     cmdline = b'rdinit=/init erhai.installer=1 console=tty0 panic=10 softlockup_panic=1 cpuidle.off=1'
     # Disable deep idle in this short maintenance boot so the hypervisor does
     # not freeze the watchdog while the entire guest is idle.
-    payload = composer['write_v2']((work / 'Image').read_bytes(), (work / 'initramfs.cpio.gz').read_bytes(),
-                                   (work / 'linux.dtb').read_bytes(), cmdline, options['version'], options['addresses'])
+    payload = hook['write_v2_boot']((work / 'Image').read_bytes(), (work / 'initramfs.cpio.gz').read_bytes(),
+                                    (work / 'linux.dtb').read_bytes(), cmdline, options['version'], options['addresses'])
     # Seal to the full boot partition: the installer parks this image in boot_a, and the bootloader refuses
     # `fastboot boot` unless boot_a carries a valid AVB footer.
     sealed = work / 'installer.img'
-    composer['seal'](payload, options['boot_bytes'], 0, 0, REPO / 'tools/build-support/avbtool.py', sealed)
+    hook['seal_boot_image'](payload, options['boot_bytes'], None, REPO / 'tools/build-support/avbtool.py', sealed)
     output = dict(kernel_sha256=hashlib.sha256((work / 'Image').read_bytes()).hexdigest(), image_bytes=sealed.stat().st_size,
                   payload_bytes=len(payload), payload_sha256=hashlib.sha256(payload).hexdigest(),
                   initramfs_bytes=(work / 'initramfs.cpio.gz').stat().st_size, session_seconds=seconds,

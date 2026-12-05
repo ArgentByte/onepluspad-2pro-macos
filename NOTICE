@@ -283,12 +283,6 @@ UEFI firmware build inputs
 
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
 BSD-2-Clause-Patent
-  boot/select/Entry.S and Selector.ld adapt uefi/handoff/bootselect/Entry.S
-  and BootSelect.ld for a retained pmsg request, direct Linux/UEFI branches
-  and a parameter block that boot/select/compose-coexist fills in.
-  The request follows fs/pstore/pmsg.c, ram.c and ram_core.c and the
-  ramoops node of arch/arm64/boot/dts/qcom/sm8750-erhai.dts in
-  yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
   firmware/ufs-loader/PianoUfsDmaLayout.c, PianoUfsDmaLayout.h, PianoGpt.c
   and PianoGpt.h are uefi/core/storage files at that revision, unchanged.
   The local reader
@@ -635,15 +629,15 @@ Disk image tools
   with the patches in image/patches. image/apfs_vm.py runs them in a
   throwaway KVM guest that boots the pinned Ubuntu
   linux-image-6.14.0-29-generic and its headers packages; the packages keep
-  their copyright files. tools/installer-build, tools/boot-build-direct.py
-  and boot/select/compose-coexist use tools/build-support/avbtool.py,
+  their copyright files. tools/installer-build and tools/boot-hook.py
+  use tools/build-support/avbtool.py,
   avbtool.py of AOSP platform/external/avb
   c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb, unchanged (MIT, The Android
-  Open Source Project). The boot selector
-  interoperates with erhai-switch from yzddmr6/onepluspad-2pro-mainline
+  Open Source Project). The installer reads the stock Android boot archive
+  saved by erhai-switch from yzddmr6/onepluspad-2pro-mainline
   7b862f9066dbc53f8646e7513188c7adb4400280 (switch/erhai-switch and
   switch/erhai-switch-install-ubuntu-images GPL-2.0-only,
-  switch/switch-common.sh MIT), which runs on Ubuntu. Apart from avbtool.py,
+  switch/switch-common.sh MIT) when Linux is already installed. Apart from avbtool.py,
   none of these tools is included in this repository.
 
 Apple inputs (never included)

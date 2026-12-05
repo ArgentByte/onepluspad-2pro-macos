@@ -14,15 +14,16 @@ Linux 主机
 一加平板 2 Pro 启动
 │  原厂引导程序（XBL → ABL，已解锁，不作修改）；原厂 Gunyah 虚拟化层保留在 EL2
 │
-├─▶ Ubuntu：双系统时默认进入
-│
-└─▶ 板级 UEFI：仅安装 macOS 时直接进入，双系统时从 Ubuntu 菜单“重启到 macOS”进入；从 ESP 分区读取 BOOT.BIN
-     └─▶ DarwinBoot：加载内核与驱动，按板级参数生成设备树
-          └─▶ XNU 内核：Apple 开源内核与本项目补丁，运行于 EL1
-               └─▶ 原生驱动：显示、GPU、存储、触控、手写笔、键盘、Wi‑Fi、音频、传感器、电源、相机
-                    └─▶ macOS 桌面
+└─▶ boot_a 第 0 段（Stage 0）
+     ├─▶ 原厂 Android 内核（仅含 Android 布局，按请求或充电/recovery 模式进入）
+     └─▶ 板级 UEFI → macos_esp 上的 UniXNU 启动菜单（UniXNU.efi）
+          ├─▶ Ubuntu：经 Ext4Dxe 从 linux_rootfs 读取内核并移植设备树
+          └─▶ macOS：DarwinBoot 从 ESP 分区读取 BOOT.BIN
+               └─▶ XNU 内核：Apple 开源内核与本项目补丁，运行于 EL1
+                    └─▶ 原生驱动：显示、GPU、存储、触控、手写笔、键盘、Wi‑Fi、音频、传感器、电源、相机
+                         └─▶ macOS 桌面
 
-存储分区：Android │ Linux（双系统时）│ macOS：ESP · 系统卷 · Data
+存储分区：Android（16 GiB）│ Linux（可选）│ macOS：ESP · 系统卷 · Data
 ```
 
 各层对应仓库里的目录：
@@ -45,8 +46,8 @@ Linux 主机
 | 方式 | 入口 | 用途 |
 | --- | --- | --- |
 | 临时启动 | 电脑执行 `fastboot boot` | 开发和测试，不写启动分区 |
-| 只装 macOS | `boot_a` 写入直启入口（`tools/boot-build-direct.py`） | 开机直接进 macOS，没有系统选择器 |
-| 双系统 | `boot_a` 写入共存入口（[共存入口](../boot/select/README.md)） | 默认进 Ubuntu，可以一次性请求进入 macOS |
+| 单系统（`macos`） | `boot_a` 写入 `tools/boot-hook.py --no-android` 生成的 Stage 0 + UEFI 入口 | 默认启动 macOS，按住音量下打开 UniXNU 启动菜单 |
+| 多系统（`android-macos`、`linux-macos`、`android-linux-macos`） | `boot_a` 写入 `tools/boot-hook.py` 合成的 Stage 0 入口，ESP 运行 `UniXNU.efi` | 统一菜单按默认项、`boot-switch next` 或按键在已装系统间切换 |
 
 需要已解锁 Bootloader、专用 macOS 分区及本地构建的载荷；仅有小型启动镜像还不够。[构建说明](BUILD.md)包含完整依赖和系统卷入口，首次安装从[安装说明](INSTALL.md)开始。
 
@@ -60,15 +61,15 @@ fastboot -s DEVICE_SERIAL boot /path/to/macos-boot.img
 
 默认开发配置五分钟后自动复位，回到已装的系统。只读配置使用临时 Data；`--persistent-data` 将 Data 保存在专用 `macos_data` 分区。`--esp` 配置从 `macos_esp` 的 `EFI/DARWIN/BOOT.BIN` 读取载荷。
 
-### 共存入口
+### Stage 0 与统一启动菜单
 
-主机只构建 macOS 入口文件（选择器、BootShim 和板级值）。平板上的 Ubuntu 用它和已装的 Ubuntu 内核合成共存入口，由 `erhai-switch` 写进切换存档和 `boot_a`；Ubuntu 内核每次升级都重新合成，见[选择器文档](../boot/select/README.md)。共存入口默认 Ubuntu，菜单“重启到 macOS”只请求一次，复位后的下一次启动恢复默认选择。
+安装器在主机上用 `tools/boot-hook.py` 生成 `boot_a`（含 Android 的布局用 `--android` 原地保留原厂 Android v4 GKI 内核，不含 Android 的布局用 `--no-android`），先经 `fastboot boot` 临时启动验证默认系统健康，再一次性写入 `boot_a`。日常切换和升级都不再改写 `boot_a`。
 
-入口里的 Ubuntu 内核在面板已通电时保留引导程序设置的电压（内核清单中的 `abl_display_handover`），Ubuntu 可从 macOS 普通重启后直接进入登录界面。
+开机时 ABL 进入 Stage 0（`boot/stage0/`）：充电和 recovery 模式在含 Android 时直接跳回原厂内核，其余情况检查热启动保留信箱（`0x9cb00000`）与 SPMI 音量键，默认进入内置 UEFI 和 `macos_esp` 上的 `EFI/UniXNU/UniXNU.efi`。`UniXNU.efi` 读取 `EFI/UniXNU/unixnu.toml`：macOS 由 `EFI/DARWIN/BOOT.BIN` 启动，Linux 由 `Ext4Dxe.efi` 读取 `linux_rootfs` 的 `/boot/erhai/` 并从 ABL 实时设备树移植校准与授权内存，Android 由 Stage 0 在下次复位时直进原厂内核。在系统内通过 `boot-switch next` 设置一次性启动目标，在 Ubuntu 内还可用 `boot-switch list` 与 `boot-switch default` 查看和修改默认项（macOS 内 `macos_esp` 只读，只提供 `next` 与 `clear-attempts`）。
 
-### 启动守卫
+### 启动守卫与回退
 
-常驻系统用 `--reset-after 0` 构建，不设置定时结束，由启动守卫看护：开机 180 秒时检查 WindowServer 是否已经执行，没有就复位。复位原因设为回到已装的默认系统（`piano-reset-to=normal`）：双系统时回到 Ubuntu，只装 macOS 时再次启动 macOS。不带 `--reset-after 0` 的构建默认 300 秒后复位。
+常驻系统用 `--reset-after 0` 构建，由内核启动守卫与 Stage 0 计数共同看护：开机 180 秒内 WindowServer 未执行则复位；桌面就绪后 `org.erhai.boot-healthy` 调用 `boot-switch clear-attempts` 清零尝试计数。连续失败时 `UniXNU.efi` 自动优先尝试 `BOOT.PREV.BIN` 与 `UniXNU.prev.efi`，并在菜单停住等待选择。不带 `--reset-after 0` 的构建默认 300 秒后复位。
 
 ## 存储
 

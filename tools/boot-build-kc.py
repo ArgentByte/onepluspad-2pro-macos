@@ -28,10 +28,10 @@ def abl_dtb(path, work, splash_region):
     if not splash_region:
         return path.read_bytes()
     # The stock display driver looks up /reserved-memory/splash_region. Preserve the overlay
-    # sink and the rest of the released ABL tree; the composer names or adds that node.
+    # sink and the rest of the released ABL tree; boot-hook names or adds that node.
     gop = tomllib.loads((BOARD / "gop.toml").read_text())["arm-io"]["gop-display"]["u64"]
-    composer = runpy.run_path(str(ROOT / "boot/select/compose-coexist"))
-    return composer["splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
+    hook = runpy.run_path(str(ROOT / "tools/boot-hook.py"))
+    return hook["ensure_splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
 
 def stage_adt_sources(work):
     """Patch temporary copies of the imported generator modules (boot/adt/unixnu)."""

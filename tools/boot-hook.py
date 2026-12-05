@@ -103,13 +103,10 @@ def load_board_config(board_path, gop_path=None):
     boot = raw.get('boot', {})
     stage0 = boot.get('stage0')
     need(isinstance(stage0, dict), f'{board_path}: missing [boot.stage0] table')
-    selector = boot.get('selector', {})
 
     def pick(key):
         if key in stage0:
             return stage0[key]
-        if key in selector:
-            return selector[key]
         fail(f'{board_path}: missing {key} in [boot.stage0]')
 
     inp = raw.get('input')
@@ -291,6 +288,77 @@ def unhook_kernel(kernel):
     return 1, bytes(restored), shim
 
 
+def inspect_hooked_boot(data):
+    """Extract Stage 0 and BootShim metadata from a v2 or v4 boot image; return None if unhooked or non-v2/v4."""
+    avb = parse_avb_footer(data)
+    body = data[:avb['original_size']] if avb else data
+    if len(body) < PAGE or body[:8] != b'ANDROID!':
+        return None
+    v2 = read_v2_boot(body)
+    if v2 is not None:
+        kernel = v2['kernel']
+    elif u32(body, 40) == 4:
+        kernel_size, ramdisk_size, _, header_size = struct.unpack_from('<4I', body, 8)
+        need(header_size == V4_HEADER_BYTES, f'expected v4 header size {V4_HEADER_BYTES}, got {header_size}')
+        sig_size = u32(body, V4_HEADER_BYTES - 4)
+        end = PAGE + align(kernel_size) + align(ramdisk_size) + align(sig_size)
+        need(end <= len(body), 'truncated Android v4 boot image sections')
+        kernel = bytes(body[PAGE:PAGE + kernel_size])
+        if kernel[:2] == b'\x1f\x8b':
+            kernel = zlib.decompress(kernel, wbits=31)
+    else:
+        return None
+    pos = kernel.find(STAGE0_META_MAGIC)
+    if pos < 0:
+        return None
+    unhooked = unhook_kernel(kernel)
+    fields = META_TAIL.unpack_from(kernel, pos + 16)
+    stage0_off, orig_code1, have_android, uefi_off, uefi_size, orig_img_size, orig_kern_size = fields[:7]
+    return dict(
+        have_android=have_android,
+        stage0_off=stage0_off,
+        meta_pos_in_stage0=pos - stage0_off,
+        orig_code1=orig_code1,
+        uefi_off=uefi_off,
+        uefi_size=uefi_size,
+        orig_img_size=orig_img_size,
+        orig_kern_size=orig_kern_size,
+        stage0_region=bytes(kernel[stage0_off:uefi_off]),
+        shim=unhooked[2],
+    )
+
+
+def matches_stage0_and_uefi(boot_data, *, stage0_path, uefi_path, board_path=DEFAULT_BOARD, gop_path=None):
+    """Return (True, None) when boot_data carries this bundle's Stage 0, board parameters and BootShim UEFI."""
+    try:
+        info = inspect_hooked_boot(boot_data)
+    except (ValueError, zlib.error) as exc:
+        return False, f'boot_a is not a valid BM3 Stage 0 image: {exc}'
+    if info is None:
+        return False, 'boot_a does not carry BM3 Stage 0'
+    board = load_board_config(board_path, gop_path)
+    stage0 = read_regular(stage0_path, STAGE0_LIMIT)
+    meta_pos = validate_stage0_template(stage0)
+    uefi = read_uefi_input(read_regular(uefi_path, board['boot_bytes']))
+    if info['shim'] != uefi['shim']:
+        return False, 'board UEFI in boot_a differs from this bundle'
+    if info['meta_pos_in_stage0'] != meta_pos or len(info['stage0_region']) < len(stage0):
+        return False, 'Stage 0 binary in boot_a differs from this bundle'
+    expected_stage0 = pack_meta(
+        stage0, meta_pos, board,
+        stage0_off=info['stage0_off'],
+        orig_code1=info['orig_code1'],
+        have_android=info['have_android'],
+        uefi_off=info['uefi_off'],
+        uefi_size=info['uefi_size'],
+        orig_img_size=info['orig_img_size'],
+        orig_kern_size=info['orig_kern_size'],
+    )
+    if info['stage0_region'][:len(stage0)] != expected_stage0 or any(info['stage0_region'][len(stage0):]):
+        return False, 'Stage 0 binary or board parameters in boot_a differ from this bundle'
+    return True, None
+
+
 def inspect_arm64_kernel(kernel, label='kernel'):
     need(len(kernel) >= 64 and kernel[56:60] == b'ARMd', f'{label}: not an uncompressed arm64 Image')
     code1, text_off, image_size, flags = struct.unpack_from('<IQQQ', kernel, 4)
@@ -362,11 +430,23 @@ def read_v2_boot(data):
     doff = soff + align(ssize)
     need(doff + align(dsize) <= len(data), 'truncated Android v2 boot image sections')
     cmdline = bytes(data[64:576]).partition(b'\0')[0]
+    raw_kernel = bytes(data[PAGE:PAGE + ksize])
+    dtb = bytes(data[doff:doff + dsize])
+    compressed = raw_kernel[:2] == b'\x1f\x8b'
+    if compressed:
+        try:
+            dec = zlib.decompressobj(wbits=31)
+            raw_kernel = dec.decompress(raw_kernel) + dec.flush()
+            if not dtb and dec.unused_data[:4] == b'\xd0\x0d\xfe\xed':
+                dtb = dec.unused_data
+        except zlib.error:
+            return None
     return dict(
-        kernel=bytes(data[PAGE:PAGE + ksize]),
+        kernel=raw_kernel,
+        compressed=compressed,
         ramdisk=bytes(data[roff:roff + rsize]),
         second=bytes(data[soff:soff + ssize]),
-        dtb=bytes(data[doff:doff + dsize]),
+        dtb=dtb,
         cmdline=cmdline,
         version=u32(data, 44),
         addresses=(u32(data, 12), u32(data, 20), u32(data, 32), daddr),

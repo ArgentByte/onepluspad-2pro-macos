@@ -16,7 +16,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools/installer'))
 from main import digest, memory_identity
 from sparse import encode, logical_size, MAGIC
-from layout import GIB, SECTOR, need, data_capacity_mib
+from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, SECTOR, need, data_capacity_mib
+sys.path.insert(0, str(REPO / 'boot/menu'))
+import config as menu_config
 sys.path.insert(0, str(REPO / 'image'))
 from packed_ramdisk import split
 from root_inputs import STAMP, recorded
@@ -116,14 +118,14 @@ def main():
     p.add_argument('--installer-image', type=Path)
     p.add_argument('--root', type=Path, help='Complete raw root.img, including manifest')
     p.add_argument('--payload', type=Path, help='Matching persistent-data BOOT.BIN')
-    p.add_argument('--esp-files', type=Path, help="Optional additional ESP file tree shared by every tablet (firmware); the installer adds each tablet's own files")
-    p.add_argument('--boot-macos', type=Path, help='Sealed direct macOS boot.img')
-    p.add_argument('--entry', type=Path, help='macOS entry file of the dual layout (tools/boot-build-coexist.py)')
+    p.add_argument('--esp-files', type=Path, help="Additional ESP file tree shared by every tablet (UniXNU.efi, optional Ext4Dxe.efi, firmware)")
+    p.add_argument('--stage0', type=Path, help='Stage 0 flat binary (stage0.bin)')
+    p.add_argument('--uefi-esp', type=Path, help='ESP-loader v2 image carrying BootShim, erhai-esp.fd and splash DTB')
     p.add_argument('--data-size-mib', type=int, help='Logical seed size used to build BOOT.BIN')
     p.add_argument('--memory-map', type=Path, help='The memory map BOOT.BIN and the boot images were built with')
     p.add_argument('--version')
     p.add_argument('--output', type=Path)
-    p.add_argument('--layout', choices=('dual', 'macos'), required=True,
+    p.add_argument('--layout', choices=LAYOUTS, required=True,
                    help='Target layout; build a separate full-capacity payload for each layout')
     p.add_argument('--print-data-size-mib', action='store_true',
                    help='Print the build capacity from --root and --layout, without packaging')
@@ -134,11 +136,13 @@ def main():
     if args.print_data_size_mib:
         print(capacity)
         return
-    for key in ('inputs', 'installer_image', 'payload', 'boot_macos', 'data_size_mib', 'memory_map', 'version', 'output'):
+    for key in ('inputs', 'installer_image', 'payload', 'stage0', 'uefi_esp', 'esp_files', 'data_size_mib', 'memory_map', 'version', 'output'):
         if getattr(args, key) is None:
             p.error('--' + key.replace('_', '-') + ' is required for packaging')
-    if (args.layout == 'dual') != (args.entry is not None):
-        p.error('--entry is required for the dual layout, and only for it')
+    need((args.esp_files / 'EFI/UniXNU/UniXNU.efi').is_file(), 'Missing EFI/UniXNU/UniXNU.efi in --esp-files')
+    if 'linux' in LAYOUT_SYSTEMS[args.layout]:
+        need((args.esp_files / 'EFI/UniXNU/Ext4Dxe.efi').is_file(),
+             'Missing EFI/UniXNU/Ext4Dxe.efi in --esp-files for a Linux layout')
     need(args.data_size_mib == capacity,
          f'Build BOOT.BIN with --data-size-mib {capacity} for this root and layout')
     os.umask(0o077)
@@ -168,7 +172,7 @@ def main():
                            '--data-size-mib', str(args.data_size_mib), '--layout', args.layout]
             if reused:
                 native_args += ['--root-sha256', reused[0], '--root-sparse-sha256', reused[1]]
-            for key in ('installer_image', 'root', 'payload', 'esp_files', 'boot_macos', 'entry', 'memory_map', 'root_inputs'):
+            for key in ('installer_image', 'root', 'payload', 'esp_files', 'stage0', 'uefi_esp', 'memory_map', 'root_inputs'):
                 path = getattr(args, key)
                 if path:
                     command += ['-v', f'{path.resolve()}:/input/{key}:ro']
@@ -188,17 +192,23 @@ def main():
         if path != target:
             shutil.copyfile(path, target)
         files[role] = dict(name=destination, bytes=target.stat().st_size, sha256=digest(target))
+    hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
+    hook['validate_stage0_template'](args.stage0.read_bytes())
+    uefi_info = hook['read_uefi_input'](args.uefi_esp.read_bytes())
+    need(bool(uefi_info['dtb']), '--uefi-esp must carry the ABL splash handoff DTB')
     add('payload', args.payload, 'BOOT.BIN')
-    for role, path in [('installer', args.installer_image), ('boot_macos', args.boot_macos)]:
-        with path.open('rb') as stream:
-            stream.seek(-64, os.SEEK_END)
-            need(stream.read(4) == b'AVBf', f'{role} must be AVB sealed')
-        add(role, path, 'installer.img' if role == 'installer' else 'boot-macos.img')
-    need(len({files[role]['bytes'] for role in files if role != 'payload'}) == 1,
-         'The installer and boot images must all fill the boot partition')
-    if args.entry:
-        # The tablet composes the dual-boot entry from this and its Ubuntu kernel (boot/select/launcher/install).
-        add('entry', args.entry, 'macos-entry.bin')
+    with args.installer_image.open('rb') as stream:
+        stream.seek(-64, os.SEEK_END)
+        need(stream.read(4) == b'AVBf', 'installer must be AVB sealed')
+    add('installer', args.installer_image, 'installer.img')
+    add('stage0', args.stage0, 'stage0.bin')
+    add('uefi_esp', args.uefi_esp, 'uefi-esp.img')
+    add('uni_xnu_efi', args.esp_files / 'EFI/UniXNU/UniXNU.efi', 'UniXNU.efi')
+    if 'linux' in LAYOUT_SYSTEMS[args.layout]:
+        add('ext4_dxe', args.esp_files / 'EFI/UniXNU/Ext4Dxe.efi', 'Ext4Dxe.efi')
+    toml_text = menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[args.layout])
+    (out / 'unixnu.toml').write_text(toml_text, encoding='utf-8')
+    add('unixnu_toml', out / 'unixnu.toml', 'unixnu.toml')
     sparse_target = out / 'root.sparse'
     if args.root_sha256 and args.root_sparse_sha256:
         need(sparse_target.is_file() and logical_size(sparse_target) == args.root.stat().st_size,
@@ -224,15 +234,16 @@ def main():
     subprocess.run(['mformat', '-i', image, '-C', '-F', '-S', '5', '-M', '4096',
                     '-T', str(GIB // SECTOR), '-h', '1', '-s', '1', '-c', '1', '-H', '0',
                     '-v', 'MACOS_ESP', '::'], check=True)
-    for directory in ('::/EFI', '::/EFI/DARWIN'):
+    for directory in ('::/EFI', '::/EFI/DARWIN', '::/EFI/UniXNU'):
         subprocess.run(['mmd', '-i', image, directory], check=True)
     if args.esp_files:
         for entry in sorted(args.esp_files.iterdir()):
             subprocess.run(['mcopy', '-i', image, '-s', '-o', entry, '::/'], check=True)
+    subprocess.run(['mcopy', '-i', image, '-o', out / 'unixnu.toml', '::/EFI/UniXNU/unixnu.toml'], check=True)
     for name in ('BOOT.BIN', 'VERSION'):
         subprocess.run(['mcopy', '-i', image, '-o', out / name, '::/EFI/DARWIN/' + name], check=True)
     add('esp', image, 'esp.fat')
-    manifest = dict(format=1, layout=args.layout, **version, root_bytes=args.root.stat().st_size, files=files)
+    manifest = dict(format=2, layout=args.layout, **version, root_bytes=args.root.stat().st_size, files=files)
     (out / 'install.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(out / 'install.json')
     print('Private bundle: contains Apple and possibly per-device inputs. Do not publish it.')

@@ -21,6 +21,9 @@ PAGE = 4096
 STAGE0_TOML_STANZA = """
 [boot.stage0]
 mailbox_base = 0x9cb00000
+kernel_load = 0xa8000000
+initrd_top = 0xb7fff000
+dtb_window = 0x201000
 boot_bytes = 0x1000000
 charger_bootargs = ["oplusboot.mode=charger", "androidboot.mode=charger"]
 recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]

@@ -19,7 +19,7 @@ import tomllib
 
 REPO = Path(__file__).resolve().parents[2]
 GIB = 1 << 30
-# A complete dual-layout output measured 71 GiB; a rebuilt bundle on a finished output about 23 GiB.
+# A complete layout output measured 71 GiB; a rebuilt bundle on a finished output about 23 GiB.
 FRESH_OUTPUT_GIB = 75
 BUNDLE_OUTPUT_GIB = 25
 # The two build images (kit, Apple linker) take about 4 GB, plus their build layers.

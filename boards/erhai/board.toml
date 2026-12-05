@@ -74,18 +74,6 @@ hz = 90
 horizontal_per_link = [210, 80, 160]
 vertical = [26, 2, 52]
 
-[boot.selector]
-# Last zone of the board's 1 MiB ramoops reservation (Linux sm8750-erhai.dts).
-pmsg_base = 0xafffe0000
-pmsg_size = 0x20000
-# The unlocked board ABL places Linux at this base, then the initrd and live DTB
-# descend from the end of its boot window. Values are independent of v2 legacy load hints.
-kernel_load = 0xa8000000
-initrd_top = 0xb7fff000
-dtb_window = 0x201000
-# boot_a capacity, 96 MiB: avb.partitions.boot.partition_size in the Ubuntu kernel manifest.
-boot_bytes = 0x6000000
-
 # Linux sm8750-erhai.dts at 658c139dd9f3f51acd019545febb65f7a7956be2.
 [wifi]
 wlan_en = 16
@@ -599,6 +587,13 @@ type = "89A12DE1-5E41-4CB3-8B4C-B1441EB5DA38"
 # First 4 KiB page of the 7 MiB cvp carveout (0x9cb00000, Linux sm8750-erhai.dts),
 # mapped uncached in UEFI PIL_Reserved: +0x00 request, +0x40 handoff, +0x80 guard.
 mailbox_base = 0x9cb00000
+# The unlocked board ABL places Linux at this base, then the initrd and live DTB
+# descend from the end of its boot window. Values are independent of v2 legacy load hints.
+kernel_load = 0xa8000000
+initrd_top = 0xb7fff000
+dtb_window = 0x201000
+# boot_a capacity, 96 MiB: avb.partitions.boot.partition_size in the Ubuntu kernel manifest.
+boot_bytes = 0x6000000
 # Stock Erhai ABL /chosen/bootargs tokens for off-mode charging and recovery.
 charger_bootargs = ["oplusboot.mode=charger", "androidboot.mode=charger"]
 recovery_bootargs = ["oplusboot.mode=recovery", "androidboot.mode=recovery"]

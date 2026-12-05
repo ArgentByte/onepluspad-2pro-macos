@@ -14,15 +14,16 @@ Linux host
 OnePlus Pad 2 Pro starts
 │  Stock bootloaders (XBL → ABL, unlocked, unmodified); the stock Gunyah hypervisor stays at EL2
 │
-├─▶ Ubuntu: the default in a dual boot
-│
-└─▶ Board UEFI: started directly with macOS only, or via "Restart to macOS" in Ubuntu; reads BOOT.BIN from the ESP
-     └─▶ DarwinBoot: loads the kernel and drivers, builds the device tree from the board parameters
-          └─▶ XNU kernel: Apple's open-source kernel plus this project's patches, at EL1
-               └─▶ Native drivers: display, GPU, storage, touch, stylus, keyboard, Wi‑Fi, audio, sensors, power, cameras
-                    └─▶ macOS desktop
+└─▶ boot_a Stage 0
+     ├─▶ Stock Android kernel (layouts with Android, via request or charger/recovery mode)
+     └─▶ Board UEFI → UniXNU boot menu on macos_esp (UniXNU.efi)
+          ├─▶ Ubuntu: loads kernel from linux_rootfs via Ext4Dxe with live FDT transplant
+          └─▶ macOS: DarwinBoot reads BOOT.BIN from the ESP
+               └─▶ XNU kernel: Apple's open-source kernel plus this project's patches, at EL1
+                    └─▶ Native drivers: display, GPU, storage, touch, stylus, keyboard, Wi‑Fi, audio, sensors, power, cameras
+                         └─▶ macOS desktop
 
-Partitions: Android │ Linux (dual boot) │ macOS: ESP · system volume · Data
+Partitions: Android (16 GiB) │ Linux (optional) │ macOS: ESP · system volume · Data
 ```
 
 Where each layer lives in the repository:
@@ -45,8 +46,8 @@ stock XBL / TZ / Gunyah → ABL (unlocked, unmodified)
 | Mode | Entry | Use |
 | --- | --- | --- |
 | Temporary boot | `fastboot boot` from a computer | Development and testing; no boot partition is written |
-| macOS only | Direct entry written to `boot_a` (`tools/boot-build-direct.py`) | Boots straight into macOS, no OS selector |
-| Dual boot | Coexistence entry written to `boot_a` ([coexistence entry](../boot/select/README.en.md)) | Ubuntu by default, macOS on a one-time request |
+| Single boot (`macos`) | Stage 0 + UEFI entry from `tools/boot-hook.py --no-android` in `boot_a` | Starts macOS by default; hold Volume Down for the UniXNU menu |
+| Multi-boot (`android-macos`, `linux-macos`, `android-linux-macos`) | Stage 0 entry from `tools/boot-hook.py` in `boot_a`, `UniXNU.efi` on the ESP | Unified boot menu switches across installed systems by default, `boot-switch next` or keys |
 
 An unlocked bootloader, dedicated macOS partitions and locally built payloads are required; the small boot image alone is insufficient. The [build guide](BUILD.en.md) covers dependencies and system volume construction; start with the [installation guide](INSTALL.en.md) for a first installation.
 
@@ -60,15 +61,15 @@ fastboot -s DEVICE_SERIAL boot /path/to/macos-boot.img
 
 The default development configuration resets after five minutes, returning to the installed system. The read-only configuration uses temporary Data; `--persistent-data` saves Data in the dedicated `macos_data` partition. With `--esp`, firmware reads `EFI/DARWIN/BOOT.BIN` from `macos_esp`.
 
-### Coexistence entry
+### Stage 0 and unified boot manager
 
-The host builds only the macOS entry file (selector, BootShim and board values). Ubuntu on the tablet composes the coexistence entry from it and the installed Ubuntu kernel, and `erhai-switch` writes the entry to its switch archive and to `boot_a`; every Ubuntu kernel upgrade composes it again, see the [selector guide](../boot/select/README.en.md). The entry defaults to Ubuntu; “Restart to macOS” requests macOS once, and the next reset returns to the default selection.
+On the host, the installer builds `boot_a` with `tools/boot-hook.py` (`--android` preserves the stock Android v4 GKI kernel in place on layouts with Android; `--no-android` builds a standalone Stage 0 image), verifies a healthy default boot via `fastboot boot` first, and writes `boot_a` once. Everyday OS switching and upgrades never rewrite `boot_a`.
 
-The Ubuntu kernel in the entry keeps the voltages the bootloader set when the panel is already powered (`abl_display_handover` in its kernel manifest), allowing a normal reboot from macOS directly to the Ubuntu login screen.
+At power-on ABL enters Stage 0 (`boot/stage0/`): charger and recovery modes jump straight to the stock kernel when Android is present; otherwise Stage 0 checks the retained CVP mailbox (`0x9cb00000`) and SPMI volume keys and enters embedded UEFI and `EFI/UniXNU/UniXNU.efi` on `macos_esp`. `UniXNU.efi` reads `EFI/UniXNU/unixnu.toml`: macOS boots from `EFI/DARWIN/BOOT.BIN`, Linux loads `/boot/erhai/` from `linux_rootfs` via `Ext4Dxe.efi` with live FDT calibration/memory transplant, and Android boots via Stage 0 on the next warm reset. Both macOS and Ubuntu support `boot-switch next` for a one-shot target; Ubuntu also provides `boot-switch list` and `boot-switch default` (`macos_esp` is read-only under macOS, which provides only `next` and `clear-attempts`).
 
-### Boot guard
+### Boot guard and fallback
 
-The continuing system is built with `--reset-after 0`, without a fixed session timeout, and is watched by the boot guard: 180 seconds after power-on it checks whether WindowServer has executed, and resets if not. The reset reason selects the installed default system (`piano-reset-to=normal`): Ubuntu with dual boot, macOS again with macOS only. Builds without `--reset-after 0` reset after 300 seconds by default.
+The continuing system is built with `--reset-after 0` and watched by both the kernel boot guard and Stage 0 attempt counter: if WindowServer has not executed 180 seconds after power-on, the kernel resets; once the desktop is up, `org.erhai.boot-healthy` runs `boot-switch clear-attempts`. After repeated unconfirmed boots, `UniXNU.efi` automatically prefers `BOOT.PREV.BIN` and `UniXNU.prev.efi` and pauses on the menu. Builds without `--reset-after 0` reset after 300 seconds by default.
 
 ## Storage
 

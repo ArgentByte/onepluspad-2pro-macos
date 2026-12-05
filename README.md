@@ -24,7 +24,7 @@
 - **触控 macOS**：13.2 英寸 3.4K 触控屏，120 Hz 刷新率。触控 Mac 目前仅见于 Apple 的高端 MacBook Pro。
 - **高性价比**：以一台平板的价格，获得支持触控与手写笔的 macOS 设备。
 - **移动生产力**：主动笔支持压感与倾斜；磁吸键盘盖集成触控板，作为原生触控板使用，支持三指、四指手势，可用于开发、写作与日常办公。
-- **三系统共存**：Android、Ubuntu 与 macOS 可安装在同一台设备上，在 Ubuntu 中一键重启即可进入 macOS。
+- **三系统共存**：Android、Ubuntu 与 macOS 可安装在同一台设备上，通过开机统一菜单或系统内的 `boot-switch` 切换。
 - **完全开源**：内核补丁、驱动与工具链全部开源，外部依赖均锁定版本与校验值，可在本地从源码完整构建。
 
 当前的功能限制见[支持状态](#支持状态)。
@@ -53,7 +53,7 @@
 | ✅ | 温度保护 | 读取硬件温度，过热时自动降频 |
 | 🟡 | 相机 | 通过 ErhaiCamera 应用拍照，前后摄均可用（固定焦点）；暂不支持录像，其他应用无法调用 |
 | ✅ | 手电筒 | 在终端运行 `piano-torch on` 开启，`piano-torch off` 关闭 |
-| ✅ | 多系统 | 可与 Ubuntu、Android 共存；默认进入 Ubuntu，可从菜单重启进入 macOS |
+| ✅ | 多系统 | 可与 Ubuntu、Android 共存；通过 UniXNU 启动菜单或 `boot-switch` 切换 |
 | 🟡 | USB-C 外设 | 暂不支持外接 USB 设备与扩展坞；接着扩展坞开机可能反复重启，开机前请拔下 |
 | 🟡 | 蓝牙 | 支持配对 Apple Magic Mouse；暂不支持配对键盘与耳机 |
 | 🟡 | 视频播放 | 硬件解码默认关闭，由 CPU 软件解码，可正常播放但功耗较高 |
@@ -62,7 +62,7 @@
 | ❌ | Apple 账户、iCloud、App Store、系统在线更新、FileVault | 依赖 Mac 的安全芯片，本设备不具备 |
 | ❌ | x86 应用 | 仅支持 arm64 应用 |
 
-**后续计划**：开机系统选择；深度待机；外接显示器、蓝牙键盘与耳机、手写笔充电。
+**后续计划**：深度待机；外接显示器、蓝牙键盘与耳机、手写笔充电。
 
 ## 安装
 
@@ -77,7 +77,7 @@
 
 将平板置于 fastboot 模式，并通过数据线连接主机。`DEVICE_SERIAL` 为 `fastboot devices` 显示的序列号。
 
-1. **构建安装包**：`--layout macos` 仅安装 macOS；`--layout dual` 为 Ubuntu 预留同等空间，Ubuntu 需另行安装。
+1. **构建安装包**：`--layout` 可选 `macos`（仅安装 macOS）、`android-macos`、`linux-macos` 或 `android-linux-macos`。
 
    ```sh
    tools/build bundle --inputs /path/to/inputs --output /path/to/build --layout macos --serial DEVICE_SERIAL
@@ -90,9 +90,9 @@
      --layout macos --work /path/to/private-install --erase-android
    ```
 
-3. **首次启动**：仅安装 macOS 时直接进入桌面，双系统默认进入 Ubuntu。默认账户 `erhai`，密码 `yzddmr6`，请在首次登录后于“终端”中运行 `passwd` 修改。
+3. **首次启动**：开机默认进入 macOS（多系统布局显示 UniXNU 启动菜单，单系统布局可在开机时按住音量键打开菜单）。默认账户 `erhai`，密码 `yzddmr6`，请在首次登录后于“终端”中运行 `passwd` 修改。
 
-双系统安装、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)。
+多系统安装、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)。
 
 ## 常见问题
 
@@ -144,7 +144,7 @@
 <details>
 <summary><b>安装失败或无法启动时如何恢复？</b></summary>
 
-原厂引导程序不会被修改，设备随时可以进入 fastboot。安装中断后，可使用同一工作目录继续执行；如果 macOS 在 3 分钟内未进入桌面，设备会自动重启（双系统时回到 Ubuntu）。见[恢复](docs/INSTALL.md#恢复)。
+原厂引导程序不会被修改，设备随时可以进入 fastboot。安装中断后，可使用同一工作目录继续执行；如果连续两次未能进入桌面，启动管理器会自动尝试上一版载荷并停在菜单等待选择。见[恢复](docs/INSTALL.md#恢复)。
 
 </details>
 
@@ -163,15 +163,16 @@ Linux 主机
 一加平板 2 Pro 启动
 │  原厂引导程序（XBL → ABL，已解锁，不作修改）；原厂 Gunyah 虚拟化层保留在 EL2
 │
-├─▶ Ubuntu：双系统时默认进入
-│
-└─▶ 板级 UEFI：仅安装 macOS 时直接进入，双系统时从 Ubuntu 菜单“重启到 macOS”进入；从 ESP 分区读取 BOOT.BIN
-     └─▶ DarwinBoot：加载内核与驱动，按板级参数生成设备树
-          └─▶ XNU 内核：Apple 开源内核与本项目补丁，运行于 EL1
-               └─▶ 原生驱动：显示、GPU、存储、触控、手写笔、键盘、Wi‑Fi、音频、传感器、电源、相机
-                    └─▶ macOS 桌面
+└─▶ boot_a 第 0 段（Stage 0）
+     ├─▶ 原厂 Android 内核（仅含 Android 布局，按请求或充电/recovery 模式进入）
+     └─▶ 板级 UEFI → macos_esp 上的 UniXNU 启动菜单（UniXNU.efi）
+          ├─▶ Ubuntu：经 Ext4Dxe 从 linux_rootfs 读取内核并移植设备树
+          └─▶ macOS：DarwinBoot 从 ESP 分区读取 BOOT.BIN
+               └─▶ XNU 内核：Apple 开源内核与本项目补丁，运行于 EL1
+                    └─▶ 原生驱动：显示、GPU、存储、触控、手写笔、键盘、Wi‑Fi、音频、传感器、电源、相机
+                         └─▶ macOS 桌面
 
-存储分区：Android │ Linux（双系统时）│ macOS：ESP · 系统卷 · Data
+存储分区：Android（16 GiB）│ Linux（可选）│ macOS：ESP · 系统卷 · Data
 ```
 
 驱动参照本机型的主线 Linux 移植 [linux-sm8750](https://github.com/yzddmr6/linux-sm8750) 实现；macOS 系统文件在本地从 Apple 官方获取并组装。详见[架构](docs/ARCHITECTURE.md)。

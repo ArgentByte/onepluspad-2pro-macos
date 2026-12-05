@@ -32,7 +32,7 @@ The default profile creates the local account `erhai` with the initial password 
 
 ## Load the desktop from the ESP
 
-The `boot` and `desktop` targets reset after 300 seconds by default. Use `--reset-after 0` for continuous operation. The boot guard checks at 180 seconds whether WindowServer has executed, and an early failure returns to the default Ubuntu system on reset.
+The `boot` and `desktop` targets reset after 300 seconds by default. Use `--reset-after 0` for continuous operation. The boot guard checks at 180 seconds whether WindowServer has executed, issuing a normal reset on early failure under the Stage 0 / UniXNU attempt-counter guard (after two failures, it falls back to the previous payload and pauses on the menu).
 
 ```sh
 tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data --reset-after 0
@@ -223,10 +223,10 @@ The installation host needs only Python and fastboot. One command on the Linux b
 
 ```sh
 tools/build bundle --inputs /path/to/inputs --output /path/to/build \
-  --layout dual --serial DEVICE_SERIAL
+  --layout linux-macos --serial DEVICE_SERIAL
 ```
 
-`--layout dual` produces a bundle for Ubuntu and macOS side by side; `--layout macos` produces a macOS-only bundle. Before the first step the command checks the host programs and libraries, Docker and the privileges of the Apple linker container, `/dev/kvm`, the free space of the output and Docker filesystems, the memory map or `--serial`, and the Apple inputs with their SHA-256 values; it lists every problem at once and exits without building. It then builds the XNU kernel first, the step that uses the iPhoneOS SDK and the KDK, so that a wrong Apple input stops the build within minutes. The command then builds the RAM installer with the released Linux kernel; then the desktop, always in the configuration an installation uses (`--esp --persistent-data --reset-after 0`); then seals the direct macOS `boot_a`, plus, for dual boot, the macOS entry file from which Ubuntu on the tablet composes the coexistence entry; and finally packs `bundle-dual/` or `bundle-macos/` in the output directory and prints the installation preview command. The Data capacity follows from the layout and the actual root length: the same build assembles the root first and then builds a Data seed of that capacity. A bundle carries no tablet's identity: the ECID in the device tree (XNU derives the hardware UUID from it, and the Bluetooth address follows from it) and the Wi‑Fi address are placeholders, and the installer generates both for each tablet at installation, see [Installation](INSTALL.en.md#installation); one bundle installs on any number of tablets.
+`--layout` accepts four layouts: `macos` (single boot), `android-macos`, `linux-macos` and `android-linux-macos`. Before the first step the command checks the host programs and libraries, Docker and the privileges of the Apple linker container, `/dev/kvm`, the free space of the output and Docker filesystems, the memory map or `--serial`, and the Apple inputs with their SHA-256 values; it lists every problem at once and exits without building. It then builds the XNU kernel first, the step that uses the iPhoneOS SDK and the KDK, so that a wrong Apple input stops the build within minutes. The command then builds `stage0.bin` and the RAM installer with the released Linux kernel; then the desktop, always in the configuration an installation uses (`--esp --persistent-data --reset-after 0`); and finally packs `UniXNU.efi` (plus `Ext4Dxe.efi` for Linux layouts), `unixnu.toml`, `stage0.bin`, `boot-esp-persistent.img` and the system images into `bundle-<layout>/` in the output directory and prints the installation preview command. The Data capacity follows from the layout and the actual root length: the same build assembles the root first and then builds a Data seed of that capacity. A bundle carries no tablet's identity: the ECID in the device tree (XNU derives the hardware UUID from it, and the Bluetooth address follows from it) and the Wi‑Fi address are placeholders, and the installer generates both for each tablet at installation, see [Installation](INSTALL.en.md#installation); one bundle installs on any number of tablets.
 
 When `--inputs` holds no memory map `erhai-memory.json`, `--serial` makes the command boot the tablet once into the RAM installer it has just built, before the desktop build starts, read the map without writing anything, and save it in `--inputs`; the tablet then returns to fastboot. Put the tablet in bootloader fastboot and connect USB before starting, with the host's serial rule installed as described in [preparation](INSTALL.en.md#preparation). With a memory map already in place, for example one read from Ubuntu as described [above](#target-memory-map), omit `--serial`; the command then does not touch the tablet.
 
@@ -261,26 +261,16 @@ python3 tools/install inspect --serial DEVICE_SERIAL \
   --memory-output /path/to/memory.json
 ```
 
-Pass that JSON as `--memory-map` to the desktop build; installed Ubuntu is no longer needed to collect it. After preparing matching `root.img`, `BOOT.BIN`, Data seed and production `boot-esp-persistent.img`, package a persistent direct macOS entry without a selector:
+Pass that JSON as `--memory-map` to the desktop build; installed Ubuntu is no longer needed to collect it. After preparing matching `root.img`, `BOOT.BIN`, `stage0.bin`, production `boot-esp-persistent.img` and the ESP firmware directory carrying `EFI/UniXNU/UniXNU.efi` (plus `Ext4Dxe.efi` for Linux layouts), the installer composes the final `boot_a` on the host with `tools/boot-hook.py` (`--android` preserves the stock Android v4 kernel on layouts with Android; `--no-android` builds a standalone Stage 0 image) and verifies a healthy default boot via `fastboot boot` before writing `boot_a`:
 
 ```sh
-python3 tools/boot-build-direct.py --inputs /path/to/inputs \
-  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/direct
+tools/build stage0 --inputs /path/to/inputs --output /path/to/build
 ```
 
-`direct/boot.img` retains the ESP loader's kernel and DTB with the OS version and load addresses of the released Linux boot header, fills the slot-A capacity and is sealed with AVB NONE and rollback 0/0. It contains no Linux or pmsg selector. For dual boot, also generate the macOS entry file:
+The Data capacity must match the target layout and the actual root length. `tools/build desktop --layout linux-macos` (or `macos`, `android-macos`, `android-linux-macos`) takes this value after assembling the root and before building the Data seed, and rebuilds an existing seed of another capacity. When you set `--data-size-mib` yourself, query it first and reuse the value for packaging; recalculate when the root length or layout changes.
 
 ```sh
-python3 tools/boot-build-coexist.py \
-  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/macos-entry.bin
-```
-
-The entry file holds the pmsg selector, the ESP loader's BootShim and the board values the composer needs; Ubuntu on the tablet composes the coexistence entry from it and the installed kernel, see the [selector guide](../boot/select/README.en.md). Temporarily boot new images before persistent installation.
-
-The Data capacity must match the target layout and the actual root length. `tools/build desktop --layout dual` (or `macos`) takes this value after assembling the root and before building the Data seed, and rebuilds an existing seed of another capacity. When you set `--data-size-mib` yourself, query it first and reuse the value for packaging; recalculate when the root length or layout changes.
-
-```sh
-data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
+data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout linux-macos \
   --root /path/to/build/desktop/volumes/root.img)
 ```
 
@@ -288,12 +278,13 @@ data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
 python3 tools/installer-pack --inputs /path/to/inputs \
   --installer-image /path/to/ram-installer/installer.img \
   --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
-  --boot-macos /path/to/direct/boot.img --entry /path/to/macos-entry.bin \
-  --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
+  --stage0 /path/to/build/stage0.bin --uefi-esp /path/to/build/boot-esp-persistent.img \
+  --esp-files /path/to/esp-files \
+  --layout linux-macos --data-size-mib "$data_mib" --version 0.4.0 --output /path/to/bundle
 ```
 
-For a macOS-only bundle, use `--layout macos` for both the query and packaging, and omit `--entry`. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Add other firmware using `--esp-files /path/to/esp-files`, preserving its relative ESP paths; the installer writes the sensor pack and the identity file for each tablet, so they stay out of the bundle. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, boot images, `macos-entry.bin` for dual boot and `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
+For single-boot or Android-bearing layouts, pass the matching `--layout` to both the query and packaging. `--data-size-mib` must match the logical Data capacity used to generate BOOT.BIN. Pass `EFI/UniXNU/` and any other firmware using `--esp-files /path/to/esp-files`, preserving relative ESP paths; the installer writes the sensor pack and the identity file for each tablet, so they stay out of the bundle. Packaging produces sparse root, a 1 GiB FAT ESP, BOOT.BIN, VERSION, `stage0.bin`, `uefi-esp.img`, `UniXNU.efi`, `unixnu.toml` (plus `Ext4Dxe.efi` for Linux layouts) and format-2 `install.json`. Installation patches FAT hidden-sector fields to the calculated ESP LBA and converts it to sparse. VERSION records the version, raw root content identity and Data length for update compatibility. Raw root zero regions use sparse FILL so old filesystem bytes cannot remain in blocks that should be zero.
 
-The installer's partition layout: the RAM environment's distribution `sgdisk` edits GPT, preserving the first fourteen stock partitions and userdata's start, type, unique GUID and attributes; `userdata` becomes 16 GiB and later allocations use 8 MiB alignment. With dual boot, Linux and macOS get equal total shares within 8 MiB; `linux_rootfs` is 60 GiB and `linux_data` takes the remainder. `macos_root` is at least 48 GiB, so a later, larger system volume can be flashed in place without repartitioning and erasing Data; a longer full logical length of `root.img` is rounded up to alignment instead, never the sparse file's allocated disk space. `macos_esp` must have the EFI System type; `macos_root` and `macos_data` must have the Apple APFS type.
+The installer's partition layout: the RAM environment's distribution `sgdisk` edits GPT, preserving the first fourteen stock partitions and userdata's start, type, unique GUID and attributes; `userdata` becomes 16 GiB in all four layouts, and later allocations use 8 MiB alignment. With Linux present, Linux and macOS split the space after `userdata` equally within 8 MiB; `linux_rootfs` is 60 GiB and `linux_data` takes the remainder. `macos_root` is at least 48 GiB, so a later, larger system volume can be flashed in place without repartitioning and erasing Data; a longer full logical length of `root.img` is rounded up to alignment instead, never the sparse file's allocated disk space. `macos_esp` must have the EFI System type; `macos_root` and `macos_data` must have the Apple APFS type.
 
-Overlay capacity: with `N=ceil(logical_Data_bytes/4096)`, `macos_data` needs at least `4096*(1+ceil(N/32768)+N)` bytes. On the 512 GB layout with a 48 GiB root, macOS only gives a Data partition of about 394.969 GiB and a Data capacity of 404435 MiB; dual boot gives about 221.984 GiB each to Linux and macOS, a macOS Data partition of about 172.984 GiB and a Data capacity of 177130 MiB. Each layout needs its own full-capacity payload; existing file systems are not grown automatically. ESP, the complete root and the Data initialization block are written as Android sparse images with `fastboot -S 256M flash`. The Data seed is inside `BOOT.BIN`; **never flash APFS `data.img` or `scratch-data.img` to `macos_data`**: installation initializes only the overlay header, and the driver then expands the seed.
+Overlay capacity: with `N=ceil(logical_Data_bytes/4096)`, `macos_data` needs at least `4096*(1+ceil(N/32768)+N)` bytes. On the 512 GB layout with a 48 GiB root, the four layouts give Data capacities of `404435 MiB` (`macos` and `android-macos`) and `177130 MiB` (`linux-macos` and `android-linux-macos`). Each layout needs its own full-capacity payload; existing file systems are not grown automatically. ESP, the complete root and the Data initialization block are written as Android sparse images with `fastboot -S 256M flash`. The Data seed is inside `BOOT.BIN`; **never flash APFS `data.img` or `scratch-data.img` to `macos_data`**: installation initializes only the overlay header, and the driver then expands the seed.
