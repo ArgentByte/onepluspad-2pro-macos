@@ -16,12 +16,6 @@ enum ErhaiOskAction {
     ERHAI_OSK_HIDE = 2,
 };
 
-enum {
-    ERHAI_ASSISTIVE_NONE = 0,
-    ERHAI_ASSISTIVE_SWITCH = 1,
-    ERHAI_ASSISTIVE_KEYBOARD = 2,
-};
-
 typedef struct {
     bool initialized;
     bool coverAttached;
@@ -31,8 +25,6 @@ typedef struct {
 
 typedef struct {
     enum ErhaiOskAction action;
-    bool setControlType;
-    long controlType;
     bool hasKeyboard;
     const char *reason;
 } ErhaiOskDecision;
@@ -76,33 +68,25 @@ static inline bool erhai_osk_is_external_keyboard(const char *ioClass,
 static inline ErhaiOskDecision erhai_osk_evaluate(ErhaiOskPolicy *p,
                                                   bool coverAttached,
                                                   unsigned externalCount,
-                                                  bool oskEnabled,
-                                                  long assistiveType) {
+                                                  bool oskEnabled) {
     p->coverAttached = coverAttached;
     p->externalCount = externalCount;
     const bool hasKeyboard = coverAttached || externalCount > 0;
-    ErhaiOskDecision out = {ERHAI_OSK_NONE, false, assistiveType, hasKeyboard, "unchanged"};
+    ErhaiOskDecision out = {ERHAI_OSK_NONE, hasKeyboard, "unchanged"};
     const bool wasInit = p->initialized;
     const bool changed = !wasInit || (hasKeyboard != p->lastHasKeyboard);
     p->initialized = true;
     p->lastHasKeyboard = hasKeyboard;
     if (!changed) return out;
 
-    // Never interfere when Switch Control is active.
-    if (assistiveType == ERHAI_ASSISTIVE_SWITCH) {
-        out.reason = "switch-control-active";
-        return out;
-    }
-
+    // Only the Accessibility Keyboard's own switch is touched: turning it on makes universalaccessd show the keyboard
+    // panel (and set AssistiveControlType itself), and turning it off leaves Switch Control and other panels alone.
     if (!hasKeyboard) {
-        const bool needType = (assistiveType >= 0 && assistiveType != ERHAI_ASSISTIVE_KEYBOARD);
-        if (oskEnabled && !needType) {
+        if (oskEnabled) {
             out.reason = wasInit ? "already-shown" : "startup-already-shown";
             return out;
         }
         out.action = ERHAI_OSK_SHOW;
-        out.setControlType = needType;
-        out.controlType = ERHAI_ASSISTIVE_KEYBOARD;
         out.reason = wasInit ? "keyboard-removed" : "startup-no-keyboard";
         return out;
     }
