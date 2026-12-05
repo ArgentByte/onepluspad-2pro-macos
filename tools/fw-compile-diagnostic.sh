@@ -3,9 +3,11 @@
 set -eu
 export WORKSPACE=$PWD EDK_TOOLS_PATH=$PWD/Mu_Basecore/BaseTools
 EXTRA_PKG=""
-if [ -d "$PWD/package" ]; then
-  EXTRA_PKG=":$PWD/package"
-fi
+for d in package Features; do
+  if [ -d "$PWD/$d" ]; then
+    EXTRA_PKG="$EXTRA_PKG:$PWD/$d"
+  fi
+done
 export PACKAGES_PATH=$PWD/Platforms/OnePlus:$PWD/Mu_Basecore:$PWD/Common/Mu:$PWD/Common/Mu_OEM_Sample:$PWD/Silicon/Qualcomm:$PWD/Silicon/Silicium$EXTRA_PKG
 # BaseTools writes some generated C (the PCD driver's AutoGen.c) in Python set order: a fixed hash seed makes the
 # FD depend only on its inputs, so an unchanged firmware keeps its bytes when only UniXNU.efi changes.

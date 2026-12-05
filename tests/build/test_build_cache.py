@@ -537,6 +537,109 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             p.write_text(orig)
         self.assertEqual(build_mod['storage_version'](), st0)
 
+    def test_bm3_firmware_and_mailbox_keys_track_inputs(self):
+        repo = cloned_repo(self.root, ['boards', 'boot', 'drivers', 'firmware', 'pins', 'tools'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        mem = self.root / 'erhai-memory.json'
+        mem.write_text('{"banks": [[2147483648, 4294967296]], "main": [[2147483648, 4294967296]]}\n')
+
+        fw0_ram = build_mod['firmware_version'](False, mem)
+        fw0_esp = build_mod['firmware_version'](True, mem)
+        st0 = build_mod['storage_version']()
+        self.assertNotEqual(fw0_ram, fw0_esp)
+
+        shared_fw_files = [
+            'pins/firmware.lock.toml',
+            'boot/stage0/handoff.h',
+            'boot/darwin/Handoff.h',
+            'boot/darwin/DarwinLoader.c',
+            'boot/darwin/DarwinLoader.inf',
+            'boot/darwin/DarwinBundle.c',
+            'boot/darwin/DarwinBundle.h',
+            'firmware/erhai/RtPropertiesLib.c',
+            'firmware/erhai/RtPropertiesLib.inf',
+            'tools/fw-prepare-diagnostic.py',
+            'tools/boot-stage-darwin.py',
+            'tools/fw-compile-diagnostic.sh',
+            'tools/erhai-memory.py',
+            *(p.relative_to(repo).as_posix() for p in sorted((repo / 'firmware/boot-manager').iterdir())
+              if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch')),
+        ]
+        for rel in shared_fw_files:
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertNotEqual(build_mod['firmware_version'](False, mem), fw0_ram, f'{rel} missed in RAM firmware key')
+            self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp, f'{rel} missed in ESP firmware key')
+            p.write_bytes(orig)
+
+        esp_only_files = [
+            'tools/uefi-ufs-stage.py',
+            *(p.relative_to(repo).as_posix() for p in sorted((repo / 'firmware/ufs-loader').iterdir())
+              if p.is_file() and p.suffix in ('.c', '.cpp', '.h', '.inf')),
+        ]
+        for rel in esp_only_files:
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertEqual(build_mod['firmware_version'](False, mem), fw0_ram, f'{rel} unexpectedly changed RAM key')
+            self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp, f'{rel} missed in ESP firmware key')
+            p.write_bytes(orig)
+
+        # Partition label changes in tools/installer/layout.py invalidate the corresponding firmware keys.
+        layout_file = repo / 'tools/installer/layout.py'
+        orig_layout = layout_file.read_text()
+        self.assertIn("LINUX_ROOTFS_NAME = 'linux_rootfs'", orig_layout)
+        layout_file.write_text(orig_layout.replace("LINUX_ROOTFS_NAME = 'linux_rootfs'", "LINUX_ROOTFS_NAME = 'linux_alt'"))
+        self.assertEqual(build_mod['firmware_version'](False, mem), fw0_ram)
+        self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp)
+        layout_file.write_text(orig_layout)
+
+        # Scoped board.toml: [input] and [boot] invalidate firmware; unrelated [thermal] does not.
+        board_file = repo / 'boards/erhai/board.toml'
+        orig_board = board_file.read_text()
+        board_file.write_text(orig_board.replace('settle_us = 200', 'settle_us = 250'))
+        self.assertEqual(build_mod['firmware_version'](True, mem), fw0_esp)
+        board_file.write_text(orig_board + '\n[boot.stage0]\nmailbox_base = 0x9cb00000\n')
+        self.assertNotEqual(build_mod['firmware_version'](False, mem), fw0_ram)
+        self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp)
+        board_file.write_text(orig_board)
+
+        # Boot-mailbox kext inputs invalidate storage_version() (and descriptor changes invalidate collection link key).
+        col0 = build_mod['collection_link_version'](False, '0' * 64, build_mod['driver_versions']())
+        for rel in (
+            'boot/stage0/handoff.h',
+            'drivers/common/boot-mailbox/ErhaiBootMailbox.cpp',
+            'drivers/common/boot-mailbox/ErhaiBootMailbox.json',
+            'drivers/common/boot-mailbox/compile.py',
+        ):
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertNotEqual(build_mod['storage_version'](), st0, f'{rel} did not invalidate storage_version()')
+            if rel.endswith('.json'):
+                p.write_text(orig.decode().replace('"1.0.0"', '"1.0.1"'))
+                self.assertNotEqual(
+                    build_mod['collection_link_version'](False, '0' * 64, build_mod['driver_versions']()), col0)
+            p.write_bytes(orig)
+
+        # ESP firmware cache hit restores erhai-esp.fd, UniXNU.efi and Ext4Dxe.efi together.
+        inputs = self.root / 'inputs'
+        seed = self.root / 'seed'
+        seed.mkdir()
+        items = []
+        for name in ('erhai-esp.fd', 'UniXNU.efi', 'Ext4Dxe.efi'):
+            src = seed / name
+            src.write_bytes(name.encode())
+            items.append((name, src))
+        self.assertTrue(product_cache.store_tree(product_cache.resolve(inputs), 'firmware', fw0_esp, items))
+        fresh_out = self.root / 'fresh-fw'
+        with patch('sys.stdout', new=io.StringIO()):
+            build_mod['firmware'](fresh_out, inputs, esp=True, memory_map=mem)
+        for name in ('erhai-esp.fd', 'UniXNU.efi', 'Ext4Dxe.efi'):
+            self.assertEqual((fresh_out / name).read_bytes(), name.encode())
+        self.assertEqual((fresh_out / 'erhai-esp.inputs.sha256').read_text(), fw0_esp)
+
 
 if __name__ == '__main__':
     unittest.main()

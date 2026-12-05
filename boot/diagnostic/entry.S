@@ -21,12 +21,14 @@ _start:
 .endm
 
 arm_watchdog:
+    mov x20, x0
     msr daifset, #0xf
 #include "sequence.inc"
     mrs x19, cntvct_el0
     adr x9, stack_end
     mov sp, x9
     mov x0, x19
+    mov x1, x20
     bl diagnostic
 arm_failed:
     mov w0, #9

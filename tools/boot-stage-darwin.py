@@ -132,9 +132,16 @@ def main():
         raise ValueError("Expected staged package/UniXNUPkg/Library/UniXNULib (pass --unixnu to fw-prepare-diagnostic.py)")
     (unixnu_lib / "ErhaiBootBoard.h").write_text(board_header)
     shutil.copyfile(repo / "boot/stage0/handoff.h", unixnu_lib / "stage0_handoff.h")
+    shutil.copyfile(repo / "boot/darwin/Handoff.h", unixnu_lib / "Handoff.h")
     shutil.copyfile(bm_src / "BootHandoff.h", unixnu_lib / "BootHandoff.h")
+    shutil.copyfile(bm_src / "LinuxFdtTransplant.h", unixnu_lib / "LinuxFdtTransplant.h")
     shutil.copyfile(bm_src / "ErhaiBootBridge.c", unixnu_lib / "ErhaiBootBridge.c")
     shutil.copyfile(repo / "firmware/diagnostic/Checkpoint.h", unixnu_lib / "Checkpoint.h")
+
+    rt_dir = board / "RtPropertiesLib"
+    rt_dir.mkdir()
+    for name in ("RtPropertiesLib.c", "RtPropertiesLib.inf"):
+        shutil.copyfile(repo / "firmware/erhai" / name, rt_dir / name)
 
     product_name = board_cfg["adt"]["product"]["string"]["product-name"]
     cfg_c = unixnu_lib / "Config.c"
@@ -176,7 +183,21 @@ def main():
         "erhai.dsc UniXNULib",
     )
     app_component = app + " {\n    <LibraryClasses>\n      NULL|erhaiPkg/DarwinLoader/DarwinLoader.inf\n  }"
-    dsc.write_text(replace_exact(dsc_text, old, "\n  ".join([*mods, app_component]), "erhai.dsc components"))
+    rt_null_libs = (
+        "    <LibraryClasses>\n"
+        "      DebugLib|MdePkg/Library/BaseDebugLibNull/BaseDebugLibNull.inf\n"
+        "      ReportStatusCodeLib|MdePkg/Library/BaseReportStatusCodeLibNull/BaseReportStatusCodeLibNull.inf\n"
+    )
+    dsc_mods = []
+    for m in mods:
+        if m == "MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf":
+            dsc_mods.append(m + " {\n" + rt_null_libs + "  }")
+        elif m == "MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf":
+            dsc_mods.append(m + " {\n" + rt_null_libs +
+                            "      NULL|erhaiPkg/RtPropertiesLib/RtPropertiesLib.inf\n  }")
+        else:
+            dsc_mods.append(m)
+    dsc.write_text(replace_exact(dsc_text, old, "\n  ".join([*dsc_mods, app_component]), "erhai.dsc components"))
 
     fdf = board / "erhai.fdf"
     s = replace_exact(

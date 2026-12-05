@@ -326,8 +326,12 @@ EFI_STATUS EFIAPI DarwinLoaderConstructor(EFI_HANDLE image, EFI_SYSTEM_TABLE *st
     if (!hob || GET_GUID_HOB_DATA_SIZE(hob) < sizeof(UINT64)) {
         return EFI_SUCCESS;
     }
+    struct handoff *cand = (VOID *)(UINTN)*(UINT64 *)GET_GUID_HOB_DATA(hob);
+    if (!HANDOFF_HAS(cand, panel_gpio)) {
+        return EFI_SUCCESS;
+    }
     mLoaderImage = image;
-    mHandoff     = (VOID *)(UINTN)*(UINT64 *)GET_GUID_HOB_DATA(hob);
+    mHandoff     = cand;
     if (EFI_ERROR(gBS->InstallMultipleProtocolInterfaces(&mLoaderHandle, &gUniXNULoaderProtocolGuid, &mLoaderProtocol,
                                                          NULL))) {
         mLoaderHandle = NULL;

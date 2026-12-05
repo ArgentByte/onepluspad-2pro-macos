@@ -17,8 +17,10 @@ APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
 ANDROID = '1B81E7E6-F50D-419B-A739-2AEEF8DA3335'
-TYPES = dict(userdata=ANDROID, linux_rootfs=LINUX, linux_data=LINUX,
-             macos_esp=EFI, macos_root=APFS, macos_data=APFS)
+ESP_NAME = 'macos_esp'
+LINUX_ROOTFS_NAME = 'linux_rootfs'
+TYPES = {'userdata': ANDROID, LINUX_ROOTFS_NAME: LINUX, 'linux_data': LINUX,
+         ESP_NAME: EFI, 'macos_root': APFS, 'macos_data': APFS}
 
 
 def need(condition, message):

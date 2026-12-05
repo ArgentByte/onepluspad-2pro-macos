@@ -1021,8 +1021,11 @@ def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.
 def build_firmware(output, inputs, src, esp, board_config, memory_map):
     variant = '-esp' if esp else ''
     fd = output / f'erhai{variant}.fd'
-    # The ESP firmware starts the boot manager from the ESP: the same build publishes it beside the FD.
-    products = [(fd, 'FV/SILICIUM_UEFI.fd')] + ([(output / 'UniXNU.efi', 'AARCH64/UniXNU.efi')] if esp else [])
+    # The ESP firmware starts the boot manager and ext4 driver from the ESP: publish both beside the FD.
+    products = [(fd, 'FV/SILICIUM_UEFI.fd')] + (
+        [(output / 'UniXNU.efi', 'AARCH64/UniXNU.efi'),
+         (output / 'Ext4Dxe.efi', 'AARCH64/Ext4Dxe.efi')] if esp else []
+    )
     version = firmware_version(esp, memory_map, board_config)
     stamp = fd.with_suffix('.inputs.sha256')
     if all(path.is_file() for path, _ in products) and stamp.is_file() and stamp.read_text() == version:
@@ -1052,6 +1055,14 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
             stderr=subprocess.DEVNULL).returncode:
         unixnu = src / 'unixnu'
         checkout('UniXNU', lock['unixnu'], inputs, unixnu, objects_only=True)
+    ext4 = None
+    if esp:
+        ext4 = inputs / 'git/ext4'
+        if not ext4.is_dir() or subprocess.run(
+                ['git', '-C', ext4, 'cat-file', '-e', lock['ext4']['commit'] + '^{commit}'],
+                stderr=subprocess.DEVNULL).returncode:
+            ext4 = src / 'ext4'
+            checkout('ext4', lock['ext4'], inputs, ext4, objects_only=True)
     # A changed configuration must also restage the generated C memory map.
     build = output / f'firmware{variant}' / version
     build.parent.mkdir(exist_ok=True)
@@ -1060,12 +1071,16 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
         # Publish only a complete source tree; an interrupted compiler can then resume.
         with tempfile.TemporaryDirectory(dir=output) as preparation:
             staged = Path(preparation) / 'source'
-            run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi,
-                '--unixnu', unixnu, '--secpart', secpart, '--output', staged)
+            prep_cmd = [sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi,
+                        '--unixnu', unixnu, '--secpart', secpart, '--output', staged]
+            if ext4:
+                prep_cmd += ['--ext4', ext4]
+            run(*prep_cmd)
             run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--board-config', board_config,
                 '--memory-map', memory_map, '--esp-name', layout['ESP_NAME'])
             if esp:
-                run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--esp-name', layout['ESP_NAME'])
+                run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--esp-name', layout['ESP_NAME'],
+                    '--linux-rootfs-name', layout['LINUX_ROOTFS_NAME'])
             staged.rename(build)
     image = container_image(inputs, src)
     jobs = build_jobs()

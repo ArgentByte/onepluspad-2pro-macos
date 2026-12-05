@@ -262,6 +262,15 @@ UEFI firmware build inputs
   (BSD-3-Clause) and devicetree-org/pylibfdt
   cfff805481bdea27f900c32698171286542b8d3c (libfdt, GPL-2.0-or-later OR
   BSD-2-Clause).
+  The ESP build also stages Features/Ext4Pkg/Ext4Dxe from
+  tianocore/edk2-platforms 107b4f8442488915c8a7b45666aead787aa27ca4
+  (BSD-2-Clause-Patent; Pedro Falcato, Savva Mitrofanov and Intel
+  Corporation) unchanged to build Ext4Dxe.efi, and package/UniXNUPkg from
+  UniXNU/UniXNU 47657585ad2b357de7d544e7bd94057d0cef6c13
+  (BSD-2-Clause-Patent, UniXNU contributors) with
+  firmware/boot-manager/unixnu-boot-manager.patch to build UniXNU.efi;
+  tools/boot-stage-darwin.py copies LaffStd.c (BSD-2-Clause-Patent, Intel
+  Corporation) from the pinned Mu_Basecore tree for the launcher failure page.
   The board package firmware/erhai/uefi-erhai.patch is
   patches/uefi-erhai.patch of linux0922/UniXNU-erhai
   5d1f305549cb2c5376f583e08a628546efca064b, unchanged; the build applies it
