@@ -16,12 +16,6 @@ enum ErhaiOskAction {
     ERHAI_OSK_HIDE = 2,
 };
 
-enum {
-    ERHAI_ASSISTIVE_NONE = 0,
-    ERHAI_ASSISTIVE_SWITCH = 1,
-    ERHAI_ASSISTIVE_KEYBOARD = 2,
-};
-
 typedef struct {
     bool initialized;
     bool coverAttached;
@@ -31,8 +25,6 @@ typedef struct {
 
 typedef struct {
     enum ErhaiOskAction action;
-    bool setControlType;
-    long controlType;
     bool hasKeyboard;
     const char *reason;
 } ErhaiOskDecision;
@@ -77,11 +69,11 @@ static inline ErhaiOskDecision erhai_osk_evaluate(ErhaiOskPolicy *p,
                                                   bool coverAttached,
                                                   unsigned externalCount,
                                                   bool oskEnabled,
-                                                  long assistiveType) {
+                                                  bool switchControlActive) {
     p->coverAttached = coverAttached;
     p->externalCount = externalCount;
     const bool hasKeyboard = coverAttached || externalCount > 0;
-    ErhaiOskDecision out = {ERHAI_OSK_NONE, false, assistiveType, hasKeyboard, "unchanged"};
+    ErhaiOskDecision out = {ERHAI_OSK_NONE, hasKeyboard, "unchanged"};
     const bool wasInit = p->initialized;
     const bool changed = !wasInit || (hasKeyboard != p->lastHasKeyboard);
     p->initialized = true;
@@ -89,20 +81,17 @@ static inline ErhaiOskDecision erhai_osk_evaluate(ErhaiOskPolicy *p,
     if (!changed) return out;
 
     // Never interfere when Switch Control is active.
-    if (assistiveType == ERHAI_ASSISTIVE_SWITCH) {
+    if (switchControlActive) {
         out.reason = "switch-control-active";
         return out;
     }
 
     if (!hasKeyboard) {
-        const bool needType = (assistiveType >= 0 && assistiveType != ERHAI_ASSISTIVE_KEYBOARD);
-        if (oskEnabled && !needType) {
+        if (oskEnabled) {
             out.reason = wasInit ? "already-shown" : "startup-already-shown";
             return out;
         }
         out.action = ERHAI_OSK_SHOW;
-        out.setControlType = needType;
-        out.controlType = ERHAI_ASSISTIVE_KEYBOARD;
         out.reason = wasInit ? "keyboard-removed" : "startup-no-keyboard";
         return out;
     }

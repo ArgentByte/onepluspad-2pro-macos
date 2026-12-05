@@ -29,17 +29,17 @@
 #define COVER_ATTACH_KEY "piano-keyboard-attached"
 
 typedef Boolean (*UABoolGetFn)(void);
-typedef void (*UABoolSetFn)(Boolean);
-typedef long (*UALongGetFn)(void);
-typedef void (*UALongSetFn)(long);
+typedef void (*UAVirtualKeyboardSetFn)(Boolean enabled,
+                                       Boolean dwell,
+                                       Boolean startStopAssistiveControl,
+                                       Boolean startStopDwell);
 
 typedef struct {
     bool ready;
     const char *library;
     UABoolGetFn isEnabled;
-    UABoolSetFn setEnabled;
-    UALongGetFn getControlType;
-    UALongSetFn setControlType;
+    UAVirtualKeyboardSetFn setEnabled;
+    UABoolGetFn switchControlEnabled;
     UABoolGetFn outsideLoginWindow;
     char error[160];
 } UaBackend;
@@ -93,14 +93,13 @@ static bool loadUaBackend(void) {
         void *handle = dlopen(kLibs[i], RTLD_LAZY | RTLD_LOCAL);
         if (!handle) continue;
         UABoolGetFn isEn = (UABoolGetFn)dlsym(handle, "UAVirtualKeyboardIsEnabled");
-        UABoolSetFn setEn = (UABoolSetFn)dlsym(handle, "UAVirtualKeyboardSetEnabled");
+        UAVirtualKeyboardSetFn setEn = (UAVirtualKeyboardSetFn)dlsym(handle, "UAVirtualKeyboardSetEnabled");
         if (!isEn || !setEn) continue;
         gUa.ready = true;
         gUa.library = kLibs[i];
         gUa.isEnabled = isEn;
         gUa.setEnabled = setEn;
-        gUa.getControlType = (UALongGetFn)dlsym(handle, "UAAssistiveGetControlType");
-        gUa.setControlType = (UALongSetFn)dlsym(handle, "UAAssistiveSetControlType");
+        gUa.switchControlEnabled = (UABoolGetFn)dlsym(handle, "UASwitchControlIsEnabled");
         gUa.outsideLoginWindow = (UABoolGetFn)dlsym(handle, "UAIsRunningOutsideLoginWindowSession");
         return true;
     }
@@ -252,30 +251,26 @@ static void refreshCoverAttached(void) {
 static void reconcile(const char *trigger) {
     if (!gUa.ready) return;
     const bool enabled = gUa.isEnabled() != false;
-    const long assistiveType = gUa.getControlType ? gUa.getControlType() : -1;
-    const ErhaiOskDecision d = erhai_osk_evaluate(&gPolicy, gCoverAttached, gExternalCount, enabled, assistiveType);
+    const bool switchControl = gUa.switchControlEnabled ? (gUa.switchControlEnabled() != false) : false;
+    const ErhaiOskDecision d = erhai_osk_evaluate(&gPolicy, gCoverAttached, gExternalCount, enabled, switchControl);
 
     if (d.action == ERHAI_OSK_SHOW) {
-        if (d.setControlType && gUa.setControlType) {
-            gUa.setControlType(d.controlType);
-        }
-        gUa.setEnabled(true);
+        gUa.setEnabled(true, false, true, true);
         const bool after = gUa.isEnabled() != false;
-        const long afterType = gUa.getControlType ? gUa.getControlType() : -1;
-        note("trigger=%s cover=%d ext=%u -> SHOW (%s) type=%ld->%ld enabled=%d->%d",
+        note("trigger=%s cover=%d ext=%u -> SHOW (%s) enabled=%d->%d",
              trigger, gCoverAttached ? 1 : 0, gExternalCount, d.reason,
-             assistiveType, afterType, enabled ? 1 : 0, after ? 1 : 0);
+             enabled ? 1 : 0, after ? 1 : 0);
     } else if (d.action == ERHAI_OSK_HIDE) {
-        gUa.setEnabled(false);
+        gUa.setEnabled(false, false, true, true);
         const bool after = gUa.isEnabled() != false;
         note("trigger=%s cover=%d ext=%u -> HIDE (%s) enabled=%d->%d",
              trigger, gCoverAttached ? 1 : 0, gExternalCount, d.reason,
              enabled ? 1 : 0, after ? 1 : 0);
     } else if (strcmp(trigger, "startup") == 0 ||
                strcmp(d.reason, "switch-control-active") == 0) {
-        note("trigger=%s cover=%d ext=%u -> NONE (%s) type=%ld enabled=%d",
+        note("trigger=%s cover=%d ext=%u -> NONE (%s) switch=%d enabled=%d",
              trigger, gCoverAttached ? 1 : 0, gExternalCount, d.reason,
-             assistiveType, enabled ? 1 : 0);
+             switchControl ? 1 : 0, enabled ? 1 : 0);
     }
 }
 
@@ -384,9 +379,9 @@ static void scanSnapshot(bool verboseProbe) {
         printf("  session: %s\n", sessionName());
         printf("  backend: %s\n", gUa.ready ? gUa.library : gUa.error);
         if (gUa.ready) {
-            printf("  osk: enabled=%d assistive-type=%ld\n",
+            printf("  osk: enabled=%d switch-control=%d\n",
                    gUa.isEnabled() ? 1 : 0,
-                   gUa.getControlType ? gUa.getControlType() : -1L);
+                   (gUa.switchControlEnabled && gUa.switchControlEnabled()) ? 1 : 0);
         }
         printf("  cover: %s %s=%d\n", coverFound ? "found" : "absent", COVER_ATTACH_KEY, gCoverAttached ? 1 : 0);
         printf("  keyboard HID devices:\n");
@@ -415,12 +410,12 @@ static void scanSnapshot(bool verboseProbe) {
         ErhaiOskPolicy preview;
         erhai_osk_init(&preview);
         const bool enabled = gUa.ready ? (gUa.isEnabled() != false) : false;
-        const long assistiveType = (gUa.ready && gUa.getControlType) ? gUa.getControlType() : -1;
-        const ErhaiOskDecision d = erhai_osk_evaluate(&preview, gCoverAttached, gExternalCount, enabled, assistiveType);
+        const bool switchControl = (gUa.ready && gUa.switchControlEnabled) ? (gUa.switchControlEnabled() != false) : false;
+        const ErhaiOskDecision d = erhai_osk_evaluate(&preview, gCoverAttached, gExternalCount, enabled, switchControl);
         const char *act = d.action == ERHAI_OSK_SHOW ? "show" : d.action == ERHAI_OSK_HIDE ? "hide" : "none";
         printf("  external-keyboards: %u\n", gExternalCount);
-        printf("  decision: %s (reason=%s has-keyboard=%d set-type=%d)\n",
-               act, d.reason, d.hasKeyboard ? 1 : 0, d.setControlType ? 1 : 0);
+        printf("  decision: %s (reason=%s has-keyboard=%d)\n",
+               act, d.reason, d.hasKeyboard ? 1 : 0);
     }
 }
 
