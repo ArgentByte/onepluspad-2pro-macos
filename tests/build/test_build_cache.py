@@ -7,8 +7,10 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -303,6 +305,31 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         board_path.write_text(original.replace('"14441-8921-0" = 40', '"14441-8921-0" = 41'))
         self.assertNotEqual(desktop_mod['_recipe_volume_digests'](profile)['Data'], base_data)
 
+        # 6. Changing [display.hidpi] affects backlight and the project image's display override, not the Data seed.
+        desktop_mod = runpy.run_path(str(repo / 'tools/build-support/desktop.py'))
+        profile = self.root / 'profile.toml'
+
+        def recipe_digests():
+            source, path = desktop_mod['display_override'](self.root)
+            profile.write_text('[settings]\nuser = "erhai"\n\n[[file]]\n'
+                               f'source = {json.dumps(str(source))}\npath = {json.dumps(path)}\nvolume = "Project"\n')
+            return desktop_mod['_recipe_volume_digests'](profile)
+
+        board_path.write_text(original)
+        base_digests = recipe_digests()
+        modes = plistlib.loads((self.root / 'display-override.plist').read_bytes())['scale-resolutions']
+        self.assertEqual([struct.unpack('>II', m) for m in modes],
+                         [(4522, 3200), (3876, 2742), (3392, 2400), (3016, 2134), (2714, 1920)])
+        board_path.write_text(original.replace('scales_percent = [150, 175, 200, 225, 250]',
+                                               'scales_percent = [150, 200, 250]'))
+        s = snap()
+        digests = recipe_digests()
+        self.assertNotEqual(s['backlight'], base['backlight'])
+        self.assertNotEqual(digests['Project'], base_digests['Project'])
+        self.assertEqual(digests['Data'], base_digests['Data'])
+        for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'camera', 'thermal', 'touch'):
+            self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.hidpi] edit')
+
     def test_root_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
         repo = cloned_repo(self.root, ['image', 'tools', 'pins'])
         vol_mod = runpy.run_path(str(repo / 'tools/build-support/volumes.py'))
@@ -536,6 +563,174 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertNotEqual(build_mod['storage_version'](), st0, f'{rel} did not invalidate storage_version()')
             p.write_text(orig)
         self.assertEqual(build_mod['storage_version'](), st0)
+
+    def test_bm3_firmware_and_mailbox_keys_track_inputs(self):
+        repo = cloned_repo(self.root, ['boards', 'boot', 'drivers', 'firmware', 'image', 'pins', 'tools'])
+        build_mod = runpy.run_path(str(repo / 'tools/build'))
+        util_mod = runpy.run_path(str(repo / 'tools/build-support/utilities.py'))
+        col_mod = runpy.run_path(str(repo / 'tools/build-support/collection.py'))
+        desk_mod = runpy.run_path(str(repo / 'tools/build-support/desktop.py'))
+        vol_mod = runpy.run_path(str(repo / 'tools/build-support/volumes.py'))
+        kc_mod = runpy.run_path(str(repo / 'tools/boot-build-kc.py'))
+        mem = self.root / 'erhai-memory.json'
+        mem.write_text('{"banks": [[2147483648, 4294967296]], "main": [[2147483648, 4294967296]]}\n')
+
+        fw0_ram = build_mod['firmware_version'](False, mem)
+        fw0_esp = build_mod['firmware_version'](True, mem)
+        st0 = build_mod['storage_version']()
+        u0 = util_mod['version']()
+        self.assertNotEqual(fw0_ram, fw0_esp)
+        self.assertIn('ErhaiBootMailbox', col_mod['MODULES'])
+        self.assertIn('usr/local/bin/boot-switch', util_mod['BINARIES'])
+        self.assertIn('usr/local/bin/boot-switch', util_mod['REQUIRED'])
+        for persistent in (False, True):
+            art_names = [rel for rel, _ in build_mod['_driver_artifacts'](self.root / 'out', 'storage', persistent)]
+            self.assertIn('native-kexts/ErhaiBootMailbox', art_names)
+            self.assertIn('native-kexts/ErhaiBootMailbox.json', art_names)
+
+        shared_fw_files = [
+            'pins/firmware.lock.toml',
+            'boot/stage0/handoff.h',
+            'boot/darwin/Handoff.h',
+            'boot/darwin/DarwinLoader.c',
+            'boot/darwin/DarwinLoader.inf',
+            'boot/darwin/DarwinBundle.c',
+            'boot/darwin/DarwinBundle.h',
+            'firmware/erhai/RtPropertiesLib.c',
+            'firmware/erhai/RtPropertiesLib.inf',
+            'tools/fw-prepare-diagnostic.py',
+            'tools/boot-stage-darwin.py',
+            'tools/fw-compile-diagnostic.sh',
+            'tools/erhai-memory.py',
+            *(p.relative_to(repo).as_posix() for p in sorted((repo / 'firmware/boot-manager').iterdir())
+              if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch')),
+        ]
+        for rel in shared_fw_files:
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertNotEqual(build_mod['firmware_version'](False, mem), fw0_ram, f'{rel} missed in RAM firmware key')
+            self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp, f'{rel} missed in ESP firmware key')
+            p.write_bytes(orig)
+
+        esp_only_files = [
+            'tools/uefi-ufs-stage.py',
+            *(p.relative_to(repo).as_posix() for p in sorted((repo / 'firmware/ufs-loader').iterdir())
+              if p.is_file() and p.suffix in ('.c', '.cpp', '.h', '.inf')),
+        ]
+        for rel in esp_only_files:
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertEqual(build_mod['firmware_version'](False, mem), fw0_ram, f'{rel} unexpectedly changed RAM key')
+            self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp, f'{rel} missed in ESP firmware key')
+            p.write_bytes(orig)
+
+        # Partition label changes in tools/installer/layout.py invalidate the corresponding firmware and utilities keys.
+        layout_file = repo / 'tools/installer/layout.py'
+        orig_layout = layout_file.read_text()
+        self.assertIn("LINUX_ROOTFS_NAME = 'linux_rootfs'", orig_layout)
+        layout_file.write_text(orig_layout.replace("LINUX_ROOTFS_NAME = 'linux_rootfs'", "LINUX_ROOTFS_NAME = 'linux_alt'"))
+        self.assertEqual(build_mod['firmware_version'](False, mem), fw0_ram)
+        self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp)
+        layout_file.write_text(orig_layout.replace("ESP_NAME = 'macos_esp'", "ESP_NAME = 'alt_esp'"))
+        self.assertNotEqual(util_mod['version'](), u0)
+        layout_file.write_text(orig_layout)
+
+        # Scoped board.toml: [boot.stage0] mailbox_base invalidates firmware + utilities and feeds ADT /chosen/erhai-boot;
+        # unrelated [thermal] invalidates neither.
+        board_file = repo / 'boards/erhai/board.toml'
+        orig_board = board_file.read_text()
+        self.assertNotIn('erhai-boot', orig_board)
+        id_out = self.root / 'board-identity.toml'
+        with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):
+            kc_mod['write_identity_with_tail'](board_file, id_out, None, persistent=True)
+        id_cfg = tomllib.loads(id_out.read_text())
+        self.assertEqual(id_cfg['adt']['chosen']['erhai-boot']['u64'],
+                         {'mailbox-base': 0x9cb00000, 'mailbox-size': 0x1000})
+
+        board_file.write_text(orig_board.replace('settle_us = 200', 'settle_us = 250'))
+        self.assertEqual(build_mod['firmware_version'](True, mem), fw0_esp)
+        self.assertEqual(util_mod['version'](), u0)
+        board_file.write_text(orig_board.replace('mailbox_base = 0x9cb00000', 'mailbox_base = 0x9cb01000'))
+        self.assertNotEqual(build_mod['firmware_version'](False, mem), fw0_ram)
+        self.assertNotEqual(build_mod['firmware_version'](True, mem), fw0_esp)
+        self.assertNotEqual(util_mod['version'](), u0)
+        with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):
+            kc_mod['write_identity_with_tail'](board_file, id_out, None, persistent=False)
+        self.assertEqual(tomllib.loads(id_out.read_text())['adt']['chosen']['erhai-boot']['u64']['mailbox-base'], 0x9cb01000)
+        board_file.write_text(orig_board + '\n[adt.chosen.erhai-boot.u64]\nmailbox-base = 0x9cb00000\n')
+        with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}), \
+                self.assertRaisesRegex(ValueError, 'derived from \\[boot.stage0\\] mailbox_base'):
+            kc_mod['write_identity_with_tail'](board_file, id_out, None, persistent=False)
+        board_file.write_text(orig_board)
+
+        # Boot-mailbox kext and boot-switch utility inputs invalidate storage_version() / utilities.version().
+        col0 = build_mod['collection_link_version'](False, '0' * 64, build_mod['driver_versions']())
+        for rel in (
+            'boot/stage0/handoff.h',
+            'drivers/common/boot-mailbox/ErhaiBootMailbox.cpp',
+            'drivers/common/boot-mailbox/ErhaiBootMailbox.json',
+            'drivers/common/boot-mailbox/compile.py',
+        ):
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertNotEqual(build_mod['storage_version'](), st0, f'{rel} did not invalidate storage_version()')
+            if rel.endswith('.json'):
+                p.write_text(orig.decode().replace('"1.0.0"', '"1.0.1"'))
+                self.assertNotEqual(
+                    build_mod['collection_link_version'](False, '0' * 64, build_mod['driver_versions']()), col0)
+            p.write_bytes(orig)
+
+        for rel in ('boot/stage0/handoff.h', 'tools/boot-switch/boot-switch.c', 'tools/boot-switch/build.py'):
+            p = repo / rel
+            orig = p.read_bytes()
+            p.write_bytes(orig + b'\n')
+            self.assertNotEqual(util_mod['version'](), u0, f'{rel} did not invalidate utilities.version()')
+            p.write_bytes(orig)
+
+        # LaunchAgent plist is staged into the Project volume and invalidates project_cache_key.
+        fake_out = self.root / 'desk-out'
+        for sub in ('wifi/install', 'rotate/install', 'utilities/install', 'graphics/NativeAdrenoMetal.bundle'):
+            (fake_out / sub).mkdir(parents=True)
+        for mod_name, sub in (('wifi.py', 'wifi/install'), ('rotate.py', 'rotate/install')):
+            for entry_path, _ in runpy.run_path(str(repo / 'tools/build-support' / mod_name))['install_entries'](fake_out / sub):
+                entry_path.parent.mkdir(parents=True, exist_ok=True)
+                entry_path.write_bytes(b'stub')
+        (fake_out / 'graphics/NativeAdrenoMetal.bundle/Info.plist').write_bytes(b'plist')
+        for helper in ('adreno-firmware', 'erhai-metal-probe'):
+            (fake_out / 'graphics' / helper).write_bytes(b'bin')
+        tools_lock = tomllib.loads((repo / 'pins/image-tools.lock.toml').read_text())
+        plist = repo / 'image/org.erhai.boot-healthy.plist'
+        orig_plist = plist.read_text()
+        with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):
+            prof0 = desk_mod['desktop_recipe'](fake_out, None, self.root / 'desk-w0')
+        self.assertIn('System/Library/LaunchAgents/org.erhai.boot-healthy.plist', prof0.read_text())
+        pk0 = vol_mod['project_cache_key'](desk_mod['_recipe_volume_digests'](prof0)['Project'], tools_lock)
+        plist.write_text(orig_plist + '<!-- changed -->\n')
+        with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):
+            prof1 = desk_mod['desktop_recipe'](fake_out, None, self.root / 'desk-w1')
+        pk1 = vol_mod['project_cache_key'](desk_mod['_recipe_volume_digests'](prof1)['Project'], tools_lock)
+        self.assertNotEqual(pk0, pk1)
+        plist.write_text(orig_plist)
+
+        # ESP firmware cache hit restores erhai-esp.fd, UniXNU.efi and Ext4Dxe.efi together.
+        inputs = self.root / 'inputs'
+        seed = self.root / 'seed'
+        seed.mkdir()
+        items = []
+        for name in ('erhai-esp.fd', 'UniXNU.efi', 'Ext4Dxe.efi'):
+            src = seed / name
+            src.write_bytes(name.encode())
+            items.append((name, src))
+        self.assertTrue(product_cache.store_tree(product_cache.resolve(inputs), 'firmware', fw0_esp, items))
+        fresh_out = self.root / 'fresh-fw'
+        with patch('sys.stdout', new=io.StringIO()):
+            build_mod['firmware'](fresh_out, inputs, esp=True, memory_map=mem)
+        for name in ('erhai-esp.fd', 'UniXNU.efi', 'Ext4Dxe.efi'):
+            self.assertEqual((fresh_out / name).read_bytes(), name.encode())
+        self.assertEqual((fresh_out / 'erhai-esp.inputs.sha256').read_text(), fw0_esp)
 
 
 if __name__ == '__main__':

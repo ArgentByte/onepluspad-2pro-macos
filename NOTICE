@@ -104,7 +104,7 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
   https://github.com/apple-oss-distributions/xnu at
   ac9718fb1af618d5ce8678d0dc6e8a58f252216f (APSL-2.0), fetched by the build.
   The imported patches are kept under kernel/patches/xnu-12377.121.6:
-  droidvm/0001 through 0049 from Droid-VM/macOS-DroidVM
+  droidvm/0001 through 0046, 0048 and 0049 from Droid-VM/macOS-DroidVM
     abcbc18f4791b9cd4a3b2a52c92ef8382435376d, patches/xnu-12377/;
   droidvm/pr2-nojop-all-pac-keys-off.patch from Droid-VM/macOS-DroidVM
     pull request #2 by gshost1, commit
@@ -142,7 +142,7 @@ Native build inputs
   8544957e04bdc43e2aac9243764ac16979f15c42, unchanged (BSD-2-Clause-Patent,
   Copyright (c) 2026, DarwinBoot contributors). tools/boot-stage-darwin.py
   stages the first three and the MH_FILESET readers of DarwinBoot.c into the
-  board's DarwinRam driver.
+  boot manager's DarwinBoot loader (boot/darwin/DarwinLoader.c).
   tools/build-support/kdk-headers.py is scripts/kdk-headers.py of
   none24smu/UniXNU 42adb3b4a15b494cad71908c6a91b6347afebf37, unchanged
   (BSD-2-Clause-Patent, the repository licence; Copyright (c) 2026, UniXNU
@@ -262,6 +262,15 @@ UEFI firmware build inputs
   (BSD-3-Clause) and devicetree-org/pylibfdt
   cfff805481bdea27f900c32698171286542b8d3c (libfdt, GPL-2.0-or-later OR
   BSD-2-Clause).
+  The ESP build also stages Features/Ext4Pkg/Ext4Dxe from
+  tianocore/edk2-platforms 107b4f8442488915c8a7b45666aead787aa27ca4
+  (BSD-2-Clause-Patent; Pedro Falcato, Savva Mitrofanov and Intel
+  Corporation) unchanged to build Ext4Dxe.efi, and package/UniXNUPkg from
+  UniXNU/UniXNU 47657585ad2b357de7d544e7bd94057d0cef6c13
+  (BSD-2-Clause-Patent, UniXNU contributors) with
+  firmware/boot-manager/unixnu-boot-manager.patch to build UniXNU.efi;
+  tools/boot-stage-darwin.py copies LaffStd.c (BSD-2-Clause-Patent, Intel
+  Corporation) from the pinned Mu_Basecore tree for the launcher failure page.
   The board package firmware/erhai/uefi-erhai.patch is
   patches/uefi-erhai.patch of linux0922/UniXNU-erhai
   5d1f305549cb2c5376f583e08a628546efca064b, unchanged; the build applies it
@@ -274,12 +283,6 @@ UEFI firmware build inputs
 
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
 BSD-2-Clause-Patent
-  boot/select/Entry.S and Selector.ld adapt uefi/handoff/bootselect/Entry.S
-  and BootSelect.ld for a retained pmsg request, direct Linux/UEFI branches
-  and a parameter block that boot/select/compose-coexist fills in.
-  The request follows fs/pstore/pmsg.c, ram.c and ram_core.c and the
-  ramoops node of arch/arm64/boot/dts/qcom/sm8750-erhai.dts in
-  yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2.
   firmware/ufs-loader/PianoUfsDmaLayout.c, PianoUfsDmaLayout.h, PianoGpt.c
   and PianoGpt.h are uefi/core/storage files at that revision, unchanged.
   The local reader
@@ -504,6 +507,11 @@ Native DPU and display interface
   package/common/PianoIrq.h and tooling/k27/kext/PianoDpu.json. See
   package/PianoDpu/LICENSE and UPSTREAM in the pinned source. The display
   adapter supplies the XN242 geometry, timings, SMMU lock and managed-memory checks.
+  drivers/soc/display/gop-native-scaling.patch (by Jack, BSD-2-Clause-Patent)
+  implements full-panel QSEED4 scaling using the register specifications of
+  drivers/gpu/drm/msm/disp/dpu1/{dpu_hw_util.c,dpu_hw_sspp.c,dpu_plane.c,catalog/dpu_12_0_sm8750.h}
+  in yzddmr6/linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2; no Linux
+  code or scaler coefficient tables are copied.
 
 USB host controller and Type-C observations
   UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent. The USB host and
@@ -626,15 +634,15 @@ Disk image tools
   with the patches in image/patches. image/apfs_vm.py runs them in a
   throwaway KVM guest that boots the pinned Ubuntu
   linux-image-6.14.0-29-generic and its headers packages; the packages keep
-  their copyright files. tools/installer-build, tools/boot-build-direct.py
-  and boot/select/compose-coexist use tools/build-support/avbtool.py,
+  their copyright files. tools/installer-build and tools/boot-hook.py
+  use tools/build-support/avbtool.py,
   avbtool.py of AOSP platform/external/avb
   c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb, unchanged (MIT, The Android
-  Open Source Project). The boot selector
-  interoperates with erhai-switch from yzddmr6/onepluspad-2pro-mainline
+  Open Source Project). The installer reads the stock Android boot archive
+  saved by erhai-switch from yzddmr6/onepluspad-2pro-mainline
   7b862f9066dbc53f8646e7513188c7adb4400280 (switch/erhai-switch and
   switch/erhai-switch-install-ubuntu-images GPL-2.0-only,
-  switch/switch-common.sh MIT), which runs on Ubuntu. Apart from avbtool.py,
+  switch/switch-common.sh MIT) when Linux is already installed. Apart from avbtool.py,
   none of these tools is included in this repository.
 
 Apple inputs (never included)

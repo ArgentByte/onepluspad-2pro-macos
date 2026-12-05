@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import struct
@@ -27,10 +28,10 @@ def abl_dtb(path, work, splash_region):
     if not splash_region:
         return path.read_bytes()
     # The stock display driver looks up /reserved-memory/splash_region. Preserve the overlay
-    # sink and the rest of the released ABL tree; the composer names or adds that node.
+    # sink and the rest of the released ABL tree; boot-hook names or adds that node.
     gop = tomllib.loads((BOARD / "gop.toml").read_text())["arm-io"]["gop-display"]["u64"]
-    composer = runpy.run_path(str(ROOT / "boot/select/compose-coexist"))
-    return composer["splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
+    hook = runpy.run_path(str(ROOT / "tools/boot-hook.py"))
+    return hook["ensure_splash_dtb"](path.read_bytes(), gop["framebuffer-base"], gop["framebuffer-size"])
 
 def stage_adt_sources(work):
     """Patch temporary copies of the imported generator modules (boot/adt/unixnu)."""
@@ -59,12 +60,17 @@ USERLAND_BOOT_PREFIXES = (
 )
 
 
+# Reserve 128 bytes in DarwinBoot's 1024-byte CommandLine so unixnu.toml per-entry args always fit.
+COMMAND_LINE_HEAD_CAP = 896
+
+
 def split_boot_args(text):
-    """Split boot-args into DarwinBoot CommandLine (<1024 B) and ADT /chosen/piano-boot-args (<4096 B total).
+    """Split boot-args into DarwinBoot CommandLine (<896 B) and ADT /chosen/piano-boot-args (<4096 B total).
 
     Userland daemons (e.g. piano-airportd-kick, piano-rotated) inspect sysctl kern.bootargs,
     which XNU truncates at 1024 bytes, whereas kernel PE_parse_boot_argn reads the merged
-    buffer (CommandLine + /chosen/piano-boot-args). Keep userland-relevant tokens in head.
+    buffer (CommandLine + /chosen/piano-boot-args). Keep userland-relevant tokens in head
+    while leaving room in CommandLine for DarwinLoader to append menu entry arguments.
     """
     raw = text.encode("ascii")
     if any(b < 0x20 or b > 0x7E for b in raw):
@@ -72,7 +78,7 @@ def split_boot_args(text):
     tokens = text.split()
     if not tokens:
         raise ValueError("boot-args must not be empty")
-    if len(raw) < 1024:
+    if len(raw) < COMMAND_LINE_HEAD_CAP:
         return " ".join(tokens).encode("ascii"), None
     if len(raw) >= 4096:
         raise ValueError(f"boot-args ({len(raw)} bytes) exceeds merged 4095-byte kernel buffer")
@@ -83,34 +89,44 @@ def split_boot_args(text):
     head_len = 0
     for tok in ordered:
         added = len(tok) if not head_tokens else 1 + len(tok)
-        if head_len + added < 1024:
+        if head_len + added < COMMAND_LINE_HEAD_CAP:
             head_tokens.append(tok)
             head_len += added
         else:
             break
     if len(head_tokens) < len(priority):
-        raise ValueError("userland-visible boot-args exceed 1023-byte kern.bootargs limit")
+        raise ValueError("userland-visible boot-args exceed CommandLine head budget")
     tail_tokens = ordered[len(head_tokens):]
     head = " ".join(head_tokens).encode("ascii")
     tail = " ".join(tail_tokens)
-    if not head or not tail or len(head) >= 1024 or len(head) + 1 + len(tail.encode("ascii")) >= 4096:
+    if not head or not tail or len(head) >= COMMAND_LINE_HEAD_CAP or len(head) + 1 + len(tail.encode("ascii")) >= 4096:
         raise ValueError("split boot-args exceeds DarwinBoot or merged kernel limits")
     return head, tail
 
 
+def stage0_mailbox_size():
+    header = (ROOT / "boot/stage0/handoff.h").read_text(encoding="utf-8")
+    match = re.search(r"^#define\s+STAGE0_MAILBOX_BYTES\s+(\d+)u?\b", header, re.M)
+    if not match:
+        raise ValueError("STAGE0_MAILBOX_BYTES not found in boot/stage0/handoff.h")
+    return int(match[1])
+
+
 def write_identity_with_tail(src, dst, tail, persistent=False):
-    """Copy board identity and inject firmware versions plus optional boot arguments.
+    """Copy board identity and inject firmware versions, /chosen/erhai-boot, and optional boot arguments.
 
     persistent: the Data volume survives reboots (data-persist other than 0). Without payload.adt.persistent_data the
     device tree says /chosen/ephemeral-storage = 1, and usermanagerd then skips its persona manager and aborts.
     """
     text = src.read_text()
+    cfg = tomllib.loads(text)
+    if "erhai-boot" in cfg.get("adt", {}).get("chosen", {}):
+        raise ValueError(f"{src}: /chosen/erhai-boot is derived from [boot.stage0] mailbox_base; do not duplicate it")
     if persistent:
         section = "[payload.adt]\n"
         if section not in text:
             raise ValueError(f"missing {section.strip()} section in {src}")
         text = text.replace(section, section + "persistent_data = true\n", 1)
-    # Loaded by path: boot-build-coexist runs this file through runpy, without tools/ on sys.path.
     values = runpy.run_path(str(ROOT / 'tools/project_identity.py'))['firmware']()
     if tail:
         values['piano-boot-args'] = tail
@@ -118,7 +134,16 @@ def write_identity_with_tail(src, dst, tail, persistent=False):
     if needle not in text:
         raise ValueError(f"missing {needle.strip()} section in {src}")
     injected = ''.join(f'{key} = {json.dumps(value)}\n' for key, value in values.items())
-    dst.write_text(text.replace(needle, needle + injected, 1))
+    out = text.replace(needle, needle + injected, 1)
+    mailbox_base = cfg.get("boot", {}).get("stage0", {}).get("mailbox_base")
+    if mailbox_base is not None:
+        if isinstance(mailbox_base, bool) or not isinstance(mailbox_base, int) or mailbox_base <= 0 or (mailbox_base & 0xFFF):
+            raise ValueError(f"{src}: [boot.stage0] mailbox_base must be a non-zero 4 KiB-aligned integer")
+        mailbox_size = stage0_mailbox_size()
+        out = out.rstrip("\n") + (
+            f"\n\n[adt.chosen.erhai-boot.u64]\nmailbox-base = {mailbox_base:#x}\nmailbox-size = {mailbox_size:#x}\n"
+        )
+    dst.write_text(out)
 
 
 def main():

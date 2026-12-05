@@ -1,0 +1,110 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent AND MIT
+
+--- a/package/PianoA830/adreno830/A830Dcvs.cpp
++++ b/package/PianoA830/adreno830/A830Dcvs.cpp
+@@ -3,6 +3,10 @@
+ #include "A830Profile.h"
+ #include "A830Regs.h"
+ #include "Adreno830Status.h"
++#ifdef ADRENO830_MACOS
++#include "FrameTrace.h"   /* erhai: the frame timeline ring (PianoA830.cpp), off by default */
++extern "C" ErhaiTraceRing erhai_trace_gpu;
++#endif
+ 
+ extern "C" {
+ /* PaganiInput's touch frame counter. A weak zero definition here keeps the archive linkable without the input driver
+@@ -656,6 +660,9 @@ void A830Dcvs::vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille
+     }
+     account(now);
+     level_=level;bus_=bus;
++#ifdef ADRENO830_MACOS
++    erhaiTrace(&erhai_trace_gpu,kErhaiTraceGpuFreq,khz(level)/1000,0,uint32_t(level)|uint32_t(bus)<<8|1u<<16);
++#endif
+     ++stats_.votes;
+     adreno830_status_add32(&adreno830_status.votes,1);
+ }
+@@ -845,6 +852,9 @@ void A830Dcvs::periodic(uint64_t now)
+     }
+     adreno830_status_dcvs(khz(level_)/1000,stats_.busyPermille,level_,bus_,khz(floor_)/1000,khz(ceiling())/1000,1,table_.count,
+                           residency);
++#ifdef ADRENO830_MACOS
++    erhaiTrace(&erhai_trace_gpu,kErhaiTraceGpuFreq,khz(level_)/1000,stats_.busyPermille,uint32_t(level_)|uint32_t(bus_)<<8);
++#endif
+ }
+ 
+ /* ---- C hooks ------------------------------------------------------------------------------------------------------ */
+--- a/package/PianoA830/adreno830/A830Fence.cpp
++++ b/package/PianoA830/adreno830/A830Fence.cpp
+@@ -4,6 +4,10 @@
+ #include "A830Regs.h"
+ #include "Adreno830Status.h"
+ #include "NativeAdrenoRing.h"
++#ifdef ADRENO830_MACOS
++#include "FrameTrace.h"   /* erhai: the frame timeline ring (PianoA830.cpp), off by default */
++extern "C" ErhaiTraceRing erhai_trace_gpu;
++#endif
+ 
+ namespace {
+ A830Fence *gInstance;
+@@ -335,6 +339,9 @@ void A830Fence::queuePass(uint64_t now)
+      * accountant owns (seen, done] once across IRQ/wait/DCVS callers; recovery's forced seqnos were skipped above. Count the
+      * whole wrap-safe delta, including completions too old for the latency stamp ring, without changing the status ABI. */
+     adreno830_status_add64(&adreno830_status.retired,uint32_t(done-seen));
++#ifdef ADRENO830_MACOS
++    erhaiTrace(&erhai_trace_gpu,kErhaiTraceGpuRetire,done,seen,polled?1u:0u);
++#endif
+     /* Only the newest A830FenceQueueStamps seqnos can still have their stamp. */
+     uint32_t first=seen+1,missed=0;
+     if(done-seen>A830FenceQueueStamps) {missed=done-seen-A830FenceQueueStamps;first=done-A830FenceQueueStamps+1;}
+--- a/package/PianoA830/adreno830/NativeAdrenoSubmit.cpp
++++ b/package/PianoA830/adreno830/NativeAdrenoSubmit.cpp
+@@ -2,6 +2,11 @@
+ #include "NativeAdrenoSubmit.h"
+ #include "AdrenoPM4.h"
+ #include <IOKit/IOLib.h>
++#ifdef ADRENO830_MACOS
++#include "FrameTrace.h"   /* erhai: the frame timeline ring (PianoA830.cpp), off by default */
++extern "C" ErhaiTraceRing erhai_trace_gpu;
++extern "C" int proc_selfpid(void);
++#endif
+ 
+ /* CP_INDIRECT_BUFFER is opcode 0x3f with a 3-word payload: 64-bit GPU address and IB_SIZE in dwords (bits 0..19), exactly as the
+  * pinned adreno_pm4.xml domain states and Linux msm_gem_submit.c converts the userspace byte size. */
+@@ -272,6 +277,9 @@ IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size
+     ++stats_.submissions;
+     const size_t now_outstanding=outstandingLocked();
+     if(now_outstanding>stats_.peak_jobs)stats_.peak_jobs=now_outstanding;
++#ifdef ADRENO830_MACOS
++    ERHAI_TRACE(&erhai_trace_gpu,kErhaiTraceGpuSubmit,value,uint32_t(proc_selfpid()),queue);
++#endif
+     *fence=value;
+     return kIOReturnSuccess;
+ }
+--- a/package/PianoA830/board/PianoA830.cpp
++++ b/package/PianoA830/board/PianoA830.cpp
+@@ -62,6 +62,9 @@ extern "C" { bool erhai_gpu_diagnostics = false; }
+ #include "NativeAdrenoPoolBypass.h"   // GPU-PAGED P0b: machdep.piano_gpu_pool_bypass, machdep.piano_gpu_paged
+ #include "NativeAdrenoGpuContext.h"   // GPU-PAGED P1: NativeAdrenoGpuContextVm
+ #include "NativeAdrenoPagedLine.h"    // GPU-PAGED P1: machdep.piano_gpu_pt
++#include "FrameTrace.h"               // erhai: machdep.erhai_trace_gpu_on, the frame timeline ring (off by default)
++extern "C" ErhaiTraceRing erhai_trace_gpu;
++ErhaiTraceRing erhai_trace_gpu={0,32768,0,nullptr};
+ #include <IOKit/IODeviceMemory.h>
+ #include <IOKit/IOLocks.h>
+ #include <kern/clock.h>
+@@ -1761,6 +1764,15 @@ void registerGpuControls()
+     o.oid_descr=descriptions[i];o.oid_version=SYSCTL_OID_VERSION;
+     sysctl_register_oid(&o);
+   }
++  // erhai: the GPU half of the frame timeline (FrameTrace.h): submissions with their pid, fence retirements, DCVS frequency.
++  static struct sysctl_oid traceOids[2];
++  static bool traceRegistered;
++  if(!traceRegistered) {
++    erhaiTraceRegister(traceOids,"erhai_trace_gpu_on","erhai_trace_gpu",
++        [](struct sysctl_oid *oid,void *,int,struct sysctl_req *req) {return erhaiTraceControl(&erhai_trace_gpu,oid,req);},
++        [](struct sysctl_oid *,void *,int,struct sysctl_req *req) {return erhaiTraceRead(&erhai_trace_gpu,req);});
++    traceRegistered=true;
++  }
+ }
+ } // namespace
+ 

@@ -3,7 +3,7 @@
 // Linux keyboard driver at 658c139dd9f3f51acd019545febb65f7a7956be2.
 // The standard IOHIDDevice publication/report pattern follows PianoKeyboard
 // (UniXNU-xiaomipad8pro 3365412ecd7bfe63fd7a7c83e309a25c8bec6119).
-#include "PogoProtocol.h"
+#include "KeyState.h"
 #include "CoverAttach.h"
 #include "TrackpadFeatures.h"
 #include "KeyboardBoard.h"
@@ -92,8 +92,14 @@ Session session;
 Session &coverSession() { return session; }
 static volatile uint32_t sleepWant, sleepDone;
 static volatile int32_t attachSim = -1;
-static struct sysctl_oid gOidAttachSim{};
+static struct sysctl_oid gOidAttachSim{}, gOidInject{};
 static bool gAttachSimRegistered = false;
+struct InjectFrame { uint8_t cmd, data[8]; };
+static IOLock *gInjectLock = nullptr;
+static InjectFrame gInjectRing[8]{};
+static unsigned gInjectHead = 0, gInjectTail = 0, gInjected = 0;
+static uint8_t gInjectKeys[9]{}, gInjectMedia[5]{};
+static volatile bool gHidOnline = false;
 
 int sysctlAttachSim(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
     int32_t value = __atomic_load_n(&attachSim, __ATOMIC_ACQUIRE);
@@ -101,6 +107,41 @@ int sysctlAttachSim(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
     if (err || !req->newptr) return err;
     if (value < -1 || value > 1) return EINVAL;
     __atomic_store_n(&attachSim, value, __ATOMIC_RELEASE);
+    erhaiuart::notify();
+    return 0;
+}
+
+int sysctlKeyboardInject(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    if (!gInjectLock) return ENODEV;
+    unsigned injected = 0;
+    uint8_t k[9], m[5];
+    IOLockLock(gInjectLock);
+    injected = gInjected;
+    memcpy(k, gInjectKeys, sizeof(k));
+    memcpy(m, gInjectMedia, sizeof(m));
+    IOLockUnlock(gInjectLock);
+    const bool online = __atomic_load_n(&gHidOnline, __ATOMIC_ACQUIRE);
+    char out[96];
+    snprintf(out, sizeof(out),
+             "online=%u injected=%u keys=%02x%02x%02x%02x%02x%02x%02x%02x%02x media=%02x%02x%02x%02x%02x",
+             unsigned(online), injected,
+             k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8],
+             m[0], m[1], m[2], m[3], m[4]);
+    int err = SYSCTL_OUT(req, out, strlen(out) + 1);
+    if (err || !req->newptr) return err;
+    if (!online) return ENODEV;
+    if (req->newlen == 0 || req->newlen > 64) return EINVAL;
+    char buf[65]{};
+    err = SYSCTL_IN(req, buf, req->newlen);
+    if (err) return err;
+    size_t len = req->newlen;
+    while (len && buf[len - 1] == '\0') --len;
+    InjectFrame item{};
+    if (!erhaiwire::parseInjectReport(buf, len, item.cmd, item.data)) return EINVAL;
+    IOLockLock(gInjectLock);
+    if (gInjectTail - gInjectHead >= 8) { IOLockUnlock(gInjectLock); return EAGAIN; }
+    gInjectRing[gInjectTail++ % 8] = item;
+    IOLockUnlock(gInjectLock);
     erhaiuart::notify();
     return 0;
 }
@@ -117,6 +158,19 @@ void registerAttachSimSysctl() {
     gOidAttachSim.oid_descr = "DEV ONLY (erhai-keyboard-sim=1): cover attach override (-1 hardware, 0 detached, 1 attached)";
     gOidAttachSim.oid_version = SYSCTL_OID_VERSION;
     sysctl_register_oid(&gOidAttachSim);
+    gInjectLock = IOLockAlloc();
+    if (gInjectLock) {
+        gOidInject = {};
+        gOidInject.oid_parent = &sysctl__machdep_children;
+        gOidInject.oid_number = OID_AUTO;
+        gOidInject.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+        gOidInject.oid_name = "erhai_keyboard_inject";
+        gOidInject.oid_handler = sysctlKeyboardInject;
+        gOidInject.oid_fmt = "A";
+        gOidInject.oid_descr = "DEV ONLY (erhai-keyboard-sim=1): inject raw cover report hex (<cmd> <bytes>)";
+        gOidInject.oid_version = SYSCTL_OID_VERSION;
+        sysctl_register_oid(&gOidInject);
+    }
     gAttachSimRegistered = true;
 }
 using erhaimt::surface;
@@ -362,6 +416,28 @@ void sendKeys() {
     uint8_t k[9],m[5];session.keys.reports(k,m);
     if(memcmp(k,session.lastKeys,sizeof(k))){deliverKey(k,sizeof(k));memcpy(session.lastKeys,k,sizeof(k));}
     if(memcmp(m,session.lastMedia,sizeof(m))){deliverKey(m,sizeof(m));memcpy(session.lastMedia,m,sizeof(m));}
+    if(gInjectLock){
+        IOLockLock(gInjectLock);
+        memcpy(gInjectKeys,k,sizeof(k));
+        memcpy(gInjectMedia,m,sizeof(m));
+        IOLockUnlock(gInjectLock);
+    }
+}
+void drainInject() {
+    if(!gInjectLock) return;
+    for(;;) {
+        InjectFrame item{};
+        IOLockLock(gInjectLock);
+        if(gInjectHead==gInjectTail){IOLockUnlock(gInjectLock);break;}
+        item=gInjectRing[gInjectHead++%8];
+        IOLockUnlock(gInjectLock);
+        if(!session.online) continue;
+        if(item.cmd==1){++session.keyPackets;session.keys.keyboard(item.data);sendKeys();}
+        else if(item.cmd==2){++session.keyPackets;session.keys.consumer(item.data);sendKeys();}
+        IOLockLock(gInjectLock);
+        ++gInjected;
+        IOLockUnlock(gInjectLock);
+    }
 }
 void releaseInput() {
     session.keys={};sendKeys();
@@ -376,6 +452,7 @@ void removeHids() {
     }
     for(auto &h:devices) if(h){h->terminate(kIOServiceSynchronous);h->release();h=nullptr;}
     session.online=false;
+    __atomic_store_n(&gHidOnline,false,__ATOMIC_RELEASE);
 }
 bool publishHids() {
     for(unsigned i=0;i<2;++i){
@@ -396,6 +473,7 @@ bool publishHids() {
         devices[i]=h;
     }
     session.online=true;++session.attachments;
+    __atomic_store_n(&gHidOnline,true,__ATOMIC_RELEASE);
     count("CoverAttachments",session.attachments);
     phase("HID published");return true;
 }
@@ -743,6 +821,7 @@ void worker(void *,wait_result_t) {
             erhaiuart::wait(seen,200);continue;
         }
         syncAttachSim();
+        drainInject();
         int hall=erhaiuart::hallOpen();
         if(hall>=0 && hall!=lastHall){
             lastHall=hall;

@@ -64,19 +64,19 @@ def stage_file(pin, inputs, destination):
 
 def boot_board():
     """Board values of the boot images: the bootloader load window, the splash framebuffer and boot_a."""
-    selector = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['selector']
+    stage0 = tomllib.loads((REPO / 'boards/erhai/board.toml').read_text())['boot']['stage0']
     gop = tomllib.loads((REPO / 'boards/erhai/gop.toml').read_text())['arm-io']['gop-display']['u64']
-    return dict(kernel_load=selector['kernel_load'], initrd_top=selector['initrd_top'], dtb_window=selector['dtb_window'],
-                splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=selector['boot_bytes'])
+    return dict(kernel_load=stage0['kernel_load'], initrd_top=stage0['initrd_top'], dtb_window=stage0['dtb_window'],
+                splash_base=gop['framebuffer-base'], splash_size=gop['framebuffer-size'], boot_bytes=stage0['boot_bytes'])
 
 
 def linux_release(inputs, directory):
     """The released Linux Image and DTB, with the OS version and load addresses of its boot header, from the
-    pinned Ubuntu setup boot image (boot/select/compose-coexist read_v2)."""
+    pinned Ubuntu setup boot image (tools/boot-hook.py read_v2_boot)."""
     pin = PIN['linux_boot']
     path = directory / pin['filename']
     stage_file(pin, inputs, path)
-    parts = runpy.run_path(str(REPO / 'boot/select/compose-coexist'))['read_v2'](path.read_bytes())
+    parts = runpy.run_path(str(REPO / 'tools/boot-hook.py'))['read_v2_boot'](path.read_bytes())
     if not parts or hashlib.sha256(parts['kernel']).hexdigest() != pin['image_sha256'] or \
             hashlib.sha256(parts['dtb']).hexdigest() != pin['dtb_sha256']:
         sys.exit(f'{path}: the Linux Image or DTB differs from the pin')
@@ -256,10 +256,10 @@ def ensure_collection_env(output, inputs):
 def storage_version():
     # Storage and common drivers share headers and kext compiler inputs.
     state = hashlib.sha256(audio_tools()['compiler_inputs']())
-    files = [REPO / 'pins/keystore.lock.toml']
+    files = [REPO / 'pins/keystore.lock.toml', REPO / 'boot/stage0/handoff.h']
     for folder in ('drivers/common', 'drivers/soc/ufs'):
         files += sorted(f for f in (REPO / folder).rglob('*')
-                        if f.is_file() and f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json'))
+                        if f.is_file() and f.suffix in ('.cpp', '.c', '.h', '.inc', '.hpp', '.patch', '.json', '.py'))
     for f in files:
         state.update(str(f.relative_to(REPO)).encode() + b'\0' + f.read_bytes() + b'\0')
     return state.hexdigest()
@@ -271,6 +271,7 @@ def gpu_version():
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
     state.update((REPO / 'pins/gpu.lock.toml').read_bytes())
+    state.update((REPO / 'drivers/soc/frametrace/FrameTrace.h').read_bytes())
     for path in sorted(p for p in root.rglob('*') if p.is_file() and p.suffix in ('.patch', '.cpp', '.h', '.json')):
         state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -309,9 +310,10 @@ def backlight_version():
     files = sorted(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
     adapter = REPO / 'drivers/soc/display/dpu'
     files += [adapter / n for n in ('board-header.py', 'PianoDpu.json', 'erhai-dpu.patch')]
-    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml']
-    for path in [REPO / 'drivers/soc/display/gop-brightness.patch',
-                 REPO / 'drivers/soc/display/display-smoothness.patch', *files]:
+    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
+              REPO / 'drivers/soc/frametrace/FrameTrace.h']
+    display_patches = sorted((REPO / 'drivers/soc/display').glob('*.patch'))
+    for path in [*display_patches, *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
 
@@ -472,7 +474,7 @@ def driver_versions():
 def _driver_artifacts(output, group, persistent=False):
     objects = output / 'native-kexts'
     if group == 'storage':
-        common = ['ARMPlatformStandIn', 'NativeRamBlock', 'PianoNullEthernet', 'SoftwareAES']
+        common = ['ARMPlatformStandIn', 'NativeRamBlock', 'PianoNullEthernet', 'SoftwareAES', 'ErhaiBootMailbox']
         items = [(f'native-kexts/{n}', objects / n) for n in common]
         items += [(f'native-kexts/{n}.json', objects / f'{n}.json') for n in common]
         if persistent:
@@ -971,21 +973,39 @@ def container_image(inputs, directory):
     return tag
 
 
-def firmware_version(esp, memory_map):
+def _layout_names():
+    return runpy.run_path(str(REPO / 'tools/installer/layout.py'))
+
+
+def firmware_version(esp, memory_map, board_config=None):
+    board_config = board_config or REPO / 'boards/erhai/board.toml'
+    board_cfg = tomllib.loads(board_config.read_text())
+    layout = _layout_names()
+    fw_board = {
+        'spmi': board_cfg['adt']['chosen']['erhai-torch']['u64'],
+        'input': board_cfg['input'],
+        'boot': board_cfg.get('boot', {}),
+        'product_name': board_cfg['adt']['product']['string']['product-name'],
+        'esp_name': layout['ESP_NAME'],
+        'linux_rootfs_name': layout.get('LINUX_ROOTFS_NAME') if esp else None,
+    }
     size = digest(memory_map)
-    version = hashlib.sha256(json.dumps([size, esp, PIN['container']], sort_keys=True).encode())
+    version = hashlib.sha256(json.dumps([size, esp, PIN['container'], fw_board], sort_keys=True).encode())
     files = ['pins/firmware.lock.toml', 'firmware/vendor/erhai/SecParti.cfg', 'boards/erhai/erhai.dts',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
-             'tools/fw-compile-diagnostic.sh', 'firmware/erhai/DiagnosticMemory.c.inc', 'firmware/erhai/uefi-erhai.patch',
-             'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c', 'firmware/diagnostic/Banner.inf',
-             'boot/darwin/DarwinRam.c', 'boot/darwin/DarwinRam.inf', 'boot/darwin/Handoff.h',
-             'boot/darwin/MemoryHandoff.inc', 'tools/erhai-memory.py']
+             'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
+             'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'tools/erhai-memory.py']
+    files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/erhai').iterdir()
+                    if p.is_file() and p.suffix in ('.c', '.h', '.inc', '.inf', '.patch'))
+    files += ['boot/darwin/' + name for name in ('Handoff.h', 'MemoryHandoff.inc', 'DarwinLoader.c', 'DarwinLoader.inf',
+                                                 'DarwinBundle.c', 'DarwinBundle.h')]
+    files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/boot-manager').iterdir()
+                    if p.is_file() and p.suffix in ('.c', '.h', '.inf', '.patch'))
     files += ['boot/darwin/DarwinBoot/' + name for name in ('Entry.S', 'BootArgs.h', 'WindowSize.h', 'DarwinBoot.c')]
     if esp:
         files += ['tools/uefi-ufs-stage.py', 'drivers/soc/ufs/Erhai.h', 'drivers/soc/ufs/SmmuTakeover.h']
-        files += ['firmware/ufs-loader/' + name for name in ('EspVolume.c', 'EspVolume.h',
-                  'Transport.c', 'Transport.h', 'Stream.cpp', 'EspBundle.c', 'EspBundle.h',
-                  'PianoUfsDmaLayout.c', 'PianoUfsDmaLayout.h', 'PianoGpt.c', 'PianoGpt.h')]
+        files += sorted(p.relative_to(REPO).as_posix() for p in (REPO / 'firmware/ufs-loader').iterdir()
+                        if p.is_file() and p.suffix in ('.c', '.cpp', '.h', '.inf'))
     for name in files:
         version.update(name.encode() + b'\0' + (REPO / name).read_bytes() + b'\0')
     return version.hexdigest()
@@ -1003,39 +1023,66 @@ def firmware(output, inputs, esp=False, board_config=REPO / 'boards/erhai/board.
 def build_firmware(output, inputs, src, esp, board_config, memory_map):
     variant = '-esp' if esp else ''
     fd = output / f'erhai{variant}.fd'
-    version = firmware_version(esp, memory_map)
+    # The ESP firmware starts the boot manager and ext4 driver from the ESP: publish both beside the FD.
+    products = [(fd, 'FV/SILICIUM_UEFI.fd')] + (
+        [(output / 'UniXNU.efi', 'AARCH64/UniXNU.efi'),
+         (output / 'Ext4Dxe.efi', 'AARCH64/Ext4Dxe.efi')] if esp else []
+    )
+    version = firmware_version(esp, memory_map, board_config)
     stamp = fd.with_suffix('.inputs.sha256')
-    if fd.is_file() and stamp.is_file() and stamp.read_text() == version:
-        print(fd)
+    if all(path.is_file() for path, _ in products) and stamp.is_file() and stamp.read_text() == version:
+        print(*(path for path, _ in products), sep='\n')
         return
     pc = product_cache_tools()
     cache_root = pc['resolve'](inputs)
-    if pc['restore_tree'](cache_root, 'firmware', version, [(fd.name, fd)]) is not None:
+    cache_items = [(path.name, path) for path, _ in products]
+    if pc['restore_tree'](cache_root, 'firmware', version, cache_items) is not None:
         stamp.write_text(version)
-        print(fd)
+        print(*(path for path, _ in products), sep='\n')
         return
     lock = tomllib.loads((REPO / 'pins/firmware.lock.toml').read_text())
     secpart = REPO / 'firmware/vendor/erhai/SecParti.cfg'
     if digest(secpart) != lock['erhai']['secpart_sha256']:
         sys.exit(f'Bundled UEFI configuration differs from the firmware lock: {secpart}')
     uefi = inputs / 'git/uefi'
-    if not uefi.is_dir():
+    if not uefi.is_dir() or any(
+            subprocess.run(['git', '-C', uefi / tree['path'], 'cat-file', '-e', tree['commit'] + '^{commit}'],
+                           stderr=subprocess.DEVNULL).returncode for tree in lock['tree']):
         uefi = src / 'uefi'
         for tree in lock['tree']:
             checkout('uefi/' + tree['path'], tree, inputs, uefi / tree['path'], objects_only=True)
+    unixnu = inputs / 'git/UniXNU'
+    if not unixnu.is_dir() or subprocess.run(
+            ['git', '-C', unixnu, 'cat-file', '-e', lock['unixnu']['commit'] + '^{commit}'],
+            stderr=subprocess.DEVNULL).returncode:
+        unixnu = src / 'unixnu'
+        checkout('UniXNU', lock['unixnu'], inputs, unixnu, objects_only=True)
+    ext4 = None
+    if esp:
+        ext4 = inputs / 'git/ext4'
+        if not ext4.is_dir() or subprocess.run(
+                ['git', '-C', ext4, 'cat-file', '-e', lock['ext4']['commit'] + '^{commit}'],
+                stderr=subprocess.DEVNULL).returncode:
+            ext4 = src / 'ext4'
+            checkout('ext4', lock['ext4'], inputs, ext4, objects_only=True)
     # A changed configuration must also restage the generated C memory map.
     build = output / f'firmware{variant}' / version
     build.parent.mkdir(exist_ok=True)
     if not build.exists():
+        layout = _layout_names()
         # Publish only a complete source tree; an interrupted compiler can then resume.
         with tempfile.TemporaryDirectory(dir=output) as preparation:
             staged = Path(preparation) / 'source'
-            run(sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi,
-                '--secpart', secpart, '--output', staged)
-            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--board-config', board_config, '--memory-map', memory_map)
+            prep_cmd = [sys.executable, REPO / 'tools/fw-prepare-diagnostic.py', '--uefi', uefi,
+                        '--unixnu', unixnu, '--secpart', secpart, '--output', staged]
+            if ext4:
+                prep_cmd += ['--ext4', ext4]
+            run(*prep_cmd)
+            run(sys.executable, REPO / 'tools/boot-stage-darwin.py', staged, '--board-config', board_config,
+                '--memory-map', memory_map, '--esp-name', layout['ESP_NAME'])
             if esp:
-                run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--mode', 'boot',
-                    '--esp-name', 'macos_esp')
+                run(sys.executable, REPO / 'tools/uefi-ufs-stage.py', '--tree', staged, '--esp-name', layout['ESP_NAME'],
+                    '--linux-rootfs-name', layout['LINUX_ROOTFS_NAME'])
             staged.rename(build)
     image = container_image(inputs, src)
     jobs = build_jobs()
@@ -1044,15 +1091,16 @@ def build_firmware(output, inputs, src, esp, board_config, memory_map):
         '-v', f'{REPO}:/project:ro', '-w', '/build', '-e', 'HOME=/build', '-e', f'JOBS={jobs}', image,
         'bash', '/project/tools/fw-compile-diagnostic.sh')
     with tempfile.TemporaryDirectory(dir=output) as publication:
-        completed = Path(publication) / fd.name
-        shutil.copyfile(build / 'Build/erhaiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd', completed)
+        for path, built in products:
+            shutil.copyfile(build / 'Build/erhaiPkg/DEBUG_CLANGPDB' / built, Path(publication) / path.name)
         completed_stamp = Path(publication) / stamp.name
         completed_stamp.write_text(version)
         stamp.unlink(missing_ok=True)
-        completed.replace(fd)
+        for path, _ in products:
+            (Path(publication) / path.name).replace(path)
         completed_stamp.replace(stamp)
-    pc['store_tree'](cache_root, 'firmware', version, [(fd.name, fd)])
-    print(fd)
+    pc['store_tree'](cache_root, 'firmware', version, cache_items)
+    print(*(path for path, _ in products), sep='\n')
 
 
 def wifi_country(output):
@@ -1389,6 +1437,22 @@ def graphics(output, inputs):
     pc['store_tree'](cache_root, 'graphics', key, items)
 
 
+def stage0(output, inputs):
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / 'stage0.bin'
+    image = container_image(inputs, output)
+    jobs = build_jobs()
+    with tempfile.TemporaryDirectory(dir=output, prefix='.stage0-') as tmp:
+        work = Path(tmp)
+        run('docker', 'run', '--rm', '--network', 'none', '--platform', 'linux/amd64',
+            '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs,
+            '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{work}:/work', '-v', f'{REPO}:/project:ro',
+            '-w', '/work', '-e', 'HOME=/work', '-e', 'PATH=/usr/lib/llvm-21/bin:/usr/bin:/bin',
+            image, 'make', '-s', '-C', '/project/boot/stage0', 'OUT=/work/stage0', 'CC=clang')
+        (work / 'stage0/stage0.bin').replace(target)
+    print(target)
+
+
 def data_capacity(layout):
     """The Data capacity in MiB that fills the macOS share of an install layout, as a function of root.img."""
     capacity = runpy.run_path(str(REPO / 'tools/installer/layout.py'))['data_capacity_mib']
@@ -1450,18 +1514,21 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
         seed = data.stat().st_size >> 20 if data.is_file() else None
         print(f'    Data {size} MiB for this root; the current seed is {seed} MiB: ' +
               ('reused' if seed == size else 'rebuilt'), flush=True)
-    step('Direct macOS boot image', python, REPO / 'tools/boot-build-direct.py', '--inputs', inputs,
-         '--macos-image', loader, '--output', work / 'direct')
-    selector = []
-    if layout == 'dual':
-        step('macOS entry file for the Ubuntu boot selector', python, REPO / 'tools/boot-build-coexist.py',
-             '--macos-image', loader, '--output', work / 'macos-entry.bin')
-        selector = ['--entry', work / 'macos-entry.bin']
+    step('Stage 0 boot selector', python, __file__, 'stage0', '--inputs', inputs, '--output', output)
+    esp_stage = work / 'esp'
+    has_linux = 'linux' in _layout_names()['LAYOUT_SYSTEMS'][layout]
+    if not dry_run:
+        if esp_files:
+            shutil.copytree(esp_files, esp_stage)
+        (esp_stage / 'EFI/UniXNU').mkdir(parents=True, exist_ok=True)
+        efi_names = ('UniXNU.efi', 'Ext4Dxe.efi') if has_linux else ('UniXNU.efi',)
+        for name in efi_names:
+            shutil.copyfile(output / name, esp_stage / 'EFI/UniXNU' / name)
     step('Install bundle', python, REPO / 'tools/installer-pack', '--inputs', inputs,
          '--installer-image', installer / 'installer.img', '--root', root, '--payload', output / 'BOOT.BIN',
-         '--boot-macos', work / 'direct/boot.img', *selector, '--layout', layout, '--data-size-mib', size,
+         '--stage0', output / 'stage0.bin', '--uefi-esp', loader, '--layout', layout, '--data-size-mib', size,
          '--memory-map', memory_map,
-         '--version', (REPO / 'VERSION').read_text().strip(), *(['--esp-files', esp_files] if esp_files else []),
+         '--version', (REPO / 'VERSION').read_text().strip(), '--esp-files', esp_stage,
          '--output', work / 'bundle')
     if not dry_run:
         shutil.rmtree(final, ignore_errors=True)
@@ -1474,8 +1541,9 @@ def bundle(output, inputs, layout, memory_map, serial=None, recipe=None, esp_fil
 
 
 def main():
+    layouts = _layout_names()['LAYOUTS']
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'metal', 'turnip-source', 'turnip', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1489,7 +1557,7 @@ def main():
     parser.add_argument('--trust-cache', type=Path, help='matching desktop trust cache for boot')
     parser.add_argument('--recipe', type=Path, help='private account/overlay TOML for volumes')
     parser.add_argument('--data-size-mib', type=int, help='APFS Data capacity in MiB (default: 51200)')
-    parser.add_argument('--layout', choices=('dual', 'macos'),
+    parser.add_argument('--layout', choices=layouts,
                         help='size Data to fill the macOS share of this install layout (desktop, volumes); bundle for it')
     parser.add_argument('--memory-map', type=Path, help='target ABL/DDR map from tools/erhai-memory.py')
     parser.add_argument('--serial', help='bundle: read a missing memory map from this tablet in bootloader fastboot')
@@ -1506,8 +1574,8 @@ def main():
         parser.error('--reset-after requires boot or desktop and an unsigned 32-bit number of seconds')
     if args.development and args.target not in ('boot', 'desktop', 'bundle'):
         parser.error('--development requires boot, desktop or bundle')
-    if args.esp and args.target not in ('boot', 'desktop'):
-        parser.error('--esp requires boot or desktop')
+    if args.esp and args.target not in ('boot', 'desktop', 'firmware'):
+        parser.error('--esp requires firmware, boot or desktop')
     if args.recipe and args.target not in ('volumes', 'desktop', 'bundle'):
         parser.error('--recipe requires volumes, desktop or bundle')
     if args.target in ('wifi', 'rotate') and args.data_seed:
@@ -1519,7 +1587,7 @@ def main():
     if args.layout and args.target not in ('desktop', 'volumes', 'bundle'):
         parser.error('--layout requires desktop, volumes or bundle')
     if args.target == 'bundle' and not args.layout:
-        parser.error('bundle requires --layout dual or --layout macos')
+        parser.error('bundle requires --layout (' + ', '.join(layouts) + ')')
     if args.layout and args.data_size_mib:
         parser.error('--layout sizes Data from the root image; omit --data-size-mib')
     if args.target != 'bundle' and (args.serial or args.esp_files or args.dry_run):
@@ -1615,7 +1683,10 @@ def _dispatch(args, output, inputs, mode, data_size, memory_map):
         builder['build'](output, inputs, args.recipe, data_size)
         return
     if args.target == 'firmware':
-        firmware(output, inputs, memory_map=memory_map)
+        firmware(output, inputs, args.esp, memory_map=memory_map)
+        return
+    if args.target == 'stage0':
+        stage0(output, inputs)
         return
     if args.target == 'boot':
         kernel_stamp = output / 'builder/out/k27/kernel.inputs.sha256'

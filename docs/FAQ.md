@@ -21,7 +21,7 @@ Bootloader 要先解锁。安装器核对机型和 project ID，别的设备都�
 
 ## 会清空数据吗，能装回 Android 吗
 
-会清空。安装要重新分区：Android 的 `userdata` 缩到 16 GiB 并擦除，`metadata` 擦除，后面的空间重新分给 macOS（双系统时还有 Linux），Android、Linux、macOS 的用户数据都会丢失。原厂引导程序和固件、Android 系统分区、B 槽、vbmeta、persist 和校准分区不动，完整清单见[准备](INSTALL.md#准备)。安装器只备份分区表和启动分区，不备份你的文件，请先自己备份。
+会清空。安装要重新分区：Android 的 `userdata` 在四种布局里都缩到 16 GiB 并擦除，`metadata` 擦除，后面的空间分给 macOS（`linux-macos` 和 `android-linux-macos` 形态另均分一半给 Linux），Android、Linux、macOS 的用户数据都会丢失。原厂引导程序和固件、Android 系统分区、B 槽、vbmeta、persist 和校准分区不动，完整清单见[准备](INSTALL.md#准备)。安装器只备份分区表和启动分区，不备份你的文件，请先自己备份。
 
 能装回。写盘之前，安装器把安装前的分区表和原厂 Android 的三个启动分区存到电脑上的 `--work/backup/`。`tools/install restore-android` 用它们还原分区表和原厂 Android，会再擦一次 `userdata` 和 `metadata`；已擦掉的 Android 文件和之前的 Linux、macOS 文件系统找不回来。为此要保留整个 `--work` 目录和安装包，Bootloader 保持解锁。步骤见[恢复 Android](INSTALL.md#恢复-android)。
 
@@ -56,7 +56,7 @@ Bootloader 要先解锁。安装器核对机型和 project ID，别的设备都�
 - **完全没有反应**：长按电源键强制重启，再进 fastboot，方法见[准备](INSTALL.md#准备)。
 - **不知道停在哪**：在 fastboot 下运行只读的 `tools/install inspect`，它打印当前分区表，不写盘，见[平板开不了机](INSTALL.md#平板开不了机)。
 - **安装中途停下**：分区表还没改，就刷回备份的 `boot_a`，回到原来的系统；分区表改好了，就用同一个安装包和同一个 `--work` 运行 `resume` 续跑；分区表没写完整时，不要再写任何分区，按[安装中途停下](INSTALL.md#安装中途停下)处理。
-- **装好后进不了桌面**：启动守卫在开机 180 秒后重启平板，双系统时回到 Ubuntu。刚升级完出的问题，用旧安装包再运行一次 `update` 换回旧版本。
+- **装好后进不了桌面**：启动守卫在开机 180 秒时复位，尝试计数连续两次未清零时，`UniXNU.efi` 会自动尝试 `BOOT.PREV.BIN` 与 `UniXNU.prev.efi` 并停在菜单等待选择（也可以开机按住音量键打开菜单选 `Fastboot` 或其他系统）。刚升级完出的问题，也可以用旧安装包再运行一次 `update` 换回旧版本。
 - **想回原厂 Android**：运行 `restore-android`，见[恢复 Android](INSTALL.md#恢复-android)。
 
 自己解决不了时，保留整个 `--work` 目录，提 Issue 并附上安装器的完整输出，见[怎么取日志](#怎么取日志)。
@@ -74,7 +74,7 @@ Bootloader 要先解锁。安装器核对机型和 project ID，别的设备都�
 - 安装器只支持 512 GB 的机型。
 - 视频和锁屏的航拍壁纸由软件解码，比较耗电，见[下一问](#为什么看视频和锁屏航拍很耗电)。
 
-计划中的，按大致先后排列，不承诺具体版本：开机时选择系统；深度待机；外接显示器、配对蓝牙键盘与耳机、给手写笔充电。
+计划中的，按大致先后排列，不承诺具体版本：深度待机；外接显示器、配对蓝牙键盘与耳机、给手写笔充电。
 
 ## 为什么看视频和锁屏航拍很耗电
 
@@ -108,7 +108,7 @@ Bootloader 要先解锁。安装器核对机型和 project ID，别的设备都�
 
 ## 怎么取日志
 
-提 Issue 时请附上版本、安装方式（只装 macOS 还是双系统）、复现步骤和相关的日志：
+提 Issue 时请附上版本、安装形态（`--layout`）、复现步骤和相关的日志：
 
 - **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l`，复制 `system-firmware-version` 一行；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。

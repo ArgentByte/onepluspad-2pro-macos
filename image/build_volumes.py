@@ -79,6 +79,11 @@ def overlay(path, volume, recipe, settings, originals):
             dest = PurePosixPath(item['path'])
             if dest.is_absolute() or '..' in dest.parts or not dest.parts:
                 raise ValueError('expected a relative destination within the volume')
+            if 'link' in item:
+                entry = tarfile.TarInfo(str(dest))
+                entry.type, entry.linkname, entry.mode = tarfile.SYMTYPE, item['link'], 0o755
+                tar.addfile(entry)
+                continue
             src = recipe['base'] / item['source']
             if not src.is_file():
                 raise ValueError(f'expected a regular file: {src}')

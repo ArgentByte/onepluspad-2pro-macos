@@ -177,7 +177,7 @@ def fd_map(info, text):
     for i,(a,b) in enumerate(subtract(low,covered)):
         additions.append(row(f'ABL_Boot{i}',a,b,'AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN'))
     for i,(a,b) in enumerate(info['main']):
-        additions.append(row('XNU_RAM' if not i else f'XNU_RAM{i}',a,b,'AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK'))
+        additions.append(row('XNU_RAM' if not i else f'XNU_RAM{i}',a,b,'AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN'))
     # Map the complete retained console, framebuffer report and pmsg region.
     dts = (ROOT/'boards/erhai/erhai.dts').read_text()
     match = re.search(r'ramoops@[0-9a-f]+\s*\{[^}]*reg\s*=\s*<([^>]+)>',dts)

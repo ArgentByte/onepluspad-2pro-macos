@@ -32,7 +32,7 @@ tools/build desktop --inputs /path/to/inputs --output /path/to/build --persisten
 
 ## 从 ESP 加载桌面
 
-`boot` 与 `desktop` 默认在 300 秒后复位。`--reset-after 0` 启用常驻模式，启动守卫在 180 秒检查 WindowServer 是否已执行，早期故障复位后回到默认 Ubuntu。
+`boot` 与 `desktop` 默认在 300 秒后复位。`--reset-after 0` 启用常驻模式，启动守卫在 180 秒检查 WindowServer 是否已执行，未执行时普通复位并由 Stage 0 / UniXNU 尝试计数保护（连续两次失败后自动尝试上一版载荷并停在菜单）。
 
 ```sh
 tools/build desktop --inputs /path/to/inputs --output /path/to/build --esp --persistent-data --reset-after 0
@@ -223,10 +223,10 @@ Erhai 两颗 KTZ8868 使用随仓的 C.34 型号亮度表及同机原厂寄存�
 
 ```sh
 tools/build bundle --inputs /path/to/inputs --output /path/to/build \
-  --layout dual --serial DEVICE_SERIAL
+  --layout linux-macos --serial DEVICE_SERIAL
 ```
 
-`--layout dual` 生成 Ubuntu 与 macOS 双系统的安装包，`--layout macos` 生成只装 macOS 的安装包。命令在第一步之前检查主机程序和库、Docker 及 Apple 链接器容器的权限、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后用发布的 Linux 内核构建 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；再封装直启 macOS 的 `boot_a`，双系统另加 macOS 入口文件（平板上的 Ubuntu 用它生成共存入口）；最后打包到输出目录的 `bundle-dual/` 或 `bundle-macos/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。安装包不带任何一台平板的身份：设备树里的 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）和 Wi‑Fi 地址是占位值，安装时由安装器为每台平板生成，见[安装](INSTALL.md#安装)；同一个安装包可以装多台平板。
+`--layout` 支持四种形态：`macos`（单系统）、`android-macos`、`linux-macos` 和 `android-linux-macos`。命令在第一步之前检查主机程序和库、Docker 及 Apple 链接器容器的权限、`/dev/kvm`、输出目录和 Docker 所在文件系统的剩余空间、内存表或 `--serial`，以及 Apple 输入及其 SHA-256，一次列出全部问题后退出，不开始构建。随后先构建 XNU 内核：这一步用到 iPhoneOS SDK 和 KDK，Apple 输入有问题时几分钟内就停下。然后构建 `stage0.bin` 和带发布的 Linux 内核的 RAM 安装器；然后构建桌面，固定为安装所用的配置（`--esp --persistent-data --reset-after 0`）；最后将 `UniXNU.efi`（含 Linux 布局另加 `Ext4Dxe.efi`）、`unixnu.toml`、`stage0.bin`、`boot-esp-persistent.img` 和系统映像打包到输出目录的 `bundle-<layout>/`，并打印安装预览命令。Data 容量按布局和 root 实际长度自动计算：同一次构建先组装 root，再生成相应容量的 Data 种子。安装包不带任何一台平板的身份：设备树里的 ECID（XNU 由它算出硬件 UUID，蓝牙地址也由它派生）和 Wi‑Fi 地址是占位值，安装时由安装器为每台平板生成，见[安装](INSTALL.md#安装)；同一个安装包可以装多台平板。
 
 `--inputs` 里没有内存表 `erhai-memory.json` 时，`--serial` 让命令在 RAM 安装器构建好之后、桌面构建开始之前，临时启动平板一次，只读取出内存表存入 `--inputs`，平板随后回到 fastboot。为此在开始前把平板置于 bootloader fastboot 并接好 USB，主机按[准备](INSTALL.md#准备)装好串口规则。已有内存表（例如按[上文](#目标平板的内存表)从 Ubuntu 取得）时可以省略 `--serial`，命令不碰平板。
 
@@ -261,26 +261,16 @@ python3 tools/install inspect --serial DEVICE_SERIAL \
   --memory-output /path/to/memory.json
 ```
 
-将该 JSON 作为桌面构建的 `--memory-map`；不再需要先从已装 Ubuntu 读取。准备匹配的 `root.img`、`BOOT.BIN`、Data 种子和生产配置 `boot-esp-persistent.img` 后，封装无选择器的 macOS 常驻入口：
+将它作为桌面构建的 `--memory-map`；不再需要先从已装 Ubuntu 读取。准备匹配的 `root.img`、`BOOT.BIN`、`stage0.bin`、生产配置 `boot-esp-persistent.img` 以及含 `EFI/UniXNU/UniXNU.efi`（Linux 布局另含 `Ext4Dxe.efi`）的 ESP 固件目录后，安装时由主机上的 `tools/boot-hook.py` 生成最终 `boot_a`（含 Android 布局用 `--android` 保留原厂 Android v4 内核，不含 Android 布局用 `--no-android`），并先经 `fastboot boot` 临时启动核验默认系统健康后才写入 `boot_a`：
 
 ```sh
-python3 tools/boot-build-direct.py --inputs /path/to/inputs \
-  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/direct
+tools/build stage0 --inputs /path/to/inputs --output /path/to/build
 ```
 
-`direct/boot.img` 保留 ESP-loader 的 kernel 和 DTB，用发布 Linux 启动头的 OS version 和装载地址，填满 A 槽容量，以 AVB NONE、回滚 0/0 封装；不含 Linux 或 pmsg 选择器。双系统另外生成 macOS 入口文件：
+Data 容量须与目标布局和 root 实际长度一致。`tools/build desktop --layout linux-macos`（或 `macos`、`android-macos`、`android-linux-macos`）在组装 root 之后、生成 Data 种子之前自动取这个值，容量不符的已有种子会重建。手动指定 `--data-size-mib` 时先查询，打包时复用同一个值；更换 root 长度或布局时重新计算。
 
 ```sh
-python3 tools/boot-build-coexist.py \
-  --macos-image /path/to/build/boot-esp-persistent.img --output /path/to/macos-entry.bin
-```
-
-入口文件含 pmsg 选择器、ESP-loader 的 BootShim 和合成所需的板级值，平板上的 Ubuntu 用它和已装的内核生成共存入口，见[选择器文档](../boot/select/README.md)。新启动镜像先临时启动确认，再持久安装。
-
-Data 容量须与目标布局和 root 实际长度一致。`tools/build desktop --layout dual`（或 `macos`）在组装 root 之后、生成 Data 种子之前自动取这个值，容量不符的已有种子会重建。手动指定 `--data-size-mib` 时先查询，打包时复用同一个值；更换 root 长度或布局时重新计算。
-
-```sh
-data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
+data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout linux-macos \
   --root /path/to/build/desktop/volumes/root.img)
 ```
 
@@ -288,12 +278,13 @@ data_mib=$(python3 tools/installer-pack --print-data-size-mib --layout dual \
 python3 tools/installer-pack --inputs /path/to/inputs \
   --installer-image /path/to/ram-installer/installer.img \
   --root /path/to/build/desktop/volumes/root.img --payload /path/to/build/BOOT.BIN \
-  --boot-macos /path/to/direct/boot.img --entry /path/to/macos-entry.bin \
-  --layout dual --data-size-mib "$data_mib" --version 0.1.0 --output /path/to/bundle
+  --stage0 /path/to/build/stage0.bin --uefi-esp /path/to/build/boot-esp-persistent.img \
+  --esp-files /path/to/esp-files \
+  --layout linux-macos --data-size-mib "$data_mib" --version 0.4.0 --output /path/to/bundle
 ```
 
-单系统使用 `--layout macos` 分别查询和打包，省略 `--entry`。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 加入其他固件，保持它们在 ESP 中的相对路径；传感器包和身份文件由安装器按每台平板写入，不放进安装包。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、启动镜像、双系统的 `macos-entry.bin` 与 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
+单系统或含 Android 的布局改传对应 `--layout` 分别查询和打包。`--data-size-mib` 必须与生成 BOOT.BIN 的 Data 逻辑容量一致。用 `--esp-files /path/to/esp-files` 传入 `EFI/UniXNU/` 及其他固件，保持它们在 ESP 中的相对路径；传感器包和身份文件由安装器按每台平板写入，不放进安装包。打包生成 sparse root、1 GiB FAT ESP、BOOT.BIN、VERSION、`stage0.bin`、`uefi-esp.img`、`UniXNU.efi`、`unixnu.toml`（Linux 布局另含 `Ext4Dxe.efi`）与格式版本 2 的 `install.json`；安装时按计算的 ESP LBA 修正 FAT hidden-sector 字段并转换为 sparse。VERSION 保存版本、原始 root 内容标识和 Data 长度，升级据此确认兼容性。原始 root 的零区域以 sparse FILL 表达，不能让旧文件系统内容残留在应为零的块中。
 
-安装器的分区布局：GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性；`userdata` 改为 16 GiB，其后按 8 MiB 对齐分配。双系统时 Linux 与 macOS 的总份额相等，差不超过 8 MiB；`linux_rootfs` 为 60 GiB，余下为 `linux_data`。`macos_root` 至少 48 GiB，以后更大的系统卷可以原地刷写，不用重新分区、清空 Data；完整 `root.img` 的逻辑长度更大时按它向上对齐，不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
+安装器的分区布局：GPT 由 RAM 环境的发行版 `sgdisk` 编辑，保留原厂前十四个分区及 `userdata` 的起点、类型、唯一 GUID 和属性；四种布局下 `userdata` 均改为 16 GiB，其后按 8 MiB 对齐分配。含 Linux 时 Linux 与 macOS 平分 `userdata` 之后的剩余空间，差不超过 8 MiB；`linux_rootfs` 为 60 GiB，余下为 `linux_data`。`macos_root` 至少 48 GiB，以后更大的系统卷可以原地刷写，不用重新分区、清空 Data；完整 `root.img` 的逻辑长度更大时按它向上对齐，不能按稀疏文件的实际磁盘占用算。`macos_esp` 的类型必须是 EFI System，`macos_root` 与 `macos_data` 必须是 Apple APFS。
 
-覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 时，单装 macOS 的 Data 分区约 394.969 GiB，Data 容量 404435 MiB；双系统的 Linux 与 macOS 各约 221.984 GiB，macOS Data 分区约 172.984 GiB，Data 容量 177130 MiB。两种布局分别构建满容量的载荷，不自动扩大已有文件系统。ESP、完整 root 和 Data 初始化块用 `fastboot -S 256M flash` 写入 Android sparse 镜像。Data 种子在 `BOOT.BIN` 内；**不要向 `macos_data` 写入 APFS `data.img` 或 `scratch-data.img`**，安装只初始化覆盖层首块，之后由驱动展开种子。
+覆盖层容量：令 `N=ceil(Data逻辑字节数/4096)`，`macos_data` 至少需要 `4096*(1+ceil(N/32768)+N)` 字节。512 GB、48 GiB root 时，四种形态的 Data 容量分别为：`macos` 与 `android-macos` 为 404435 MiB，`linux-macos` 与 `android-linux-macos` 为 177130 MiB。各形态分别构建满容量的载荷，不自动扩大已有文件系统。ESP、完整 root 和 Data 初始化块用 `fastboot -S 256M flash` 写入 Android sparse 镜像。Data 种子在 `BOOT.BIN` 内；**不要向 `macos_data` 写入 APFS `data.img` 或 `scratch-data.img`**，安装只初始化覆盖层首块，之后由驱动展开种子。

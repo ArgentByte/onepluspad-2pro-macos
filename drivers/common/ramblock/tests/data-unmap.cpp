@@ -50,7 +50,7 @@ int main()
   for (uint64_t small : {1ULL, 2ULL, 3ULL, 9ULL}) mappingMatchesModel(small);
 
   // Window blocks to absolute LBAs: only [floor, window) of the window at `first`.
-  const uint64_t first = 7340032;   // the window's first LBA (the tail of the Data partition)
+  const uint64_t first = 7340032;   // the window's first LBA (the Data partition's first block)
   uint64_t lba = 0;
   assert(ufsUnmapWindowRun(first, window, floor, floor, window - floor, &lba) && lba == first + floor);
   assert(ufsUnmapWindowRun(first, window, floor, window - 1, 1, &lba) && lba == first + window - 1);

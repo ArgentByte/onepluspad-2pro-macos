@@ -1,0 +1,427 @@
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Boot.c b/package/UniXNUPkg/Library/UniXNULib/Boot.c
+index 4b1e737..2ded4d4 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
+@@ -19,15 +19,23 @@ RunAction (
+   switch (Entry->Action) {
+     case UniXNUActionReset:
+       UniXNULog ("action: reset");
++      ErhaiMenuNoteHealthyExit ();
+       gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+       break;
+     case UniXNUActionShutdown:
+       UniXNULog ("action: shutdown");
++      ErhaiMenuNoteHealthyExit ();
+       gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+       break;
+     case UniXNUActionExit:
+       UniXNULog ("action: exit");
+       return EFI_SUCCESS;
++    case UniXNUActionAndroid:
++      UniXNULog ("action: android");
++      return ErhaiBootActionAndroid ();
++    case UniXNUActionFastboot:
++      UniXNULog ("action: fastboot");
++      return ErhaiBootActionFastboot ();
+     default:
+       break;
+   }
+@@ -113,6 +121,8 @@ UniXNUBootEntry (
+   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
+   UINTN                      ExitDataSize;
+   CHAR16                     *ExitData;
++  CHAR16                     *LoadedArgs;
++  CONST CHAR16               *Options;
+   VOID                       *FirmwareFdt;
+ 
+   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
+@@ -131,6 +141,7 @@ UniXNUBootEntry (
+   Initrd       = NULL;
+   InitrdSize   = 0;
+   InitrdHandle = NULL;
++  LoadedArgs   = NULL;
+ 
+   UniXNUSetEntryVariables (Entry);
+ 
+@@ -161,6 +172,14 @@ UniXNUBootEntry (
+     }
+   }
+ 
++  if ((Entry->Type != UniXNUEntryXnu) && (Entry->ArgsFile != NULL)) {
++    Status = ErhaiLoadEntryArgs (Entry->Volume, Entry->ArgsFile, Entry->Args, &LoadedArgs);
++    if (EFI_ERROR (Status)) {
++      UniXNULog ("boot: cannot read args_file %s: %r", Entry->ArgsFile, Status);
++      goto Done;
++    }
++  }
++
+   if (Entry->Type == UniXNUEntryXnu) {
+     Status = RunXnu (Config, Entry, Fdt, FdtSize, Initrd, InitrdSize);
+     goto Done;
+@@ -189,17 +208,21 @@ UniXNUBootEntry (
+     goto Done;
+   }
+ 
+-  if ((Entry->Args != NULL) &&
++  Options = (LoadedArgs != NULL) ? LoadedArgs : Entry->Args;
++  if ((Options != NULL) &&
+       !EFI_ERROR (gBS->HandleProtocol (Image, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded)))
+   {
+-    Loaded->LoadOptions     = Entry->Args;
+-    Loaded->LoadOptionsSize = (UINT32)StrSize (Entry->Args);
++    Loaded->LoadOptions     = (VOID *)Options;
++    Loaded->LoadOptionsSize = (UINT32)StrSize (Options);
+   }
+ 
+   UniXNULog ("boot: starting %s", Entry->Path);
++  ErhaiBeforeStartEntry (Entry->Id);
++  ErhaiMenuWatchdogKick ();
+   ExitData     = NULL;
+   ExitDataSize = 0;
+   Status       = gBS->StartImage (Image, &ExitDataSize, &ExitData);
++  ErhaiAfterEntryReturned (Entry->Id);
+   UniXNULog ("boot: %s returned %r", Entry->Path, Status);
+   if (ExitData != NULL) {
+     FreePool (ExitData);
+@@ -215,6 +238,10 @@ Done:
+   }
+ 
+   UniXNUUninstallInitrd (InitrdHandle);
++  if (LoadedArgs != NULL) {
++    FreePool (LoadedArgs);
++  }
++
+   if (Initrd != NULL) {
+     FreePool (Initrd);
+   }
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Config.c b/package/UniXNUPkg/Library/UniXNULib/Config.c
+index 59db487..853b0c4 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Config.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
+@@ -20,6 +20,8 @@
+ 
+ #define UNIXNU_ARCH_NAME        "AARCH64"
+ #define UNIXNU_FALLBACK_LOADER  L"\\EFI\\BOOT\\BOOTAA64.EFI"
++#define UNIXNU_DARWIN_BUNDLE    L"\\EFI\\DARWIN\\BOOT.BIN"
++#define UNIXNU_RAM_BUNDLE       L"\\ram:bundle"
+ 
+ #define UNIXNU_CONFIG_DIR  L"\\EFI\\UniXNU"
+ #define UNIXNU_KITS_DIR    "Kits"
+@@ -35,15 +37,14 @@
+ STATIC CONST CHAR8  mBuiltinConfig[] =
+   "version = 1\n"
+   "[boot]\n"
+-  "timeout = 10\n"
+-  "rotate = 2\n"
++  "timeout = 3\n"
+   "[ui]\n"
+-  "title = \"UniXNU\"\n"
++  "title = \"OnePlus Pad 2 Pro\"\n"
+   "[[entry]]\n"
+-  "id = \"exit\"\n"
+-  "title = \"Return to firmware\"\n"
++  "id = \"android\"\n"
++  "title = \"Android\"\n"
+   "type = \"action\"\n"
+-  "action = \"exit\"\n"
++  "action = \"android\"\n"
+   "[[entry]]\n"
+   "id = \"reset\"\n"
+   "title = \"Restart\"\n"
+@@ -55,10 +56,10 @@ STATIC CONST CHAR8  mBuiltinConfig[] =
+   "type = \"action\"\n"
+   "action = \"shutdown\"\n"
+   "[[entry]]\n"
+-  "id = \"tools\"\n"
+-  "title = \"Tools\"\n"
++  "id = \"fastboot\"\n"
++  "title = \"Fastboot\"\n"
+   "type = \"action\"\n"
+-  "action = \"tools\"\n";
++  "action = \"fastboot\"\n";
+ 
+ STATIC
+ VOID
+@@ -1131,6 +1132,12 @@ AddEntry (
+   Entry->Title  = UniXNUAsciiToUnicode (TomlGetString (Table, "title", TomlGetString (Table, "id", "Untitled")));
+   Entry->Volume = Config->Volume;
+   AsciiSPrint (Origin, sizeof (Origin), "entry %a", (Entry->Id != NULL) ? Entry->Id : "?");
++  if (TomlGetString (Table, "volume", NULL) != NULL) {
++    Entry->Volume = ErhaiFindPartitionByName (TomlGetString (Table, "volume", NULL));
++    if (Entry->Volume == NULL) {
++      ConfigError (Config, "%a: volume '%a' not found", Origin, TomlGetString (Table, "volume", NULL));
++    }
++  }
+ 
+   Type = TomlGetString (Table, "type", "efi");
+   if (AsciiStrCmp (Type, "efi") == 0) {
+@@ -1148,6 +1155,10 @@ AddEntry (
+       Entry->Action = UniXNUActionShutdown;
+     } else if (AsciiStrCmp (Action, "exit") == 0) {
+       Entry->Action = UniXNUActionExit;
++    } else if (AsciiStrCmp (Action, "android") == 0) {
++      Entry->Action = UniXNUActionAndroid;
++    } else if (AsciiStrCmp (Action, "fastboot") == 0) {
++      Entry->Action = UniXNUActionFastboot;
+     } else if (AsciiStrCmp (Action, "tools") == 0) {
+       Entry->Action = UniXNUActionTools;
+     } else {
+@@ -1163,7 +1174,8 @@ AddEntry (
+   }
+ 
+   Entry->Path   = MakePath (UNIXNU_CONFIG_DIR, Path);
+-  Entry->Args   = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
++  Entry->Args     = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
++  Entry->ArgsFile = MakePath (UNIXNU_CONFIG_DIR, TomlGetString (Table, "args_file", NULL));
+   Entry->Confirm = UniXNUAsciiToUnicode (TomlGetString (Table, "confirm", NULL));
+   {
+     TOML_NODE  *Titles = TomlGet (Table, "confirm_titles");
+@@ -1289,7 +1301,7 @@ AddFallbackLoaders (
+   EFI_LOADED_IMAGE_PROTOCOL  *Self;
+   CHAR16                     *SelfPath;
+   UNIXNU_ENTRY                   *Entry;
+-  UNIXNU_ENTRY                   Saved[3];
++  UNIXNU_ENTRY                   Saved[4];
+   UINTN                      Actions;
+   UINTN                      Found;
+   CHAR16                     Title[48];
+@@ -1316,6 +1328,35 @@ AddFallbackLoaders (
+   Config->EntryCount -= Actions;
+ 
+   Found = 0;
++  if (ErhaiHasEmbeddedDarwinBundle ()) {
++    Entry = GrowArray ((VOID **)&Config->Entries, &Config->EntryCount, sizeof (UNIXNU_ENTRY));
++    if (Entry != NULL) {
++      Found++;
++      Entry->Id     = AsciiDup ("macos");
++      Entry->Title  = AllocateCopyPool (sizeof (L"macOS"), L"macOS");
++      Entry->Type   = UniXNUEntryXnu;
++      Entry->Volume = NULL;
++      Entry->Path   = AllocateCopyPool (sizeof (UNIXNU_RAM_BUNDLE), UNIXNU_RAM_BUNDLE);
++      Config->Timeout = 0;
++    }
++  } else {
++    for (Index = 0; Index < Count; Index++) {
++      if (!UniXNUFileExists (Handles[Index], UNIXNU_DARWIN_BUNDLE)) {
++        continue;
++      }
++      Entry = GrowArray ((VOID **)&Config->Entries, &Config->EntryCount, sizeof (UNIXNU_ENTRY));
++      if (Entry != NULL) {
++        Found++;
++        Entry->Id     = AsciiDup ("macos");
++        Entry->Title  = AllocateCopyPool (sizeof (L"macOS"), L"macOS");
++        Entry->Type   = UniXNUEntryXnu;
++        Entry->Volume = Handles[Index];
++        Entry->Path   = AllocateCopyPool (sizeof (UNIXNU_DARWIN_BUNDLE), UNIXNU_DARWIN_BUNDLE);
++        Config->Timeout = 0;
++      }
++      break;
++    }
++  }
+   for (Index = 0; Index < Count; Index++) {
+     if (!UniXNUFileExists (Handles[Index], UNIXNU_FALLBACK_LOADER)) {
+       continue;
+@@ -1643,4 +1684,6 @@ UniXNUConfigLoad (
+       }
+     }
+   }
++
++  ErhaiApplyStage0Handoff (Config);
+ }
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Inject.c b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+index 08f07b8..b56b407 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Inject.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+@@ -417,6 +417,10 @@ UniXNUPrepareDeviceTree (
+     FreePool (Base);
+   }
+ 
++  if (!EFI_ERROR (Status) && (Entry->Type == UniXNUEntryLinux)) {
++    Status = ErhaiTransplantLinuxFdt (Tree);
++  }
++
+   if (!EFI_ERROR (Status)) {
+     //
+     // Global (config + kits) first, then the entry's own, /chosen last.
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Internal.h b/package/UniXNUPkg/Library/UniXNULib/Internal.h
+index e3a1220..f49af50 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
++++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
+@@ -203,7 +203,9 @@ typedef enum {
+   UniXNUActionReset,
+   UniXNUActionShutdown,
+   UniXNUActionExit,
+-  UniXNUActionTools
++  UniXNUActionTools,
++  UniXNUActionAndroid,
++  UniXNUActionFastboot
+ } UNIXNU_ACTION;
+ 
+ typedef struct {
+@@ -214,6 +216,7 @@ typedef struct {
+   EFI_HANDLE       Volume;      ///< Volume for Path/Dtb/Initrd.
+   CHAR16           *Path;       ///< "\\EFI\\x.efi" or "fv:<GUID>".
+   CHAR16           *Args;
++  CHAR16           *ArgsFile;
+   CHAR16           *Confirm;    ///< NULL, or the question shown before this entry boots (it never boots by countdown).
+   CHAR16           **ConfirmTitles;  ///< Optional choices offered with the question; each adds ConfirmArgs[i] to Args.
+   CHAR16           **ConfirmArgs;
+@@ -314,6 +317,64 @@ UniXNUConfigLoad (
+   OUT UNIXNU_CONFIG   *Config
+   );
+ 
++EFI_STATUS
++ErhaiBootActionAndroid (
++  VOID
++  );
++
++EFI_STATUS
++ErhaiBootActionFastboot (
++  VOID
++  );
++
++VOID
++ErhaiApplyStage0Handoff (
++  IN OUT UNIXNU_CONFIG  *Config
++  );
++
++VOID
++ErhaiMenuWatchdogKick (
++  VOID
++  );
++
++BOOLEAN
++ErhaiHasEmbeddedDarwinBundle (
++  VOID
++  );
++
++VOID
++ErhaiMenuNoteHealthyExit (
++  VOID
++  );
++
++VOID
++ErhaiBeforeStartEntry (
++  IN CONST CHAR8  *EntryId OPTIONAL
++  );
++
++VOID
++ErhaiAfterEntryReturned (
++  IN CONST CHAR8  *EntryId OPTIONAL
++  );
++
++EFI_HANDLE
++ErhaiFindPartitionByName (
++  IN CONST CHAR8  *Name
++  );
++
++EFI_STATUS
++ErhaiTransplantLinuxFdt (
++  IN OUT VOID  *Tree
++  );
++
++EFI_STATUS
++ErhaiLoadEntryArgs (
++  IN  EFI_HANDLE    Volume,
++  IN  CONST CHAR16  *ArgsFile,
++  IN  CONST CHAR16  *ExtraArgs OPTIONAL,
++  OUT CHAR16        **OutOptions
++  );
++
+ // ---------------------------------------------------------------------------
+ // Volumes and files (Volume.c)
+ // ---------------------------------------------------------------------------
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Menu.c b/package/UniXNUPkg/Library/UniXNULib/Menu.c
+index e3e4619..e9c29d9 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Menu.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Menu.c
+@@ -104,6 +104,7 @@ UniXNUMenuRun (
+   INTN           RemainingMs;
+   UINTN          RotateMs;
+   UINTN          RotateAccum;
++  UINTN          WatchdogTicks;
+   INTN           LastShownSecond;
+   UINTN          Count;
+ 
+@@ -124,6 +125,12 @@ UniXNUMenuRun (
+     RotateMs = DEFAULT_ROTATE_SEC * 1000;
+   }
+ 
++  if (RemainingMs == 0) {
++    UniXNULog ("menu: timeout 0, booting default %u '%a'", (UINT32)Config->DefaultIndex,
++      (Config->Entries[Config->DefaultIndex].Id != NULL) ? Config->Entries[Config->DefaultIndex].Id : "?");
++    return Config->DefaultIndex;
++  }
++
+   UniXNUUiDrawFrame (Ui, Config);
+   for (Index = 0; Index < Count; Index++) {
+     UniXNUUiDrawEntry (Ui, Config, Index, Index == Selected);
+@@ -149,11 +156,6 @@ UniXNUMenuRun (
+     (UINT32)RotateMs
+     );
+ 
+-  if (RemainingMs == 0) {
+-    UniXNULog ("menu: timeout 0, booting default");
+-    return Config->DefaultIndex;
+-  }
+-
+   Status = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Timer);
+   if (EFI_ERROR (Status)) {
+     return Config->DefaultIndex;
+@@ -169,6 +171,7 @@ UniXNUMenuRun (
+ 
+   UserActive      = FALSE;
+   RotateAccum     = 0;
++  WatchdogTicks   = 0;
+   LastShownSecond = -2;
+   for ( ; ;) {
+     INTN  Second = (RemainingMs < 0) ? -1 : (RemainingMs + 999) / 1000;
+@@ -185,6 +188,12 @@ UniXNUMenuRun (
+ 
+     Previous = Selected;
+     if (Signaled == 0) {
++      // Feed the 30 s bark / 32 s bite Gunyah watchdog (drivers/watchdog/gunyah_wdt.c) every 5 s.
++      WatchdogTicks++;
++      if (WatchdogTicks >= 50) {
++        WatchdogTicks = 0;
++        ErhaiMenuWatchdogKick ();
++      }
+       if (RemainingMs > 0) {
+         RemainingMs -= TICK_MS;
+         if (RemainingMs <= 0) {
+diff --git a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+index 2128590..1c2d3bc 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
++++ b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+@@ -29,17 +29,23 @@
+   Ui.c
+   UiOcLike.c
+   Volume.c
++  ErhaiBootBridge.c
+ 
+ [Packages]
++  ArmPkg/ArmPkg.dec
+   MdePkg/MdePkg.dec
++  SiliciumPkg/SiliciumPkg.dec
+   UniXNUPkg/UniXNUPkg.dec
+ 
+ [LibraryClasses]
++  ArmSmcLib
+   BaseLib
+   BaseMemoryLib
+   DebugLib
+   DevicePathLib
+   FdtLib
++  HobLib
++  IoLib
+   MemoryAllocationLib
+   PcdLib
+   PrintLib
+@@ -51,6 +57,7 @@
+   gEfiFileInfoGuid                ## CONSUMES
+   gFdtTableGuid                   ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
+   gLinuxEfiInitrdMediaGuid        ## SOMETIMES_PRODUCES
++  gSiliciumEntryArgHobGuid        ## SOMETIMES_CONSUMES
+   gUniXNUBlockSliceGuid        ## SOMETIMES_PRODUCES
+ 
+ [Protocols]

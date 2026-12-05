@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import re
 import runpy
+import struct
 import sys
 import tomllib
 
@@ -35,8 +36,9 @@ PROJECT_MOUNTS = (
 )
 # Directories that the user and other software install into stay writable directories of the Data volume. A component staged for
 # one of them goes to the image's own tree instead, and text files that name its path are rewritten. The third field says whether
-# the old path stays as a symbolic link to the new one (image/project-links.sh makes it at boot): programs a person runs by name
-# or sees in the Finder, and the script an installed Data volume's rc.server names.
+# the old path stays as a symbolic link to the new one: programs a person runs by name or sees in the Finder, the script an
+# installed Data volume's rc.server names, and the display override WindowServer reads. The Data seed holds these links, so they
+# are there before WindowServer and the Finder start on the first boot; image/project-links.sh keeps them at every boot.
 RELOCATED = (
     ('usr/local/bin/', 'opt/erhai/bin/', True),
     ('usr/local/libexec/', 'opt/erhai/libexec/', False),
@@ -45,6 +47,7 @@ RELOCATED = (
     ('Applications/', 'opt/erhai/Applications/', True),
     ('Library/LaunchDaemons/', 'System/Library/LaunchDaemons/', False),
     ('Library/LaunchAgents/', 'System/Library/LaunchAgents/', False),
+    ('Library/Displays/', 'opt/erhai/share/Displays/', True),
 )
 RELOCATED_LIST = 'opt/erhai/share/relocated'
 
@@ -88,6 +91,7 @@ def relocate(files, work):
     listing = staging / 'list'
     listing.parent.mkdir(parents=True, exist_ok=True)
     listing.write_text(''.join(f'{kind}\t{old}\t{new}\n' for old, (kind, new) in sorted(entries.items())))
+    files.extend(dict(path=old, link='/' + new, volume='Data') for old, (kind, new) in sorted(entries.items()) if kind == 'link')
     return listing
 
 
@@ -121,6 +125,21 @@ def touch_firmware():
     if len(data) != pin['size'] or hashlib.sha256(data).hexdigest() != pin['sha256']:
         raise ValueError(f'Touch firmware differs from its pin: {src}')
     return src, path
+
+
+def display_override(work):
+    """The built-in panel's HiDPI modes from board.toml, in the override file macOS reads for the display identity the
+    driver publishes. Each mode is the 2x backing size of the panel at one scale, two big-endian 32-bit numbers."""
+    display = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())['display']
+    width, height = display['panel']['active']
+    hidpi = display['hidpi']
+    vendor, product = hidpi['vendor_id'], hidpi['product_id']
+    modes = [struct.pack('>II', 2 * ((width * 100 + pct // 2) // pct), 2 * ((height * 100 + pct // 2) // pct))
+             for pct in hidpi['scales_percent']]
+    source = work / 'display-override.plist'
+    source.write_bytes(plistlib.dumps({'DisplayVendorID': vendor, 'DisplayProductID': product, 'IOGFlags': 4,
+                                       'scale-resolutions': modes}))
+    return source, f'Library/Displays/Contents/Resources/Overrides/DisplayVendorID-{vendor:x}/DisplayProductID-{product:x}'
 
 
 def desktop_recipe(output, recipe, work, development=False):
@@ -167,9 +186,11 @@ def desktop_recipe(output, recipe, work, development=False):
     add(PROJECT / 'image/org.erhai.project-links.plist', 'System/Library/LaunchDaemons/org.erhai.project-links.plist')
     add(PROJECT / 'image/erhai-persist.sh', 'opt/erhai/libexec/erhai-persist', mode=0o755)
     add(PROJECT / 'image/org.erhai.persist.plist', 'System/Library/LaunchDaemons/org.erhai.persist.plist')
+    add(PROJECT / 'image/org.erhai.boot-healthy.plist', 'System/Library/LaunchAgents/org.erhai.boot-healthy.plist')
     # /private/etc is the administrator's: this one line stays in the Data volume and only starts the image's script.
     add(PROJECT / 'image/desktop-rc.sh', 'private/etc/rc.server', 'Data', mode=0o755)
     add(PROJECT / 'image/bringup/erhai-state.sh', 'Library/Scripts/erhai-state.sh', mode=0o755)
+    add(*display_override(work))
 
     for item in options.get('file', []):
         files.append(dict(item, source=str((recipe.parent / item['source']).resolve())))
@@ -306,7 +327,11 @@ def _recipe_volume_digests(profile_path):
                 h.update((PROJECT / script).read_bytes())
         for item in sorted((f for f in cfg.get('file', []) if f['volume'] == vol), key=lambda x: x['path']):
             h.update(item['path'].encode() + b'\0' + str(item.get('mode', 0o644)).encode() + b'\0')
-            h.update(hashlib.file_digest(Path(item['source']).open('rb'), 'sha256').digest())
+            if 'link' in item:
+                h.update(item['link'].encode() + b'\0')
+                continue
+            with Path(item['source']).open('rb') as stream:
+                h.update(hashlib.file_digest(stream, 'sha256').digest())
         hashes[vol] = h.hexdigest()
     return hashes
 

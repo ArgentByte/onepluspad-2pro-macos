@@ -15,7 +15,7 @@ import tomllib
 PROJECT = Path(__file__).resolve().parents[2]
 BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/piano-torch', 'usr/local/bin/erhai-pen',
             'usr/local/bin/erhai-camera', 'Applications/ErhaiCamera.app/Contents/MacOS/ErhaiCamera',
-            'usr/local/bin/erhai-bench', 'usr/local/libexec/pianousb-shell',
+            'usr/local/bin/erhai-bench', 'usr/local/bin/boot-switch', 'usr/local/libexec/pianousb-shell',
             'usr/local/libexec/erhai-osk')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe',)
 REQUIRED = (*BINARIES, *DEV_BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
@@ -40,6 +40,8 @@ def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
     kernel_lock = tomllib.loads((PROJECT / 'pins/kernel.lock.toml').read_text())
+    board = tomllib.loads((PROJECT / 'boards/erhai/board.toml').read_text())
+    layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     native = next(o for o in kernel_lock['origin'] if o['name'] == 'native')
     meta = {
         'builder': pin['builder'],
@@ -49,6 +51,10 @@ def version():
         'cltools': pin['cltools'],
         'darling': pin['darling'],
         'native': native,
+        'boot_switch': {
+            'mailbox_base': board['boot']['stage0']['mailbox_base'],
+            'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
+        },
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     paths = [
@@ -57,7 +63,11 @@ def version():
         PROJECT / 'tools/build-support/utilities.py',
         PROJECT / 'tools/build-support/darwin-ld',
         PROJECT / 'tools/build-support/darling.py',
+        PROJECT / 'boot/stage0/handoff.h',
+        PROJECT / 'tools/boot-switch/boot-switch.c',
+        PROJECT / 'tools/boot-switch/build.py',
         *(PROJECT / 'userland' / name for name in ('gop-shot', 'torch', 'stylus', 'bench', 'camera', 'usb-shell', 'osk', 'bt-probe')),
+        PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         *sorted((PROJECT / 'drivers/soc/camera').glob('*.h')),
     ]
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -76,7 +86,7 @@ def _container_compile():
     for name, folder, frameworks in [('gop-shot', 'gop-shot', ('CoreFoundation', 'CoreGraphics', 'ImageIO')),
                                      ('piano-torch', 'torch', ('CoreFoundation', 'IOKit')),
                                      ('erhai-pen', 'stylus', ('CoreFoundation', 'IOKit')),
-                                     ('erhai-bench', 'bench', ('CoreFoundation', 'IOKit'))]:
+                                     ('erhai-bench', 'bench', ('CoreFoundation', 'CoreGraphics', 'IOKit'))]:
         source = PROJECT / 'userland' / folder
         obj = work / (name + '.o')
         subprocess.run([cc, '-target', 'arm64e-apple-macos14.0', '-isysroot', sdk, '-std=c11',
@@ -94,6 +104,8 @@ def _container_compile():
     subprocess.run([sys.executable, PROJECT / 'userland/osk/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
     subprocess.run([sys.executable, PROJECT / 'userland/bt-probe/build.py', work], check=True,
+                   env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
+    subprocess.run([sys.executable, PROJECT / 'tools/boot-switch/build.py', work], check=True,
                    env=dict(os.environ, SDK=sdk, CC=cc, LD=ld, SIGNER=signer))
 
 

@@ -11,12 +11,13 @@
 
 #include "Pixels.h"
 
-static CFDataRef encode_png(const uint8_t *pixels)
+static CFDataRef encode_png(const uint8_t *pixels, uint32_t width, uint32_t height)
 {
+    const size_t row_bytes = (size_t)width * 4u;
     CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, GOP_SHOT_BYTES - sizeof(GopShotHeader), NULL);
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, row_bytes * (size_t)height, NULL);
     CGImageRef image = srgb && provider ?
-        CGImageCreate(GOP_SHOT_WIDTH, GOP_SHOT_HEIGHT, 8, 32, GOP_SHOT_ROW_BYTES, srgb,
+        CGImageCreate(width, height, 8, 32, row_bytes, srgb,
                       kCGBitmapByteOrder32Big | kCGImageAlphaNoneSkipLast, provider, NULL, false,
                       kCGRenderingIntentDefault) : NULL;
     CFMutableDataRef png = CFDataCreateMutable(NULL, 0);
@@ -33,7 +34,7 @@ static CFDataRef encode_png(const uint8_t *pixels)
     if (provider)
         CGDataProviderRelease(provider);
     if (srgb)
-        CGColorSpaceRelease(srgb);
+        CFRelease(srgb);
     if (png && !encoded)
         CFRelease(png);
     return encoded ? png : NULL;
@@ -68,12 +69,28 @@ static int write_png(const char *path, CFDataRef png)
     return error;
 }
 
-static int read_frame(GopShotHeader *frame, GopShotLayout override_layout, GopShotLayout *layout)
+// Probe the size of the current scanout, then read it once. ENOMEM from the read means a larger
+// display mode replaced the scanout between the two calls.
+static int read_frame(GopShotHeader **out_frame, GopShotLayout override_layout, GopShotLayout *layout,
+                      bool *alloc_failed)
 {
-    size_t size = GOP_SHOT_BYTES;
-    if (sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) != 0)
+    *out_frame = NULL;
+    *alloc_failed = false;
+    size_t size = 0;
+    if (sysctlbyname(GOP_SHOT_SYSCTL, NULL, &size, NULL, 0) != 0)
         return errno;
-    return gop_shot_decode_reply(frame, size, override_layout, layout);
+    GopShotHeader *frame = malloc(size);
+    if (!frame) {
+        *alloc_failed = true;
+        return ENOMEM;
+    }
+    const int error = sysctlbyname(GOP_SHOT_SYSCTL, frame, &size, NULL, 0) != 0 ? errno :
+        gop_shot_decode_reply(frame, size, override_layout, layout);
+    if (error)
+        free(frame);
+    else
+        *out_frame = frame;
+    return error;
 }
 
 int main(int argc, char **argv)
@@ -94,25 +111,28 @@ int main(int argc, char **argv)
         fputs("gop-shot: root required\n", stderr);
         return 1;
     }
-    GopShotHeader *frame = malloc(GOP_SHOT_BYTES);
-    if (!frame) {
+    GopShotHeader *frame = NULL;
+    GopShotLayout layout;
+    bool alloc_failed = false;
+    const int read_error = read_frame(&frame, override_layout, &layout, &alloc_failed);
+    if (alloc_failed) {
         fputs("gop-shot: cannot allocate the caller frame buffer\n", stderr);
         return 1;
     }
-    GopShotLayout layout;
-    const int read_error = read_frame(frame, override_layout, &layout);
     if (read_error) {
         const char *message = strerror(read_error);
         if (read_error == ENOENT)
             message = "shot sysctl absent (requires native-gop-display-shot=1 and NativeGopDisplay)";
         else if (read_error == ENXIO)
             message = "no readable scanout";
+        else if (read_error == ENOMEM)
+            message = "display mode changed during the screenshot";
         fprintf(stderr, "gop-shot: %s\n", message);
-        free(frame);
         return 1;
     }
-    CFDataRef png = encode_png((const uint8_t *)(frame + 1));
+    const uint32_t width = frame->width, height = frame->height;
     const uint32_t source = frame->source, format = frame->format, flags = frame->flags;
+    CFDataRef png = encode_png((const uint8_t *)(frame + 1), width, height);
     free(frame);
     if (!png) {
         fputs("gop-shot: PNG encoding failed\n", stderr);
@@ -127,9 +147,9 @@ int main(int argc, char **argv)
     const int flipped = (flags & GOP_SHOT_FLAG_FLIPPED) != 0;
     if (flipped)
         fputs("gop-shot: scanout flipped during copy (frame may mix adjacent frames)\n", stderr);
-    fprintf(to_stdout ? stderr : stdout, "source=%s format=%c%c%c%c layout=%s flipped=%d\n",
-            source == GOP_SHOT_FLIP ? "flip" : "boot", (uint8_t)(format >> 24), (uint8_t)(format >> 16),
-            (uint8_t)(format >> 8), (uint8_t)format, layout == GOP_SHOT_LAYOUT_PACKED10 ? "10-bit" : "8-bit",
-            flipped);
+    fprintf(to_stdout ? stderr : stdout, "source=%s size=%ux%u format=%c%c%c%c layout=%s flipped=%d\n",
+            source == GOP_SHOT_FLIP ? "flip" : "boot", width, height, (uint8_t)(format >> 24),
+            (uint8_t)(format >> 16), (uint8_t)(format >> 8), (uint8_t)format,
+            layout == GOP_SHOT_LAYOUT_PACKED10 ? "10-bit" : "8-bit", flipped);
     return 0;
 }

@@ -893,6 +893,9 @@ static unsigned storeMode (void)
 extern "C" unsigned native_ufs_store_mode (void) { return storeMode (); }
 
 // Returns 1 and the first absolute 4096-byte LBA of the window, 0 on refusal (reason in *why, may be null).
+// The window starts at the partition's first block whatever its size, so every store on a partition has its header in the same
+// block: a kernel whose Data size differs from the installed store's (a build for another layout) finds that header and keeps
+// the store (PersistOverlay checkHeader 3), where a window placed by its own size would start inside the other store's pages.
 extern "C" int native_ufs_store_open (uint64_t blocks, uint64_t *firstLba, const char **why)
 {
   const char *reason = "";
@@ -900,9 +903,9 @@ extern "C" int native_ufs_store_open (uint64_t blocks, uint64_t *firstLba, const
   if (!storeMode ()) reason = "off";
   else if (!layoutReady () || !gHost.ready) reason = "no root layout";
   else if (gStoreRegionBlocks) reason = "already open";
-  else if (!blocks || !gAllowedData.containsTail (blocks)) reason = "no suitable Data partition";
+  else if (!gAllowedData.fits (blocks)) reason = "no suitable Data partition";
   else {
-    gStoreRegionFirst = gAllowedData.last - blocks + 1;
+    gStoreRegionFirst = gAllowedData.first;
     gStoreRegionBlocks = blocks;
     if (firstLba) *firstLba = gStoreRegionFirst;
     ok = 1;

@@ -69,11 +69,10 @@ def encode(source, destination, first_lba=None, *, return_sparse_sha256=False):
 
 
 def empty_overlay(path, partition_bytes, data_bytes):
-    # A blank store for the driver to expand the packed seed into. The driver puts its window (header block, presence
-    # bitmap, one block per Data page) at the end of the partition, so the header block to clear is partition blocks
-    # minus window blocks, not block 0; a reinstall over the same layout otherwise found the previous store intact.
-    # The image spans the whole partition (zero blocks where the header can be, DONT_CARE between): given a shorter
-    # image, this bootloader writes zeros over the rest of the partition, five minutes and 185 GB of writes.
+    # A blank store for the driver to expand the packed seed into. The driver's window (header block, presence bitmap,
+    # one block per Data page) starts at the partition's first block, so clearing block 0 voids any previous store; a
+    # reinstall otherwise found it intact. The image spans the whole partition (one zero block, DONT_CARE after it):
+    # given a shorter image, this bootloader writes zeros over the rest of the partition, five minutes and 185 GB.
     blocks = partition_bytes // BLOCK
     if blocks < 1 or partition_bytes % BLOCK:
         raise ValueError('Data partition is not a whole number of blocks')
@@ -81,10 +80,7 @@ def empty_overlay(path, partition_bytes, data_bytes):
     window = 1 + -(-pages // 32768) + pages
     if window > blocks:
         raise ValueError('Data does not fit its partition')
-    header = blocks - window
-    chunks = [(0xCAC2, 1)] + ([(0xCAC3, header - 1)] if header > 1 else []) + ([(0xCAC2, 1)] if header else [])
-    if header + 1 < blocks:
-        chunks.append((0xCAC3, blocks - header - 1))
+    chunks = [(0xCAC2, 1)] + ([(0xCAC3, blocks - 1)] if blocks > 1 else [])
     data = struct.pack('<IHHHHIIII', MAGIC, 1, 0, 28, 12, BLOCK, blocks, len(chunks), 0)
     for kind, count in chunks:
         data += struct.pack('<HHII', kind, 0, count, 16 if kind == 0xCAC2 else 12) + (struct.pack('<I', 0) if kind == 0xCAC2 else b'')

@@ -34,15 +34,19 @@ static inline void gop_shot_rgbx(uint8_t pixel[4], int packed10)
 static inline int gop_shot_decode_reply(GopShotHeader *frame, size_t size, GopShotLayout override_layout,
                                        GopShotLayout *layout)
 {
-    if (size != GOP_SHOT_BYTES)
+    if (size <= sizeof(GopShotHeader) || size > GOP_SHOT_MAX_BYTES || ((size - sizeof(GopShotHeader)) & 3u) != 0)
         return EPROTO;
     if (!frame || !layout || (override_layout != GOP_SHOT_LAYOUT_AUTO &&
         override_layout != GOP_SHOT_LAYOUT_BGRA8 && override_layout != GOP_SHOT_LAYOUT_PACKED10))
         return EINVAL;
+    size_t expected_bytes = 0;
     if (frame->version != GOP_SHOT_VERSION ||
-        frame->width != GOP_SHOT_WIDTH || frame->height != GOP_SHOT_HEIGHT ||
+        gop_shot_frame_bytes(frame->width, frame->height, &expected_bytes) != 0 ||
+        size != expected_bytes ||
         (frame->flags & ~GOP_SHOT_FLAG_FLIPPED) != 0 ||
-        (frame->source != GOP_SHOT_FLIP && (frame->source != GOP_SHOT_BOOT || frame->format != GOP_SHOT_BGRA8)))
+        (frame->source != GOP_SHOT_FLIP &&
+         (frame->source != GOP_SHOT_BOOT || frame->width != GOP_SHOT_WIDTH ||
+          frame->height != GOP_SHOT_HEIGHT || frame->format != GOP_SHOT_BGRA8)))
         return EPROTO;
 
     GopShotLayout declared_layout;

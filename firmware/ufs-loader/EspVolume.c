@@ -10,41 +10,68 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/PartitionInfo.h>
 #include <Protocol/SimpleFileSystem.h>
 #include "BoardPartition.h"
 
 extern EFI_GUID gSiliciumEntryArgHobGuid;
-static EFI_LBA mFirst, mLast;
-static EFI_BLOCK_IO_MEDIA mMedia;
-static EFI_BLOCK_IO_PROTOCOL mBlock;
+
 #pragma pack(1)
-static struct {
+typedef struct {
     VENDOR_DEVICE_PATH Vendor;
     EFI_DEVICE_PATH_PROTOCOL End;
-} mPath = {
-    { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof(VENDOR_DEVICE_PATH), 0 } },
-      { 0x1cd99ec4, 0xdaa0, 0x4467, { 0xa6,0x87,0xb0,0x05,0xf4,0xe4,0xa3,0x31 } } },
-    { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
-};
+} UFS_WINDOW_PATH;
 #pragma pack()
+
+typedef struct {
+    EFI_LBA First;
+    EFI_LBA Last;
+    BOOLEAN Found;
+    BOOLEAN Invalid;
+    EFI_HANDLE Handle;
+    EFI_BLOCK_IO_MEDIA Media;
+    EFI_BLOCK_IO_PROTOCOL Block;
+    // The GPT entry the window was found by, so a consumer can confirm the partition by type and name.
+    EFI_PARTITION_INFO_PROTOCOL Partition;
+    UFS_WINDOW_PATH Path;
+} UFS_WINDOW;
+
+static UFS_WINDOW mWindows[2] = {
+    {
+        .Path = {
+            { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof(VENDOR_DEVICE_PATH), 0 } },
+              { 0x1cd99ec4, 0xdaa0, 0x4467, { 0xa6, 0x87, 0xb0, 0x05, 0xf4, 0xe4, 0xa3, 0x31 } } },
+            { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
+        }
+    },
+    {
+        .Path = {
+            { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof(VENDOR_DEVICE_PATH), 0 } },
+              { 0x1cd99ec5, 0xdaa0, 0x4467, { 0xa6, 0x87, 0xb0, 0x05, 0xf4, 0xe4, 0xa3, 0x31 } } },
+            { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof(EFI_DEVICE_PATH_PROTOCOL), 0 } }
+        }
+    }
+};
 
 static EFI_STATUS EFIAPI ReadBlocks(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId, EFI_LBA Lba, UINTN Bytes, VOID *Buffer)
 {
-    if (This != &mBlock || !Buffer) return EFI_INVALID_PARAMETER;
-    if (!mMedia.MediaPresent) return EFI_NO_MEDIA;
-    if (MediaId != mMedia.MediaId) return EFI_MEDIA_CHANGED;
-    if (Bytes % mMedia.BlockSize) return EFI_BAD_BUFFER_SIZE;
+    UFS_WINDOW *win = (This == &mWindows[0].Block) ? &mWindows[0] :
+                      (This == &mWindows[1].Block) ? &mWindows[1] : NULL;
+    if (!win || !Buffer) return EFI_INVALID_PARAMETER;
+    if (!win->Media.MediaPresent) return EFI_NO_MEDIA;
+    if (MediaId != win->Media.MediaId) return EFI_MEDIA_CHANGED;
+    if (Bytes % win->Media.BlockSize) return EFI_BAD_BUFFER_SIZE;
     if (!Bytes) return EFI_SUCCESS;
-    UINT64 blocks = Bytes / mMedia.BlockSize;
-    if (Lba > mMedia.LastBlock || blocks - 1 > mMedia.LastBlock - Lba) return EFI_INVALID_PARAMETER;
+    UINT64 blocks = Bytes / win->Media.BlockSize;
+    if (Lba > win->Media.LastBlock || blocks - 1 > win->Media.LastBlock - Lba) return EFI_INVALID_PARAMETER;
     UINT8 *next = Buffer;
     while (blocks) {
-        UINT16 count = (UINT16)MIN(blocks, UFS_DATA_BYTES / mMedia.BlockSize);
-        EFI_STATUS status = UfsRead((UINT32)(mFirst + Lba), count, next);
+        UINT16 count = (UINT16)MIN(blocks, UFS_DATA_BYTES / win->Media.BlockSize);
+        EFI_STATUS status = UfsRead((UINT32)(win->First + Lba), count, next);
         if (EFI_ERROR(status)) return status;
         blocks -= count;
         Lba += count;
-        next += count * mMedia.BlockSize;
+        next += count * win->Media.BlockSize;
     }
     return EFI_SUCCESS;
 }
@@ -55,8 +82,22 @@ static EFI_STATUS EFIAPI WriteBlocks(EFI_BLOCK_IO_PROTOCOL *This, UINT32 MediaId
 static EFI_STATUS EFIAPI Flush(EFI_BLOCK_IO_PROTOCOL *This) { return EFI_SUCCESS; }
 static EFI_STATUS EFIAPI Reset(EFI_BLOCK_IO_PROTOCOL *This, BOOLEAN Extended) { return EFI_SUCCESS; }
 
-static EFI_STATUS FindEsp(UINT64 Last, UINT32 BlockBytes)
+static VOID RecordMatch(UFS_WINDOW *Win, CONST EFI_PARTITION_ENTRY *Part)
 {
+    if (Win->Found || Part->EndingLBA < Part->StartingLBA || Part->EndingLBA > MAX_UINT32) {
+        Win->Invalid = TRUE;
+        return;
+    }
+    Win->First = Part->StartingLBA;
+    Win->Last  = Part->EndingLBA;
+    Win->Found = TRUE;
+    CopyMem(&Win->Partition.Info.Gpt, Part, sizeof(Win->Partition.Info.Gpt));
+}
+
+static EFI_STATUS FindPartitions(UINT64 Last, UINT32 BlockBytes)
+{
+    mWindows[0].Found = mWindows[0].Invalid = FALSE;
+    mWindows[1].Found = mWindows[1].Invalid = FALSE;
     UINT8 *sector = AllocatePool(BlockBytes);
     if (!sector) return EFI_OUT_OF_RESOURCES;
     PIANO_GPT_HEADER header;
@@ -71,37 +112,49 @@ static EFI_STATUS FindEsp(UINT64 Last, UINT32 BlockBytes)
     UINTN active;
     if (!EFI_ERROR(status)) status = PianoGptCheckEntries(entries, header.ArrayBytes, &header, &active);
     if (!EFI_ERROR(status)) {
-        status = EFI_NOT_FOUND;
         STATIC CONST EFI_GUID EspType = EFI_PART_TYPE_EFI_SYSTEM_PART_GUID;
-        STATIC CONST CHAR16 wanted[] = UFS_ESP_NAME;
+        // Discoverable Partitions Specification Linux filesystem data GUID.
+        STATIC CONST EFI_GUID LinuxDataType = {
+            0x0fc63daf, 0x8483, 0x4772, { 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4 }
+        };
+        STATIC CONST CHAR16 wantedEsp[] = UFS_ESP_NAME;
+        STATIC CONST CHAR16 wantedLinux[] = UFS_LINUX_ROOTFS_NAME;
         for (UINTN i = 0; i < header.Entries; ++i) {
             EFI_PARTITION_ENTRY *part = (VOID *)(entries + i * header.EntryBytes);
-            if (!CompareGuid(&part->PartitionTypeGUID, &EspType) ||
-                CompareMem(part->PartitionName, wanted, sizeof(wanted))) continue;
-            if (status == EFI_SUCCESS || part->EndingLBA > MAX_UINT32) {
-                status = EFI_COMPROMISED_DATA;
-                break;
+            if (CompareGuid(&part->PartitionTypeGUID, &EspType) &&
+                sizeof(wantedEsp) <= sizeof(part->PartitionName) &&
+                !CompareMem(part->PartitionName, wantedEsp, sizeof(wantedEsp))) {
+                RecordMatch(&mWindows[0], part);
+            } else if (CompareGuid(&part->PartitionTypeGUID, &LinuxDataType) &&
+                       sizeof(wantedLinux) <= sizeof(part->PartitionName) &&
+                       !CompareMem(part->PartitionName, wantedLinux, sizeof(wantedLinux))) {
+                RecordMatch(&mWindows[1], part);
             }
-            mFirst = part->StartingLBA;
-            mLast = part->EndingLBA;
-            status = EFI_SUCCESS;
+        }
+        if (mWindows[0].Invalid) {
+            status = EFI_COMPROMISED_DATA;
+        } else if (!mWindows[0].Found) {
+            status = EFI_NOT_FOUND;
         }
     }
     FreePool(entries);
     return status;
 }
 
-static EFI_STATUS PublishEsp(UINT32 BlockBytes, EFI_HANDLE *Handle)
+static EFI_STATUS PublishWindow(UFS_WINDOW *Win, UINT32 MediaId, UINT8 IsSystem, UINT32 BlockBytes, EFI_HANDLE *Handle)
 {
-    mMedia.MediaId = 1;
-    mMedia.MediaPresent = TRUE;
-    mMedia.LogicalPartition = TRUE;
-    mMedia.ReadOnly = TRUE;
-    mMedia.BlockSize = BlockBytes;
-    mMedia.LastBlock = mLast - mFirst;
-    mBlock = (EFI_BLOCK_IO_PROTOCOL){EFI_BLOCK_IO_PROTOCOL_REVISION, &mMedia, Reset, ReadBlocks, WriteBlocks, Flush};
-    return gBS->InstallMultipleProtocolInterfaces(Handle, &gEfiBlockIoProtocolGuid, &mBlock,
-        &gEfiDevicePathProtocolGuid, &mPath, NULL);
+    Win->Media.MediaId = MediaId;
+    Win->Media.MediaPresent = TRUE;
+    Win->Media.LogicalPartition = TRUE;
+    Win->Media.ReadOnly = TRUE;
+    Win->Media.BlockSize = BlockBytes;
+    Win->Media.LastBlock = Win->Last - Win->First;
+    Win->Block = (EFI_BLOCK_IO_PROTOCOL){EFI_BLOCK_IO_PROTOCOL_REVISION, &Win->Media, Reset, ReadBlocks, WriteBlocks, Flush};
+    Win->Partition.Revision = EFI_PARTITION_INFO_PROTOCOL_REVISION;
+    Win->Partition.Type = PARTITION_TYPE_GPT;
+    Win->Partition.System = IsSystem;
+    return gBS->InstallMultipleProtocolInterfaces(Handle, &gEfiBlockIoProtocolGuid, &Win->Block,
+        &gEfiDevicePathProtocolGuid, &Win->Path, &gEfiPartitionInfoProtocolGuid, &Win->Partition, NULL);
 }
 
 EFI_STATUS UfsOpenEsp(struct mailbox *box, ESP_VOLUME *volume)
@@ -114,13 +167,20 @@ EFI_STATUS UfsOpenEsp(struct mailbox *box, ESP_VOLUME *volume)
     if (EFI_ERROR(status)) return status;
     volume->Stage = "GPT";
     checkpoint(box, "UFS GPT\n");
-    status = FindEsp(last, volume->BlockBytes);
+    status = FindPartitions(last, volume->BlockBytes);
     if (EFI_ERROR(status)) return status;
-    volume->First = mFirst;
-    volume->Last = mLast;
+    volume->First = mWindows[0].First;
+    volume->Last = mWindows[0].Last;
     volume->Stage = "ESP window";
-    status = PublishEsp(volume->BlockBytes, &volume->Handle);
+    status = PublishWindow(&mWindows[0], 1, 1, volume->BlockBytes, &volume->Handle);
     if (EFI_ERROR(status)) return status;
+    mWindows[0].Handle = volume->Handle;
+    if (mWindows[1].Found && !mWindows[1].Invalid) {
+        mWindows[1].Handle = NULL;
+        if (!EFI_ERROR(PublishWindow(&mWindows[1], 2, 0, volume->BlockBytes, &mWindows[1].Handle))) {
+            checkpoint(box, "Linux rootfs window\n");
+        }
+    }
     gBS->ConnectController(volume->Handle, NULL, NULL, TRUE);
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs;
     volume->FsStatus = gBS->HandleProtocol(volume->Handle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&fs);
@@ -137,9 +197,9 @@ EFI_STATUS UfsCloseEsp(struct mailbox *box, ESP_VOLUME *volume)
         status = volume->Root->Close(volume->Root);
         checkpoint(box, "ESP root closed\n");
     }
-    // The read-only FAT volume remains bound until ExitBootServices. Its
-    // pre-exit callback skips read-only media. Stop only the hardware we own.
-    mMedia.MediaPresent = FALSE;
+    // Read-only volumes remain bound until ExitBootServices. Stop only the hardware we own.
+    mWindows[0].Media.MediaPresent = FALSE;
+    mWindows[1].Media.MediaPresent = FALSE;
     EFI_STATUS stopped = UfsStop(box);
     return EFI_ERROR(status) ? status : stopped;
 }

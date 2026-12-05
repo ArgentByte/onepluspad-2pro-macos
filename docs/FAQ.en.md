@@ -21,7 +21,7 @@ Other SM8750 devices cannot be installed directly either. The code keeps the chi
 
 ## Will it erase my data, and can I go back to Android
 
-It erases your data. Installation repartitions the tablet: Android's `userdata` shrinks to 16 GiB and is erased, `metadata` is erased, and the space after it is divided anew for macOS (plus Linux with dual boot), so all Android, Linux and macOS user data is lost. The stock bootloaders and firmware, Android system partitions, slot B, vbmeta, persist and calibration partitions are untouched; the full list is in [preparation](INSTALL.en.md#preparation). The installer backs up only the partition table and boot partitions, not your files, so back up yourself first.
+It erases your data. Installation repartitions the tablet: Android's `userdata` shrinks to 16 GiB and is erased in all four layouts, `metadata` is erased, and the space after it is divided for macOS (with half given to Linux on `linux-macos` and `android-linux-macos`), so all Android, Linux and macOS user data is lost. The stock bootloaders and firmware, Android system partitions, slot B, vbmeta, persist and calibration partitions are untouched; the full list is in [preparation](INSTALL.en.md#preparation). The installer backs up only the partition table and boot partitions, not your files, so back up yourself first.
 
 You can go back. Before writing, the installer saves the partition table from before installation and the three stock Android boot partitions to `--work/backup/` on the computer. `tools/install restore-android` uses them to restore the partition table and stock Android, erasing `userdata` and `metadata` once more; erased Android files and earlier Linux or macOS file systems cannot be recovered. For this, keep the whole `--work` directory and the bundle, and keep the bootloader unlocked. The steps are in [restore Android](INSTALL.en.md#restore-android).
 
@@ -56,7 +56,7 @@ On an error the installer stops and does not retry writes, and before writing it
 - **No response at all**: hold the power key to force a restart, then enter fastboot as described in [preparation](INSTALL.en.md#preparation).
 - **Not sure where it stopped**: in fastboot, run the read-only `tools/install inspect`; it prints the current partition table without writing; see [the tablet does not boot](INSTALL.en.md#the-tablet-does-not-boot).
 - **Installation stopped midway**: if the partition table has not changed, flash the saved `boot_a` back to return to the previous system; if it has been written, run `resume` with the same bundle and the same `--work`; if it was not completely written, write nothing more and follow [installation stopped midway](INSTALL.en.md#installation-stopped-midway).
-- **Installed but does not reach the desktop**: the boot guard restarts the tablet 180 seconds after power-on, into Ubuntu with dual boot. For a problem right after an upgrade, run `update` once more with the old bundle to go back to the old version.
+- **Installed but does not reach the desktop**: the boot guard resets the tablet 180 seconds after power-on; after two consecutive unconfirmed boots, `UniXNU.efi` automatically tries `BOOT.PREV.BIN` and `UniXNU.prev.efi` and pauses on the menu (you can also hold a Volume key at power-on to open the menu and pick `Fastboot` or another OS). For a problem right after an upgrade, you can also run `update` once more with the old bundle to go back to the old version.
 - **You want stock Android back**: run `restore-android`; see [restore Android](INSTALL.en.md#restore-android).
 
 If you cannot solve it, keep the whole `--work` directory and open an issue with the installer's complete output; see [how to collect logs](#how-to-collect-logs).
@@ -74,7 +74,7 @@ Known limitations:
 - The installer supports only the 512 GB model.
 - Video and the aerial lock-screen wallpaper are decoded in software and use a lot of power; see [the next question](#why-video-and-the-aerial-lock-screen-use-so-much-power).
 
-Planned, roughly in this order, with no promised version: choosing the system at power-on; deep standby; external displays, pairing Bluetooth keyboards and headphones, and charging the pen.
+Planned, roughly in this order, with no promised version: deep standby; external displays, pairing Bluetooth keyboards and headphones, and charging the pen.
 
 ## Why video and the aerial lock screen use so much power
 
@@ -108,7 +108,7 @@ The project version has a single source, `VERSION` at the source root; the commi
 
 ## How to collect logs
 
-When you open an issue, include the version, the installation method (macOS only or dual boot), the steps to reproduce and the relevant logs:
+When you open an issue, include the version, the installation layout (`--layout`), the steps to reproduce and the relevant logs:
 
 - **Version**: run `ioreg -p IODeviceTree -n chosen -r -l` in Terminal and copy the `system-firmware-version` line, or attach the contents of `/Library/Application Support/onepluspad-2pro-macos/VERSION`.
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.

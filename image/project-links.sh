@@ -4,8 +4,8 @@
 #
 # The image's programs live under /opt/erhai, which the boot bundle replaces as a whole. Shared directories
 # (/usr/local/bin, /Applications, ...) stay ordinary writable directories of the Data volume and hold only
-# symbolic links to the image, made here at each boot from the image's list, so a new image needs no change
-# to the Data volume by anyone else. A Data volume from before the image still holds the project's files in
+# symbolic links to the image, kept here at each boot from the image's list, so a new image needs no change
+# to the Data volume by anyone else. A new Data volume's seed already holds them for its first boot. A Data volume from before the image still holds the project's files in
 # those directories: they are moved to a dated directory under /private/var/db/erhai-relocated, never deleted.
 #
 # List lines: KIND<tab>OLD<tab>NEW, paths without the leading slash. "link" keeps /OLD a link to /NEW;

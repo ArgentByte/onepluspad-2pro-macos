@@ -4,6 +4,7 @@
 # 0d1d32e870c94e5aff06f5b5b01aa5f3372ceaaf, tools/prepare-dualboot.py (adapted).
 """Read sgdisk reports and plan the supported board layouts. No device IO."""
 import re
+import runpy
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,8 +18,12 @@ APFS = '7C3457EF-0000-11AA-AA11-00306543ECAC'
 EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
 LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
 ANDROID = '1B81E7E6-F50D-419B-A739-2AEEF8DA3335'
-TYPES = dict(userdata=ANDROID, linux_rootfs=LINUX, linux_data=LINUX,
-             macos_esp=EFI, macos_root=APFS, macos_data=APFS)
+ESP_NAME = 'macos_esp'
+LINUX_ROOTFS_NAME = 'linux_rootfs'
+LAYOUT_SYSTEMS = runpy.run_path(str(REPO / 'boot/menu/config.py'))['LAYOUTS']
+LAYOUTS = tuple(LAYOUT_SYSTEMS)
+TYPES = {'userdata': ANDROID, LINUX_ROOTFS_NAME: LINUX, 'linux_data': LINUX,
+         ESP_NAME: EFI, 'macos_root': APFS, 'macos_data': APFS}
 
 
 def need(condition, message):
@@ -127,20 +132,22 @@ def validate(table):
     if 'macos_esp' in names:
         need(table.part('macos_esp').size == GIB, 'Unexpected ESP size')
         need(table.part('macos_root').size % (ALIGN * SECTOR) == 0, 'Unexpected macOS root size')
+    if names == ['linux_rootfs', 'linux_data']:
+        return 'linux'
     if names == ['linux_rootfs', 'linux_data', 'macos_esp', 'macos_root', 'macos_data']:
         legacy = data.size == 200 * GIB and table.part('linux_data').size == 100 * GIB and table.part('macos_root').size == 48 * GIB
         linux_bytes = sum(p.size for p in tail if p.name.startswith('linux_'))
         macos_bytes = sum(p.size for p in tail if p.name.startswith('macos_'))
         current = data.size == CFG['android_gib'] * GIB and abs(linux_bytes - macos_bytes) <= ALIGN * SECTOR
         need(legacy or current, 'Unrecognized three-system allocation')
-    elif names[0] == 'macos_esp':
-        need(data.size == CFG['android_gib'] * GIB, 'Unrecognized macOS-only allocation')
-    return 'dual' if names[0] == 'linux_rootfs' else 'macos' 
+        return 'linux-macos'
+    need(data.size == CFG['android_gib'] * GIB, 'Unrecognized macOS-only allocation')
+    return 'macos'
 
 
 def plan(table, layout, root_bytes, data_bytes):
     validate(table)
-    need(layout in ('dual', 'macos'), 'Unknown requested layout')
+    need(layout in LAYOUT_SYSTEMS, 'Unknown requested layout')
     need(root_bytes > 0 and root_bytes % SECTOR == 0, 'Invalid root logical length')
     user = replace(table.part('userdata'), last=CFG['userdata_first_lba'] + CFG['android_gib'] * GIB // SECTOR - 1)
     cursor = align(user.last + 1)
@@ -150,7 +157,7 @@ def plan(table, layout, root_bytes, data_bytes):
         need(blocks > 0, f'No room for {name}')
         parts.append(Partition(len(parts) + 1, cursor, cursor + blocks - 1, name, TYPES[name], ''))
         cursor += blocks
-    if layout == 'dual':
+    if 'linux' in LAYOUT_SYSTEMS[layout]:
         linux_blocks = ((table.last + 1 - cursor + ALIGN) // (2 * ALIGN)) * ALIGN
         root_blocks = CFG['linux_root_gib'] * GIB // SECTOR
         add('linux_rootfs', root_blocks)

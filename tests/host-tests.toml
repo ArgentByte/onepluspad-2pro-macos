@@ -35,6 +35,15 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 '''
 
 [[test]]
+name = "keyboard-layout"
+paths = ["drivers/board/erhai/keyboard/", "boards/erhai/board.toml"]
+run = '''
+python3 drivers/board/erhai/keyboard/board-header.py boards/erhai/board.toml "$OUT/KeyboardBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/board/erhai/keyboard/tests/key-layout.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "keyboard-touchpad-wire"
 paths = ["drivers/board/erhai/keyboard/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all drivers/board/erhai/keyboard/tests/touchpad-wire.cpp -o $OUT/t && $OUT/t"
@@ -124,7 +133,7 @@ needs = ["BUILD"]
 run = '''
 c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/gpu.lock.toml | head -n1)
 git -C "$BUILD/gpu-source" archive "$c" package/PianoA830 package/include | tar -x -C "$OUT"
-for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl; do
+for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl frame-trace; do
   patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/gpu/$p.patch"
 done
 a="$OUT/package/PianoA830/adreno830"
@@ -140,7 +149,7 @@ needs = ["BUILD"]
 run = '''
 c=$(sed -n 's/^commit = "\(.*\)"$/\1/p' pins/gpu.lock.toml | head -n1)
 git -C "$BUILD/gpu-source" archive "$c" package/PianoA830 package/include | tar -x -C "$OUT"
-for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl; do
+for p in a830-board smoothness irq-platform fault-report diagnostics-sysctl frame-trace; do
   patch -s --batch --fuzz=0 -p1 -d "$OUT" -i "$PWD/drivers/soc/gpu/$p.patch"
 done
 a="$OUT/package/PianoA830/adreno830"
@@ -338,7 +347,7 @@ run = "python3 tests/image/test_persist_name.py"
 
 [[test]]
 name = "installer"
-paths = ["tests/installer/test_install.py", "tools/installer/", "tools/installer-pack", "boot/installer/device", "boot/select/compose-coexist"]
+paths = ["tests/installer/test_install.py", "tools/installer/", "tools/installer-pack", "tools/boot-hook.py", "boot/menu/", "boot/installer/device", "boards/erhai/board.toml"]
 run = "python3 tests/installer/test_install.py"
 
 [[test]]
@@ -347,9 +356,9 @@ paths = ["tests/installer/test_transport.py", "tools/installer/", "boot/installe
 run = "python3 tests/installer/test_transport.py"
 
 [[test]]
-name = "select-compose"
-paths = ["tests/select/", "boot/select/compose-coexist", "tools/build-support/avbtool.py", "tools/erhai-memory.py"]
-run = "python3 tests/select/test_compose.py"
+name = "boot-compose"
+paths = ["tests/boot/test_boot_compose.py", "tools/boot-hook.py", "tools/build-support/avbtool.py", "tools/erhai-memory.py", "boards/erhai/board.toml"]
+run = "python3 tests/boot/test_boot_compose.py"
 
 [[test]]
 name = "apple-sdk"
@@ -358,10 +367,71 @@ run = "python3 tests/tools/test_apple_sdk.py"
 
 [[test]]
 name = "build-cache"
-paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py"]
+paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-build-kc.py", "tools/boot-switch/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py", "boards/erhai/board.toml", "boot/stage0/handoff.h", "image/org.erhai.boot-healthy.plist"]
 run = "python3 tests/build/test_build_cache.py"
 
 [[test]]
 name = "gop-shot"
 paths = ["userland/gop-shot/"]
 run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iuserland/gop-shot userland/gop-shot/tests/gop_shot_host.c -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "boot-menu-config"
+paths = ["boot/menu/", "boards/erhai/board.toml"]
+run = "python3 boot/menu/test_config.py"
+
+[[test]]
+name = "boot-manager"
+paths = ["firmware/boot-manager/"]
+run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all firmware/boot-manager/tests/test_boot_manager.c -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "boot-switch"
+paths = ["tools/boot-switch/", "boot/menu/", "boot/stage0/", "tests/boot/"]
+run = "python3 tests/boot/test_boot_switch.py"
+
+[[test]]
+name = "linux-fdt-transplant"
+paths = ["boot/darwin/Handoff.h", "firmware/boot-manager/LinuxFdtTransplant.h", "tests/linux_uefi/test_fdt_transplant.c", "tests/linux_uefi/fixtures/"]
+run = '''
+[ -f "$(cc -print-file-name=libfdt.so)" ] || ln -sf "$(cc -print-file-name=libfdt.so.1)" "$OUT/libfdt.so"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iboot/darwin -Ifirmware/diagnostic -Ifirmware/boot-manager tests/linux_uefi/test_fdt_transplant.c -L"$OUT" -lfdt -o "$OUT/t"
+"$OUT/t" tests/linux_uefi/fixtures/android-live-sanitized.dtb tests/linux_uefi/fixtures/sm8750-erhai.dtb
+'''
+
+[[test]]
+name = "linux-uefi-staging"
+paths = ["tools/boot-switch/linux/", "boot/menu/config.py", "tests/linux_uefi/test_linux_uefi.py", "tests/linux_uefi/fixtures/"]
+run = "python3 tests/linux_uefi/test_linux_uefi.py"
+
+[[test]]
+name = "stage0"
+paths = ["boot/stage0/", "tests/boot/test_stage0.c"]
+run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/boot/test_stage0.c -o $OUT/t && $OUT/t"
+
+# Compiles boot/stage0/stage0.c into an AArch64 bare-metal image and checks relocation/section/instruction invariants.
+[[test]]
+name = "boot-hook"
+paths = ["boot/stage0/", "tools/boot-hook.py", "boards/erhai/board.toml", "tests/boot/test_boot_hook.py"]
+needs = ["BUILD"]
+run = "python3 tests/boot/test_boot_hook.py"
+
+[[test]]
+name = "display"
+paths = ["drivers/soc/display/", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/GopShot.h", "pins/kernel.lock.toml", "pins/camera.lock.toml"]
+needs = ["BUILD"]
+run = "bash drivers/soc/display/tests/run-host.sh"
+
+[[test]]
+name = "bench-frame-trace"
+paths = ["userland/bench/", "drivers/soc/frametrace/"]
+run = '''
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/bench/tests/test_bench_host.c -lm -o "$OUT/test_bench_host"
+"$OUT/test_bench_host"
+cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread userland/bench/erhai-bench.c -o "$OUT/erhai-bench"
+"$OUT/erhai-bench" cpu 0.1 2
+"$OUT/erhai-bench" wakeup 0.2 1000 0
+"$OUT/erhai-bench" wakeup 0.2 1000 2
+"$OUT/erhai-bench" stream 4 3 2
+"$OUT/erhai-bench" storage "$OUT" 4 100
+'''
