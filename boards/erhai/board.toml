@@ -307,6 +307,24 @@ smmu = 0x15000000
 smmu_size = 0x100000
 wrapper_sid = 0x423
 
+[keyboard.layout]
+# Mac key positions for the cover, applied in the driver so that the login window and every
+# installed system get them; a user's own modifier keys setting applies on top. Usages are HID
+# Keyboard page codes. The cover reports its modifiers in Windows order: Alt next to the space
+# bar, GUI (Command on a Mac) further out, and Control right of the right Alt. A Mac keyboard has
+# Command next to the space bar on both sides and Option outside it.
+modifiers = { 0xe2 = 0xe3, 0xe3 = 0xe2, 0xe6 = 0xe7, 0xe7 = 0xe6, 0xe4 = 0xe6 }
+# The cover has no dedicated Fn key; the bottom-row magnifier key sends HID Keyboard 0x72 (F23,
+# POGO_KB_HID_FN in oneplus-pogo-keyboard.c, linux-sm8750 658c139dd9f3).
+fn_key = 0x72
+# Keyboard usages while fn_key is held. The top row keys that send keyboard usages become their
+# F key by position (microphone F3, touchpad F4, screenshot F5, lock F6; oneplus-pogo-keyboard.c,
+# linux-sm8750 658c139dd9f3). Delete and arrows become forward delete, Home, End, Page Up and
+# Page Down as with fn on a Mac.
+fn_keys = { 0x68 = 0x3c, 0x6b = 0x3d, 0x6c = 0x3d, 0x46 = 0x3e, 0x73 = 0x3f, 0x2a = 0x4c, 0x50 = 0x4a, 0x4f = 0x4d, 0x52 = 0x4b, 0x51 = 0x4e }
+# Consumer usages of the top row while fn_key is held, and the F key each becomes by position.
+fn_consumer = { 0x70 = 0x3a, 0x6f = 0x3b, 0x391 = 0x3c, 0x392 = 0x3d, 0x38e = 0x3f, 0xb6 = 0x40, 0xcd = 0x41, 0xb5 = 0x42, 0xe2 = 0x43, 0xea = 0x44, 0xe9 = 0x45 }
+
 [audio.capture]
 channels = 2
 # SM8750 TX and RX SoundWire control links of the WCD9390 aggregate.

@@ -44,7 +44,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | 🟡 | Brightness and rotation | Brightness control and auto-rotation in all four orientations, with touch following; auto-brightness is not yet supported |
 | ✅ | Touchscreen | Direct finger operation; without the keyboard cover, the on-screen keyboard types text and passwords, including on the lock screen and at the login window |
 | ✅ | Stylus | Writing with pressure and tilt; charging the stylus under macOS is not yet supported |
-| ✅ | Keyboard cover | Keyboard, media keys, Caps Lock indicator and trackpad |
+| ✅ | Keyboard cover | Keyboard with Mac key positions (Command on both sides of the space bar, Option outside it, the magnifier key as fn), media keys, Caps Lock indicator and trackpad |
 | ✅ | Trackpad | The keyboard cover's trackpad works as a native trackpad: tap, drag, secondary click, scrolling with momentum, zoom; three or four fingers switch desktops and open Mission Control; adjustable in the Trackpad pane of System Settings |
 | ✅ | Wi‑Fi | Connects to 5 GHz WPA2 networks from the system Wi‑Fi menu |
 | ✅ | Audio | Playback on six speakers; recording on the two built-in microphones, 48 kHz stereo |
