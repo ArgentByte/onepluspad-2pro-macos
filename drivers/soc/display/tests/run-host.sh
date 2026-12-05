@@ -29,7 +29,8 @@ for p in \
   gop-native-scaling.patch \
   hidpi-board-limits.patch \
   hidpi-cpu-fallback.patch \
-  hidpi-gop-shot.patch
+  hidpi-gop-shot.patch \
+  frame-trace.patch
 do
   if [ -f "drivers/soc/display/$p" ]; then
     patch -s --batch --forward --fuzz=0 -p1 -d "$OUT/src" -i "$PWD/drivers/soc/display/$p"

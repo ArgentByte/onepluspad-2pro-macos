@@ -650,11 +650,20 @@ void ErhaiTouchHID::playInject() {
     const uint32_t sentBefore = __atomic_load_n(&nativeSent, __ATOMIC_RELAXED);
     const uint64_t t0 = nowMs();
     uint32_t frames = 0;
-    InjectPoint pts[kInjectMaxContacts];
+    InjectPoint pts[kInjectMaxContacts], first[kInjectMaxContacts];
+    unsigned firstCount = 0;
+    uint64_t moveAbs = 0;
     for (uint32_t t = 0;; t += injectPeriodMs) {
         if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) break;
         if (t > sc.totalMs) t = sc.totalMs;
         const unsigned n = injectAt(sc, t, pts);
+        if (!frames) {
+            firstCount = n;
+            memcpy(first, pts, sizeof(InjectPoint) * n);
+        } else if (!moveAbs && n && n == firstCount) {
+            for (unsigned j = 0; j < n; ++j)
+                if (pts[j].px != first[j].px || pts[j].py != first[j].py) { moveAbs = mach_absolute_time(); break; }
+        }
         processContacts(pts, n);
         ++frames;
         if (t >= sc.totalMs) break;
@@ -670,11 +679,14 @@ void ErhaiTouchHID::playInject() {
         ++frames;
     }
     ++injectPlayed;
+    // move_abs: mach_absolute_time() just before the first frame whose contacts moved from the script's first frame went to HID
+    // (0: nothing moved), the start of a touch-to-display latency sample (userland/bench touchlat).
     snprintf(injectStatus, sizeof(injectStatus),
-             "played %u: %u frames in %llu ms; native reports=%u downs=%u ups=%u cancels=%u",
+             "played %u: %u frames in %llu ms; reports=%u downs=%u ups=%u cancels=%u move_abs=%llu",
              injectPlayed, frames, (unsigned long long)(nowMs() - t0),
              __atomic_load_n(&nativeSent, __ATOMIC_RELAXED) - sentBefore,
-             nativeRouter.downs - downsBefore, nativeRouter.ups - upsBefore, nativeRouter.cancels - cancelsBefore);
+             nativeRouter.downs - downsBefore, nativeRouter.ups - upsBefore, nativeRouter.cancels - cancelsBefore,
+             (unsigned long long)moveAbs);
     publishNativeProps();
     IOLog("ErhaiTouch: inject %s\n", injectStatus);
 }

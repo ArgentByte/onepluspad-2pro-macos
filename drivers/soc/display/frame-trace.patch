@@ -1,0 +1,116 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+--- a/package/NativeGopDisplay/NativeGopDisplay.cpp
++++ b/package/NativeGopDisplay/NativeGopDisplay.cpp
+@@ -64,6 +64,7 @@
+ #include "GopShotDiagnostics.h"
+ #include "CopyRows.h"
+ #include "../include/PianoGpuQualificationDisplay.h"
++#include "FrameTrace.h"                       // the frame timeline ring (machdep.erhai_trace_display_on, off by default)
+ static void qualificationDisplay(const PianoGpuQualificationDisplay *evidence) {
+     uint32_t enabled=0;
+     if(!PE_parse_boot_argn("piano-gpu-r3b",&enabled,sizeof enabled) || enabled!=1)return;
+@@ -122,6 +123,20 @@ static void unregisterNativeGopCopyThreadsSysctl()
+     gCopyThreadsRegistered = false;
+ }
+ 
++// The panel's frame timeline (FrameTrace.h): swap submitted, programmed with its GPU fence, fence seen by the copy thread, flip call
++// and its latch, content counted as shown. The second display (piano-dp-fake) traces into a ring that is never turned on.
++static ErhaiTraceRing gDisplayTrace = {0, 16384, 0, nullptr}, gDisplayTraceIdle = {0, 1, 0, nullptr};
++static struct sysctl_oid gDisplayTraceOids[2];
++static bool gDisplayTraceRegistered = false;
++static int displayTraceControl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
++{
++    return erhaiTraceControl(&gDisplayTrace, oid, req);
++}
++static int displayTraceRead(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++    return erhaiTraceRead(&gDisplayTrace, req);
++}
++
+ // Every line of an instance names it: "NativeGopDisplay: " (the panel), "NativeGopDisplay-ext: " (D6's second display).
+ #define GOPLOG(fmt, ...) IOLog("NativeGopDisplay%s: " fmt, logTag(), ##__VA_ARGS__)
+ #define GOPSTATUS(...) do { if (fStatusLog) GOPLOG(__VA_ARGS__); } while (0)
+@@ -450,6 +465,7 @@ private:
+     // completions it climbed in every animation and looked like a stall (queue6's images, 114-400 a boot).
+     uint64_t fSubmitted, fStalled, fBehind;
+     uint64_t fSubmitTime[16], fFenceWaits, fFenceWaitNs, fFenceWaitMaxNs;   // swap submitted -> programmed (IOSurface fences)
++    ErhaiTraceRing *fTrace = &gDisplayTraceIdle;   // gDisplayTrace for the panel
+     uint64_t fLastFrameTime, fSecondStart, fSecondFrames, fPeakFps;
+     uint64_t fCopyRequestTime, fWakeMaxNs, fWakeLate, fVBLDue, fVBLLateMaxNs, fVBLLate;
+     // The kernel mappings of the last surfaces copied (WindowServer swaps a few framebuffers in turn). Since 2026-11-12 a surface's
+@@ -912,6 +928,11 @@ bool NativeGopDisplay::start(IOService *provider)
+         __atomic_store_n(&gCopyThreads, fCopyThreads, __ATOMIC_RELEASE);
+         registerNativeGopCopyThreadsSysctl();
+         fCopyThreadsSysctl = true;
++        fTrace = &gDisplayTrace;
++        if (!gDisplayTraceRegistered) {
++            erhaiTraceRegister(gDisplayTraceOids, "erhai_trace_display_on", "erhai_trace_display", displayTraceControl, displayTraceRead);
++            gDisplayTraceRegistered = true;
++        }
+     }
+     unsigned copyAB = 0;
+     PE_parse_boot_argn("native-gop-display-copy-ab", &copyAB, sizeof(copyAB));
+@@ -1171,6 +1192,12 @@ void NativeGopDisplay::stop(IOService *provider)
+         unregisterNativeGopCopyThreadsSysctl();
+         fCopyThreadsSysctl = false;
+     }
++    if (fTrace == &gDisplayTrace && gDisplayTraceRegistered) {
++        __atomic_store_n(&gDisplayTrace.on, 0u, __ATOMIC_RELEASE);
++        sysctl_unregister_oid(&gDisplayTraceOids[1]);
++        sysctl_unregister_oid(&gDisplayTraceOids[0]);
++        gDisplayTraceRegistered = false;
++    }
+     IOMobileFramebufferLegacy::stop(provider);
+     stopCopies();
+     releaseSurfaceMaps();
+@@ -1586,8 +1613,10 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
+ // submit -> programmed is how long the swap waited for its renderer.
+ IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsigned int *out)
+ {
+-    if (rec)
++    if (rec) {
+         fSubmitTime[reinterpret_cast<const uint32_t *>(rec)[38] % 16] = mach_absolute_time();
++        erhaiTrace(fTrace, kErhaiTraceSwapSubmit, reinterpret_cast<const uint32_t *>(rec)[38]);
++    }
+     if (rec && fBacklightCallout)
+         swapBrightness(reinterpret_cast<const uint8_t *>(rec));
+     return IOMobileFramebufferLegacy::swap_submit(rec, client, out);
+@@ -1895,6 +1924,7 @@ void NativeGopDisplay::program_hardware_gated()
+     const bool fenced = gpuFence(&fence);
+     gopcompose::LayerChange change;
+     const Job job = fPipe.swapJob(layers, fenced, fence, fFlipMode, &change);
++    erhaiTrace(fTrace, kErhaiTraceSwapProgram, swapID, fenced ? fence : 0, uint32_t(job.content));
+     for (const void *taken : change.taken)   // the layers' own references
+         if (taken)
+             reinterpret_cast<const OSObject *>(taken)->retain();
+@@ -2245,7 +2275,11 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
+     PianoDpuFlipRequest request{};
+     bool copied = false, latched = false;
+     if (plan.tryFlip) {
+-        if (dpuFlip(base, &request, frameCovered, scaled ? &geometry : nullptr)) {
++        erhaiTrace(fTrace, kErhaiTraceFlipRequest, uint32_t(job.content));
++        const bool flipOk = dpuFlip(base, &request, frameCovered, scaled ? &geometry : nullptr);
++        erhaiTrace(fTrace, kErhaiTraceFlipDone, uint32_t(job.content), request.result | (request.latched ? 1u << 16 : 0u),
++                   request.latchUs);
++        if (flipOk) {
+             *flipped = true;
+             latched = request.latched != 0;
+             fFlips++;
+@@ -2301,6 +2335,7 @@ void NativeGopDisplay::runJob(const Job &job, bool retired, bool covered, bool *
+     if (!fExternal && (latched || copied) && job.content && job.content != fPresentedContent) {
+         fPresentedContent = job.content;
+         ++fPresented;
++        erhaiTrace(fTrace, kErhaiTraceShown, uint32_t(job.content), latched ? 1u : 0u);
+         if (latched) ++fPresentedFlips; else ++fPresentedCopies;
+         setProperty("frames-shown", fPresented, 64);
+         setProperty("frames-flipped", fPresentedFlips, 64);
+@@ -2453,6 +2488,8 @@ void NativeGopDisplay::copyLoop()
+         bool answered = false;   // a GPU that does not answer has no fence to go by: drawn as without fences
+         const bool retired = !job.fenced || waitGpuFence(job.fence, &answered) || !answered;
+         const bool covered = job.fenced && answered && retired;
++        erhaiTrace(fTrace, kErhaiTraceFenceDone, uint32_t(job.content), job.fence,
++                   (retired ? 1u : 0u) | (answered ? 2u : 0u) | (job.fenced ? 4u : 0u) | (job.refresh ? 8u : 0u));
+         bool flipped = false;
+         if (fShotEnabled)
+             __atomic_add_fetch(&fShotEpoch, 1, __ATOMIC_ACQ_REL);

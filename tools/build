@@ -271,6 +271,7 @@ def gpu_version():
     state = hashlib.sha256(json.dumps(policy, sort_keys=True).encode())
     state.update(audio_tools()['compiler_inputs']())
     state.update((REPO / 'pins/gpu.lock.toml').read_bytes())
+    state.update((REPO / 'drivers/soc/frametrace/FrameTrace.h').read_bytes())
     for path in sorted(p for p in root.rglob('*') if p.is_file() and p.suffix in ('.patch', '.cpp', '.h', '.json')):
         state.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')
     return state.hexdigest()
@@ -309,7 +310,8 @@ def backlight_version():
     files = sorted(p for p in folder.rglob('*') if p.is_file() and p.suffix in ('.cpp', '.h', '.py', '.xml', '.json'))
     adapter = REPO / 'drivers/soc/display/dpu'
     files += [adapter / n for n in ('board-header.py', 'PianoDpu.json', 'erhai-dpu.patch')]
-    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml']
+    files += [REPO / 'pins/camera.lock.toml', REPO / 'userland/gop-shot/GopShot.h', REPO / 'boards/erhai/gop.toml',
+              REPO / 'drivers/soc/frametrace/FrameTrace.h']
     display_patches = sorted((REPO / 'drivers/soc/display').glob('*.patch'))
     for path in [*display_patches, *files]:
         state.update(path.relative_to(REPO).as_posix().encode() + b'\0' + path.read_bytes() + b'\0')

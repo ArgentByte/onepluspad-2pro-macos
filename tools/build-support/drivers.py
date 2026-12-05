@@ -31,9 +31,9 @@ def run(*args, **kwargs):
 
 def stage_common_headers():
     INCLUDE.mkdir(parents=True, exist_ok=True)
-    for name in ('Sm8750SmmuLock.h', 'DramStage1.h'):
-        src = DRIVERS / 'common/smmu' / name
-        dst = INCLUDE / name
+    for src in (DRIVERS / 'common/smmu/Sm8750SmmuLock.h', DRIVERS / 'common/smmu/DramStage1.h',
+                DRIVERS / 'soc/frametrace/FrameTrace.h'):
+        dst = INCLUDE / src.name
         if not dst.is_file() or dst.read_bytes() != src.read_bytes():
             dst.write_bytes(src.read_bytes())
 
@@ -136,7 +136,7 @@ def graphics():
             'package/PianoA830', 'package/include')
         with tarfile.open(archive) as files:
             files.extractall(stage, filter='data')
-        for name in ('a830-board', 'smoothness', 'irq-platform', 'fault-report', 'diagnostics-sysctl'):
+        for name in ('a830-board', 'smoothness', 'irq-platform', 'fault-report', 'diagnostics-sysctl', 'frame-trace'):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', PROJECT / 'drivers/soc/gpu' / (name + '.patch'))
         compile_graphics(stage / 'package/PianoA830')
@@ -192,6 +192,7 @@ def backlight():
             'hidpi-board-limits.patch',
             'hidpi-cpu-fallback.patch',
             'hidpi-gop-shot.patch',
+            'frame-trace.patch',
         ):
             run('patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', stage,
                 '-i', DRIVERS / 'soc/display' / name)
