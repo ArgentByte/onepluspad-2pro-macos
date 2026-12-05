@@ -7,8 +7,10 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -302,6 +304,31 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         base_data = desktop_mod['_recipe_volume_digests'](profile)['Data']
         board_path.write_text(original.replace('"14441-8921-0" = 40', '"14441-8921-0" = 41'))
         self.assertNotEqual(desktop_mod['_recipe_volume_digests'](profile)['Data'], base_data)
+
+        # 6. Changing [display.hidpi] affects backlight and the project image's display override, not the Data seed.
+        desktop_mod = runpy.run_path(str(repo / 'tools/build-support/desktop.py'))
+        profile = self.root / 'profile.toml'
+
+        def recipe_digests():
+            source, path = desktop_mod['display_override'](self.root)
+            profile.write_text('[settings]\nuser = "erhai"\n\n[[file]]\n'
+                               f'source = {json.dumps(str(source))}\npath = {json.dumps(path)}\nvolume = "Project"\n')
+            return desktop_mod['_recipe_volume_digests'](profile)
+
+        board_path.write_text(original)
+        base_digests = recipe_digests()
+        modes = plistlib.loads((self.root / 'display-override.plist').read_bytes())['scale-resolutions']
+        self.assertEqual([struct.unpack('>II', m) for m in modes],
+                         [(4522, 3200), (3876, 2742), (3392, 2400), (3016, 2134), (2714, 1920)])
+        board_path.write_text(original.replace('scales_percent = [150, 175, 200, 225, 250]',
+                                               'scales_percent = [150, 200, 250]'))
+        s = snap()
+        digests = recipe_digests()
+        self.assertNotEqual(s['backlight'], base['backlight'])
+        self.assertNotEqual(digests['Project'], base_digests['Project'])
+        self.assertEqual(digests['Data'], base_digests['Data'])
+        for k in ('turnip', 'metal', 'graphics', 'torch', 'dp', 'camera', 'thermal', 'touch'):
+            self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.hidpi] edit')
 
     def test_root_cache_key_hashes_whole_build_volumes_without_changing_root_identity(self):
         repo = cloned_repo(self.root, ['image', 'tools', 'pins'])

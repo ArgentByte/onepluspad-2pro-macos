@@ -40,7 +40,7 @@ Demos and development updates are published on Xiaohongshu (RED) as [yzddmr6](ht
 | ✅ | System | macOS 27.3 developer beta, boots straight to the desktop; runs arm64 apps, including ad-hoc signed ones |
 | ✅ | Performance | All eight CPU cores enabled; about 14.8 GiB usable on the 16 GB model |
 | ✅ | Storage | Installed on the internal storage; data persists across restarts |
-| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz refresh rate |
+| ✅ | Display and graphics | Adreno 830 hardware acceleration, 120 Hz refresh rate, [five HiDPI scales](docs/hidpi.en.md) |
 | 🟡 | Brightness and rotation | Brightness control and auto-rotation in all four orientations, with touch following; auto-brightness is not yet supported |
 | ✅ | Touchscreen | Direct finger operation; without the keyboard cover, the on-screen keyboard types text and passwords, including on the lock screen and at the login window |
 | ✅ | Stylus | Writing with pressure and tilt; charging the stylus under macOS is not yet supported |
